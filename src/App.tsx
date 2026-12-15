@@ -1,0 +1,1884 @@
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  ArrowDownRight, ArrowUpRight, CalendarClock, Check, ChevronLeft, ChevronRight,
+  CreditCard, Download, Gauge, Lock, LogOut, Pencil, Plus, Repeat, Search,
+  ShieldCheck, SlidersHorizontal, Target, Trash2, TrendingDown, TrendingUp,
+  UserPlus, Users, Wallet, X,
+} from "lucide-react";
+import { api, type ApiResponse } from "./api";
+
+// Limites dos campos, espelhando a validação do servidor (api/index.ts).
+const FIELDS = {
+  addCategory: { name: { maxLength: 40 } },
+  addTransaction: {
+    description: { maxLength: 140 },
+    installments: { type: "number", min: 2, max: 48, inputMode: "numeric" as const },
+  },
+  register: {
+    name: { maxLength: 80 },
+    email: { maxLength: 160 },
+    password: { minLength: 8, maxLength: 200 },
+  },
+  login: {
+    email: { maxLength: 160 },
+    password: { maxLength: 200 },
+  },
+  adminUpdateRegistration: {
+    maxUsers: { type: "number", min: 1, max: 1000, inputMode: "numeric" as const },
+  },
+};
+
+type AuthUser = ApiResponse<typeof api, "getAuthState">["user"];
+type Session = { token: string; user: NonNullable<AuthUser>; logout: () => void };
+const AuthContext = createContext<Session | null>(null);
+function useAuth(): Session {
+  const ctx = useContext(AuthContext);
+  if (!ctx) throw new Error("Sessão não encontrada.");
+  return ctx;
+}
+
+type TxType = "receita" | "despesa";
+type TxStatus = "pago" | "pendente";
+type Dashboard = ApiResponse<typeof api, "getDashboard">;
+type Tx = Dashboard["transactions"][number];
+type Category = Dashboard["categories"][number];
+
+const MESES = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+const MESES_CURTOS = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
+const CORES = ["#0E2A47", "#D97706", "#0F766E", "#7C3AED", "#DB2777", "#0891B2", "#4D7C0F", "#B91C1C", "#EA580C", "#64748B"];
+
+// Histórico principal: nunca mais de 200 itens exibidos por vez.
+// Começa com 50, "mostrar mais" sobe de 50 em 50 até 200 e, passando
+// disso, a navegação vira paginação (páginas de até 200).
+const HISTORY_MAX = 200;
+const HISTORY_STEP = 50;
+
+const brl = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
+const fmt = (cents: number) => brl.format(cents / 100);
+const fmtShort = (cents: number) => {
+  const v = cents / 100;
+  if (Math.abs(v) >= 1000) return `${v < 0 ? "−" : ""}R$ ${(Math.abs(v) / 1000).toFixed(1).replace(".", ",")} mil`;
+  return fmt(cents);
+};
+const fmtSigned = (tx: { type: TxType; amountCents: number }) =>
+  `${tx.type === "receita" ? "+" : "−"} ${fmt(tx.amountCents)}`;
+
+function currentMonth() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+function todayStr() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+function shiftMonth(month: string, delta: number) {
+  const [y = 1970, m = 1] = month.split("-").map(Number);
+  const d = new Date(y, m - 1 + delta, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+function monthLabel(month: string) {
+  const [y = 1970, m = 1] = month.split("-").map(Number);
+  const nome = MESES[m - 1] ?? "";
+  return `${nome.charAt(0).toUpperCase()}${nome.slice(1)} de ${y}`;
+}
+function monthShortLabel(month: string) {
+  const [y = 1970, m = 1] = month.split("-").map(Number);
+  return `${MESES_CURTOS[m - 1] ?? ""}/${String(y).slice(2)}`;
+}
+function dateLabel(date: string) {
+  const [y = 1970, m = 1, d = 1] = date.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  const weekday = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"][dt.getDay()] ?? "";
+  return `${String(d).padStart(2, "0")} ${MESES_CURTOS[m - 1] ?? ""} · ${weekday}`;
+}
+function dueLabel(date: string) {
+  const today = todayStr();
+  if (date === today) return "vence hoje";
+  const diff = Math.round((new Date(`${date}T12:00:00`).getTime() - new Date(`${today}T12:00:00`).getTime()) / 86400000);
+  if (diff === 1) return "vence amanhã";
+  if (diff > 1) return `em ${diff} dias`;
+  if (diff === -1) return "venceu ontem";
+  return `venceu há ${-diff} dias`;
+}
+function parseAmountToCents(raw: string): number | null {
+  const s = raw.trim().replace(/[R$\s]/g, "");
+  if (!s) return null;
+  const normalized = s.includes(",") ? s.replace(/\./g, "").replace(",", ".") : s;
+  const value = Number(normalized);
+  if (!Number.isFinite(value) || value <= 0) return null;
+  return Math.round(value * 100);
+}
+function centsToInput(cents: number) {
+  return (cents / 100).toFixed(2).replace(".", ",");
+}
+function pctChange(current: number, previous: number): number | null {
+  if (previous === 0) return null;
+  return Math.round(((current - previous) / Math.abs(previous)) * 100);
+}
+
+function Panel() {
+  const { token, user, logout } = useAuth();
+  const [view, setView] = useState<"painel" | "admin">("painel");
+  const queryClient = useQueryClient();
+  const [month, setMonth] = useState(currentMonth());
+  const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState<Tx | null>(null);
+  const [deleting, setDeleting] = useState<Tx | null>(null);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [search, setSearch] = useState("");
+  const [typeFilter, setTypeFilter] = useState<"todos" | TxType>("todos");
+  const [statusFilter, setStatusFilter] = useState<"todos" | TxStatus>("todos");
+  const [categoryFilter, setCategoryFilter] = useState<number | 0>(0);
+  const [sort, setSort] = useState<"data" | "maior" | "menor">("data");
+  const [historyPage, setHistoryPage] = useState(0);
+  const [historyVisible, setHistoryVisible] = useState(HISTORY_STEP);
+  const historyScrollRef = useRef<HTMLDivElement>(null);
+
+  const dash = useQuery({
+    queryKey: ["dashboard", user.id, month],
+    queryFn: () => api.getDashboard({ token, month }),
+    enabled: view === "painel",
+  });
+  const invalidate = () => queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+  const showNotice = (msg: string) => {
+    setNotice(msg);
+    window.setTimeout(() => setNotice(""), 4200);
+  };
+
+  const toggleStatus = useMutation({
+    mutationFn: (tx: Tx) => api.setTransactionStatus({ token, id: tx.id, status: tx.status === "pago" ? "pendente" : "pago" }),
+    onSuccess: (_r, tx) => {
+      invalidate();
+      showNotice(tx.status === "pago"
+        ? "Voltou para pendente."
+        : tx.type === "receita" ? "Marcado como recebido." : "Marcado como pago.");
+    },
+    onError: (e) => showNotice(e instanceof Error ? e.message : "Não foi possível atualizar."),
+  });
+
+  const data = dash.data;
+  const filteredTx = useMemo(() => {
+    if (!data) return [];
+    const q = search.trim().toLowerCase();
+    const list = data.transactions.filter((t) =>
+      (typeFilter === "todos" || t.type === typeFilter) &&
+      (statusFilter === "todos" || t.status === statusFilter) &&
+      (categoryFilter === 0 || t.categoryId === categoryFilter) &&
+      (!q || t.description.toLowerCase().includes(q) || t.categoryName.toLowerCase().includes(q)),
+    );
+    if (sort === "maior") return [...list].sort((a, b) => b.amountCents - a.amountCents);
+    if (sort === "menor") return [...list].sort((a, b) => a.amountCents - b.amountCents);
+    return list;
+  }, [data, search, typeFilter, statusFilter, categoryFilter, sort]);
+
+  // Janela do histórico: página de até HISTORY_MAX itens, mostrando
+  // historyVisible deles (50 → 100 → 150 → 200 via "mostrar mais").
+  const historyPageCount = Math.max(1, Math.ceil(filteredTx.length / HISTORY_MAX));
+  const safeHistoryPage = Math.min(historyPage, historyPageCount - 1);
+  const historyStart = safeHistoryPage * HISTORY_MAX;
+  const historyPageItems = filteredTx.slice(historyStart, historyStart + HISTORY_MAX);
+  const visibleTx = historyPageItems.slice(0, historyVisible);
+
+  const grouped = useMemo(() => {
+    const map = new Map<string, Tx[]>();
+    for (const t of visibleTx) {
+      const arr = map.get(t.date) ?? [];
+      arr.push(t);
+      map.set(t.date, arr);
+    }
+    return [...map.entries()];
+  }, [visibleTx]);
+
+  const resetHistory = () => { setHistoryPage(0); setHistoryVisible(HISTORY_STEP); };
+  const changeMonth = (m: string) => { setMonth(m); resetHistory(); };
+  const scrollHistoryTop = () => historyScrollRef.current?.scrollTo({ top: 0 });
+  const goHistoryPage = (page: number) => {
+    setHistoryPage(page);
+    setHistoryVisible(HISTORY_STEP);
+    scrollHistoryTop();
+  };
+
+  const hasFilters = search.trim() !== "" || typeFilter !== "todos" || statusFilter !== "todos" || categoryFilter !== 0;
+  const clearFilters = () => { setSearch(""); setTypeFilter("todos"); setStatusFilter("todos"); setCategoryFilter(0); resetHistory(); };
+
+  const openAdd = () => { setEditing(null); setFormOpen(true); };
+  const openEdit = (tx: Tx) => { setEditing(tx); setFormOpen(true); };
+
+  return (
+    <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
+      
+      <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg)]/92 backdrop-blur pt-safe">
+        <div className="mx-auto flex max-w-[88rem] flex-wrap items-center gap-2 px-4 py-3 sm:px-6">
+          <div className="flex items-center gap-1" aria-label="Navegação de mês">
+            <button type="button" aria-label="Mês anterior" onClick={() => changeMonth(shiftMonth(month, -1))}
+              className="grid h-10 w-10 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface)]">
+              <ChevronLeft size={18} />
+            </button>
+            <div className="min-w-[9.5rem] text-center">
+              <p className="text-base font-black leading-tight tracking-tight sm:text-lg">{monthLabel(month)}</p>
+              <p className="text-[11px] font-semibold text-[var(--dim)]">suas finanças pessoais</p>
+            </div>
+            <button type="button" aria-label="Próximo mês" onClick={() => changeMonth(shiftMonth(month, 1))}
+              className="grid h-10 w-10 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface)]">
+              <ChevronRight size={18} />
+            </button>
+            {month !== currentMonth() && (
+              <button type="button" onClick={() => changeMonth(currentMonth())}
+                className="rounded-full border border-[var(--amber)] px-3 py-2 text-xs font-bold text-[var(--amber)]">
+                Hoje
+              </button>
+            )}
+          </div>
+          <div className="ml-auto flex items-center gap-2">
+            {user.role === "admin" && (
+              <button type="button" onClick={() => setView(view === "admin" ? "painel" : "admin")}
+                aria-pressed={view === "admin"}
+                className={`inline-flex items-center gap-2 rounded-full border px-4 py-2 text-sm font-bold ${view === "admin" ? "border-[var(--amber)] bg-[var(--amber-soft)]" : "border-[var(--border)] bg-[var(--surface)] hover:border-[var(--amber)]"}`}>
+                <ShieldCheck size={16} /> <span className="hidden sm:inline">{view === "admin" ? "Voltar ao painel" : "Admin"}</span><span className="sm:hidden">Admin</span>
+              </button>
+            )}
+            <span className="hidden max-w-[12rem] truncate text-sm font-bold text-[var(--dim)] md:inline" title={user.email}>
+              {user.name}{user.role === "admin" ? " · admin" : ""}
+            </span>
+            <button type="button" onClick={logout} aria-label="Sair da conta"
+              className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-bold hover:border-[var(--amber)]">
+              <LogOut size={16} /> <span className="hidden sm:inline">Sair</span>
+            </button>
+            <button type="button" onClick={() => setExportOpen(true)}
+              className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-bold hover:border-[var(--amber)]">
+              <Download size={16} /> <span className="hidden sm:inline">Exportar planilha</span><span className="sm:hidden">Exportar</span>
+            </button>
+            <button type="button" onClick={openAdd}
+              className="hidden items-center gap-2 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-extrabold text-[var(--on-accent)] sm:inline-flex">
+              <Plus size={16} /> Novo lançamento
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-[88rem] px-4 pb-28 pt-5 sm:px-6 sm:pb-12">
+        {view === "admin" && user.role === "admin" && <AdminPanel showNotice={showNotice} />}
+        {view === "painel" && dash.isPending && <p className="py-16 text-center text-sm text-[var(--dim)]">Carregando seu painel…</p>}
+        {view === "painel" && dash.error && (
+          <div className="card mt-8 p-5 text-center">
+            <p className="font-semibold">Não foi possível carregar o painel.</p>
+            <button type="button" onClick={() => dash.refetch()} className="mt-3 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-bold text-[var(--on-accent)]">
+              Tentar de novo
+            </button>
+          </div>
+        )}
+
+        {view === "painel" && data && (
+          <>
+            <SummaryHero data={data} month={month} onAdd={openAdd} />
+            <InsightsStrip data={data} month={month} />
+
+            {/* Centro: histórico contido. Direita: a pagar/receber + orçamento.
+                Gráficos e categorias ganham linhas próprias abaixo, em vez de
+                empilharem todos na coluna da direita. */}
+            <div className="mt-6 grid items-start gap-6 lg:grid-cols-12">
+              <section className="card min-w-0 p-4 sm:p-5 lg:col-span-7" aria-label="Lançamentos do mês">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-lg font-black tracking-tight">Lançamentos</h2>
+                  <span className="num text-xs text-[var(--dim)]">
+                    {filteredTx.length}{hasFilters ? ` de ${data.summary.count}` : ""} no mês
+                  </span>
+                  <div className="ml-auto flex rounded-full border border-[var(--border)] bg-[var(--surface)] p-0.5 text-xs font-bold">
+                    {(["todos", "receita", "despesa"] as const).map((f) => (
+                      <button key={f} type="button" onClick={() => { setTypeFilter(f); resetHistory(); }} aria-pressed={typeFilter === f}
+                        className={`rounded-full px-2.5 py-1.5 sm:px-3 ${typeFilter === f ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--dim)]"}`}>
+                        {f === "todos" ? "Todos" : f === "receita" ? "Receitas" : "Despesas"}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <label className="mt-3 flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--bg)] px-3.5">
+                  <Search size={16} className="shrink-0 text-[var(--dim)]" />
+                  <input aria-label="Buscar lançamento" value={search}
+                    onChange={(e) => { setSearch(e.target.value); resetHistory(); }}
+                    placeholder="Buscar por descrição ou categoria…" className="w-full bg-transparent py-2.5 text-sm outline-none" />
+                  {search && (
+                    <button type="button" aria-label="Limpar busca" onClick={() => { setSearch(""); resetHistory(); }}><X size={16} /></button>
+                  )}
+                </label>
+
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1 text-xs font-bold text-[var(--dim)]">
+                    <SlidersHorizontal size={13} /> Filtrar
+                  </span>
+                  <div className="flex rounded-full border border-[var(--border)] bg-[var(--surface)] p-0.5 text-xs font-bold">
+                    {([["todos", "Pagos e pendentes"], ["pago", "Pagos"], ["pendente", "Pendentes"]] as const).map(([f, label]) => (
+                      <button key={f} type="button" onClick={() => { setStatusFilter(f); resetHistory(); }} aria-pressed={statusFilter === f}
+                        className={`rounded-full px-2.5 py-1.5 ${statusFilter === f ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--dim)]"}`}>
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <select aria-label="Filtrar por categoria" value={categoryFilter}
+                    onChange={(e) => { setCategoryFilter(Number(e.target.value)); resetHistory(); }}
+                    className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-bold outline-none">
+                    <option value={0}>Todas as categorias</option>
+                    {data.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                  </select>
+                  <select aria-label="Ordenar lançamentos" value={sort}
+                    onChange={(e) => { setSort(e.target.value as typeof sort); resetHistory(); }}
+                    className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-bold outline-none">
+                    <option value="data">Mais recentes</option>
+                    <option value="maior">Maior valor</option>
+                    <option value="menor">Menor valor</option>
+                  </select>
+                  {hasFilters && (
+                    <button type="button" onClick={clearFilters} className="text-xs font-extrabold text-[var(--amber)]">
+                      Limpar filtros
+                    </button>
+                  )}
+                </div>
+
+                {data.transactions.length === 0 ? (
+                  <EmptyMonth month={month} totalCount={data.totalCount} onAdd={openAdd} />
+                ) : filteredTx.length === 0 ? (
+                  <p className="mt-4 rounded-[var(--radius)] border border-dashed border-[var(--border)] p-6 text-center text-sm text-[var(--dim)]">
+                    Nenhum lançamento combina com esses filtros.
+                  </p>
+                ) : (
+                  <>
+                    {/* Área rolável contida: o histórico rola aqui dentro,
+                        sem empurrar o resto da página para baixo. */}
+                    <div ref={historyScrollRef} tabIndex={0}
+                      aria-label={`Histórico de lançamentos, mostrando ${visibleTx.length} de ${filteredTx.length}`}
+                      className="history-scroll mt-4 max-h-[30rem] overflow-y-auto overscroll-contain pr-1 sm:max-h-[34rem] lg:max-h-[37rem]">
+                      {sort !== "data" ? (
+                        <TxList flat items={visibleTx} showDate onEdit={openEdit} onDelete={setDeleting}
+                          onToggle={(tx) => toggleStatus.mutate(tx)} />
+                      ) : (
+                        <div className="space-y-4 pb-1">
+                          {grouped.map(([date, items]) => (
+                            <div key={date}>
+                              <p className="num sticky top-0 z-10 bg-[var(--surface)] py-1.5 text-xs font-semibold uppercase tracking-wide text-[var(--dim)]">
+                                {dateLabel(date)}
+                              </p>
+                              <TxList flat items={items} onEdit={openEdit} onDelete={setDeleting}
+                                onToggle={(tx) => toggleStatus.mutate(tx)} />
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[var(--border)] pt-3">
+                      <p className="num text-xs font-semibold text-[var(--dim)]" aria-live="polite">
+                        Mostrando {historyStart + 1}–{historyStart + visibleTx.length} de {filteredTx.length}
+                        {hasFilters ? " filtrados" : " no mês"} · até {HISTORY_MAX} por vez
+                        {historyPageCount > 1 && ` · página ${safeHistoryPage + 1} de ${historyPageCount}`}
+                      </p>
+                      <div className="ml-auto flex flex-wrap items-center gap-2">
+                        {historyVisible > HISTORY_STEP && (
+                          <button type="button"
+                            onClick={() => { setHistoryVisible(HISTORY_STEP); scrollHistoryTop(); }}
+                            className="rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold text-[var(--dim)] hover:border-[var(--amber)] hover:text-[var(--text)]">
+                            Recolher
+                          </button>
+                        )}
+                        {visibleTx.length < historyPageItems.length && (
+                          <button type="button"
+                            onClick={() => setHistoryVisible((v) => Math.min(HISTORY_MAX, v + HISTORY_STEP))}
+                            className="rounded-full bg-[var(--accent)] px-4 py-2 text-xs font-extrabold text-[var(--on-accent)]">
+                            Mostrar mais {Math.min(HISTORY_STEP, historyPageItems.length - visibleTx.length)}
+                          </button>
+                        )}
+                        {historyPageCount > 1 && (
+                          <>
+                            <button type="button" disabled={safeHistoryPage === 0}
+                              onClick={() => goHistoryPage(safeHistoryPage - 1)}
+                              aria-label="Página anterior do histórico"
+                              className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold disabled:opacity-40">
+                              <ChevronLeft size={14} /> Anterior
+                            </button>
+                            <button type="button" disabled={safeHistoryPage >= historyPageCount - 1}
+                              onClick={() => goHistoryPage(safeHistoryPage + 1)}
+                              aria-label="Próxima página do histórico"
+                              className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold disabled:opacity-40">
+                              Próximos {HISTORY_MAX} <ChevronRight size={14} />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </>
+                )}
+              </section>
+
+              <aside className="min-w-0 space-y-6 lg:col-span-5">
+                <UpcomingPanel data={data} onEdit={openEdit} onToggle={(tx) => toggleStatus.mutate(tx)} />
+                <BudgetPanel data={data} onChanged={invalidate} showNotice={showNotice} />
+              </aside>
+            </div>
+
+            <div className="mt-6 grid items-stretch gap-6 lg:grid-cols-3">
+              <CategoryChart data={data} onPickCategory={(id) => { setCategoryFilter(id); resetHistory(); }} />
+              <EvolutionChart data={data} month={month} onPickMonth={changeMonth} />
+              <YearView data={data} month={month} onPickMonth={changeMonth} />
+            </div>
+
+            <div className="mt-6">
+              <CategoriesPanel categories={data.categories} onChanged={invalidate} showNotice={showNotice} />
+            </div>
+          </>
+        )}
+      </main>
+
+      {view === "painel" && (
+      <button type="button" onClick={openAdd} aria-label="Novo lançamento"
+        className="fixed bottom-safe-offset-5 right-4 z-30 inline-flex items-center gap-2 rounded-full bg-[var(--accent)] px-5 py-3.5 text-sm font-extrabold text-[var(--on-accent)] shadow-lg sm:hidden">
+        <Plus size={18} /> Lançar
+      </button>
+      )}
+
+      {notice && (
+        <p role="status" className="fixed bottom-safe-offset-24 left-1/2 z-50 w-max max-w-[92vw] -translate-x-1/2 rounded-2xl bg-[var(--text)] px-4 py-2.5 text-center text-sm font-semibold text-[var(--bg)] shadow-lg sm:bottom-safe-offset-6">
+          {notice}
+        </p>
+      )}
+
+      {formOpen && data && (
+        <TransactionForm
+          month={month} categories={data.categories} editing={editing}
+          onClose={() => setFormOpen(false)}
+          onSaved={(msg) => { setFormOpen(false); invalidate(); showNotice(msg); }}
+        />
+      )}
+      {deleting && (
+        <DeleteConfirm tx={deleting} onClose={() => setDeleting(null)}
+          onDone={(msg) => { setDeleting(null); invalidate(); showNotice(msg); }} />
+      )}
+      {exportOpen && (
+        <ExportDialog month={month} onClose={() => setExportOpen(false)} showNotice={showNotice} />
+      )}
+    </div>
+  );
+}
+
+function DeltaChip({ current, previous, invert = false }: { current: number; previous: number; invert?: boolean }) {
+  const pct = pctChange(current, previous);
+  if (pct === null) return <span className="text-[11px] font-semibold opacity-70">sem base no mês anterior</span>;
+  const good = invert ? pct <= 0 : pct >= 0;
+  const Icon = pct >= 0 ? TrendingUp : TrendingDown;
+  return (
+    <span className={`inline-flex items-center gap-1 text-[11px] font-extrabold ${good ? "text-[#5eead4]" : "text-[#fdba74]"}`}>
+      <Icon size={12} /> {pct >= 0 ? "+" : ""}{pct}% vs. mês anterior
+    </span>
+  );
+}
+
+function SummaryHero({ data, month, onAdd }: { data: Dashboard; month: string; onAdd: () => void }) {
+  const { receitas, despesas, saldo } = data.summary;
+  const { pending, projection, previous } = data;
+  const comprometido = projection.receitasProjetadas > 0
+    ? Math.min(100, Math.round((projection.despesasProjetadas / projection.receitasProjetadas) * 100)) : null;
+  return (
+    <section aria-label="Resumo do mês" className="hero-panel overflow-hidden rounded-[calc(var(--radius)+8px)] shadow-lg">
+      <div className="px-5 py-6 sm:px-8 sm:py-7">
+        <div className="flex flex-wrap items-start gap-x-8 gap-y-4">
+          <div className="min-w-0">
+            <p className="text-xs font-extrabold uppercase tracking-[0.16em] opacity-75">Saldo realizado · {monthLabel(month)}</p>
+            <p className={`num mt-1 text-[2.6rem] font-semibold leading-none sm:text-6xl ${saldo < 0 ? "text-[#fdba74]" : ""}`}>
+              {fmt(saldo)}
+            </p>
+            <p className="mt-2"><DeltaChip current={saldo} previous={previous.saldo} /></p>
+          </div>
+          <div className="ml-auto rounded-2xl bg-white/10 px-4 py-3 backdrop-blur-sm">
+            <p className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wide opacity-80">
+              <Gauge size={13} /> Projeção de fechamento
+            </p>
+            <p className={`num mt-0.5 text-2xl font-semibold ${projection.saldoProjetado < 0 ? "text-[#fdba74]" : ""}`}>
+              {fmt(projection.saldoProjetado)}
+            </p>
+            <p className="text-[11px] font-semibold opacity-80">
+              {pending.count > 0
+                ? `contando ${fmt(pending.aReceber)} a receber e ${fmt(pending.aPagar)} a pagar`
+                : "sem pendências neste mês"}
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-6 grid grid-cols-2 gap-4 border-t border-white/15 pt-4 sm:grid-cols-4">
+          <div>
+            <p className="inline-flex items-center gap-1 text-xs font-extrabold uppercase tracking-wide opacity-80">
+              <ArrowUpRight size={14} /> Entrou
+            </p>
+            <p className="num mt-1 text-xl font-semibold sm:text-2xl">{fmt(receitas)}</p>
+            <DeltaChip current={receitas} previous={previous.receitas} />
+          </div>
+          <div>
+            <p className="inline-flex items-center gap-1 text-xs font-extrabold uppercase tracking-wide opacity-80">
+              <ArrowDownRight size={14} /> Saiu
+            </p>
+            <p className="num mt-1 text-xl font-semibold sm:text-2xl">{fmt(despesas)}</p>
+            <DeltaChip current={despesas} previous={previous.despesas} invert />
+          </div>
+          <div>
+            <p className="text-xs font-extrabold uppercase tracking-wide opacity-80">A receber</p>
+            <p className="num mt-1 text-xl font-semibold sm:text-2xl">{fmt(pending.aReceber)}</p>
+            <p className="text-[11px] font-semibold opacity-70">pendente no mês</p>
+          </div>
+          <div>
+            <p className="text-xs font-extrabold uppercase tracking-wide opacity-80">A pagar</p>
+            <p className="num mt-1 text-xl font-semibold sm:text-2xl">{fmt(pending.aPagar)}</p>
+            <p className="text-[11px] font-semibold opacity-70">pendente no mês</p>
+          </div>
+        </div>
+
+        {comprometido !== null && (
+          <div className="mt-5">
+            <div className="h-2 overflow-hidden rounded-full bg-white/15" role="img"
+              aria-label={`Despesas projetadas comprometem ${comprometido}% da renda projetada`}>
+              <div className="h-full rounded-full bg-gradient-to-r from-[#f2a81d] to-[#fb923c] transition-all"
+                style={{ width: `${comprometido}%` }} />
+            </div>
+            <p className="mt-2 text-xs font-semibold opacity-90">
+              {comprometido >= 100
+                ? "Atenção: as despesas projetadas passam da renda projetada do mês."
+                : `As despesas projetadas comprometem ${comprometido}% da renda projetada.`}
+            </p>
+          </div>
+        )}
+
+        {data.totalCount === 0 && (
+          <div className="mt-5 flex flex-wrap items-center gap-3">
+            <p className="text-sm opacity-90">Nenhum lançamento ainda. Comece pelo primeiro — leva segundos.</p>
+            <button type="button" onClick={onAdd}
+              className="inline-flex items-center gap-2 rounded-full bg-[#f2a81d] px-4 py-2 text-sm font-extrabold text-[#1d1304]">
+              <Plus size={16} /> Lançar o primeiro
+            </button>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function InsightsStrip({ data, month }: { data: Dashboard; month: string }) {
+  const despesasCat = data.categoryTotals.filter((c) => c.type === "despesa");
+  const maior = despesasCat[0];
+  const [y = 1970, m = 1] = month.split("-").map(Number);
+  const daysInMonth = new Date(y, m, 0).getDate();
+  const isCurrent = month === currentMonth();
+  const dayNow = isCurrent ? new Date().getDate() : daysInMonth;
+  const mediaDiaria = dayNow > 0 ? Math.round(data.summary.despesas / dayNow) : 0;
+  const ritmo = isCurrent && dayNow > 0 ? Math.round((data.summary.despesas / dayNow) * daysInMonth) : null;
+  const budgetCats = data.categories.filter((c) => c.type === "despesa" && c.budgetCents !== null);
+  const budgetTotal = budgetCats.reduce((s, c) => s + (c.budgetCents ?? 0), 0);
+  const budgetUsed = despesasCat
+    .filter((c) => c.budgetCents !== null)
+    .reduce((s, c) => s + c.totalCents, 0);
+
+  const cards: { label: string; value: string; hint: string }[] = [
+    {
+      label: "Maior despesa do mês",
+      value: maior ? fmt(maior.totalCents) : "—",
+      hint: maior ? maior.name : "nada lançado ainda",
+    },
+    {
+      label: "Média de gasto por dia",
+      value: data.summary.despesas > 0 ? fmt(mediaDiaria) : "—",
+      hint: isCurrent ? `nos ${dayNow} dias decorridos` : `em ${daysInMonth} dias do mês`,
+    },
+    {
+      label: "No ritmo atual, fecharia em",
+      value: ritmo !== null && data.summary.despesas > 0 ? fmt(ritmo) : "—",
+      hint: isCurrent ? "de despesas no mês inteiro" : "vale para o mês corrente",
+    },
+    {
+      label: "Orçamento do mês",
+      value: budgetTotal > 0 ? `${Math.round((budgetUsed / budgetTotal) * 100)}% usado` : "Sem metas",
+      hint: budgetTotal > 0 ? `${fmt(budgetUsed)} de ${fmt(budgetTotal)}` : "defina metas no painel de orçamento",
+    },
+  ];
+  return (
+    <div className="mt-4 grid grid-cols-2 gap-3 xl:grid-cols-4">
+      {cards.map((c) => (
+        <div key={c.label} className="card px-4 py-3.5">
+          <p className="text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">{c.label}</p>
+          <p className="num mt-1 truncate text-lg font-semibold sm:text-xl">{c.value}</p>
+          <p className="truncate text-xs text-[var(--dim)]">{c.hint}</p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function TxBadges({ tx }: { tx: Tx }) {
+  return (
+    <>
+      {tx.status === "pendente" && (
+        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--amber-soft)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--warn)]">
+          <CalendarClock size={11} /> {tx.type === "receita" ? "a receber" : "a pagar"} · {dueLabel(tx.date)}
+        </span>
+      )}
+      {tx.installmentTotal !== null && tx.installmentCurrent !== null && (
+        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--dim)]">
+          <CreditCard size={11} /> parcela {tx.installmentCurrent}/{tx.installmentTotal}
+        </span>
+      )}
+      {tx.recurring && (
+        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--dim)]">
+          <Repeat size={11} /> recorrente
+        </span>
+      )}
+    </>
+  );
+}
+
+function TxList({ items, showDate = false, flat = false, onEdit, onDelete, onToggle }: {
+  items: Tx[]; showDate?: boolean; flat?: boolean;
+  onEdit: (tx: Tx) => void; onDelete: (tx: Tx) => void; onToggle: (tx: Tx) => void;
+}) {
+  return (
+    <ul className={`${flat
+      ? "rounded-[var(--radius)] border border-[var(--border)]"
+      : "card mt-4"} divide-y divide-[var(--border)] overflow-hidden`}>
+      {items.map((tx) => (
+        <li key={tx.id} className={`flex items-center gap-2.5 px-3.5 py-3 sm:gap-3 sm:px-4 ${tx.status === "pendente" ? "opacity-90" : ""}`}>
+          <button type="button" onClick={() => onToggle(tx)}
+            aria-label={tx.status === "pago"
+              ? `Marcar ${tx.description || tx.categoryName} como pendente`
+              : `Marcar ${tx.description || tx.categoryName} como ${tx.type === "receita" ? "recebido" : "pago"}`}
+            title={tx.status === "pago" ? "Pago — toque para voltar a pendente" : "Pendente — toque para baixar"}
+            className={`grid h-8 w-8 shrink-0 place-items-center rounded-full border-2 transition ${
+              tx.status === "pago"
+                ? "border-[var(--income)] bg-[var(--income)] text-white"
+                : "border-[var(--amber)] bg-[var(--amber-soft)] text-transparent hover:text-[var(--warn)]"
+            }`}>
+            <Check size={15} strokeWidth={3} />
+          </button>
+          <span className="hidden h-2.5 w-2.5 shrink-0 rounded-full sm:block" style={{ background: tx.categoryColor }} aria-hidden />
+          <div className="min-w-0 flex-1">
+            <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-bold leading-snug">
+              <span className="break-words">{tx.description || tx.categoryName}</span>
+              <TxBadges tx={tx} />
+            </p>
+            <p className="text-xs text-[var(--dim)]">
+              {tx.categoryName}{showDate ? ` · ${dateLabel(tx.date)}` : ""}
+            </p>
+          </div>
+          <span className={`num shrink-0 text-sm font-semibold ${tx.type === "receita" ? "text-[var(--income)]" : "text-[var(--expense)]"}`}>
+            {fmtSigned(tx)}
+          </span>
+          <button type="button" aria-label={`Editar ${tx.description || tx.categoryName}`} onClick={() => onEdit(tx)}
+            className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-[var(--surface-alt)]">
+            <Pencil size={15} />
+          </button>
+          <button type="button" aria-label={`Excluir ${tx.description || tx.categoryName}`} onClick={() => onDelete(tx)}
+            className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-[var(--surface-alt)] hover:text-[var(--expense)]">
+            <Trash2 size={15} />
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function EmptyMonth({ month, totalCount, onAdd }: { month: string; totalCount: number; onAdd: () => void }) {
+  return (
+    <div className="mt-4 rounded-[var(--radius)] border border-dashed border-[var(--border)] px-6 py-10 text-center">
+      <Wallet className="mx-auto text-[var(--amber)]" size={34} />
+      <p className="mt-3 font-black">
+        {totalCount === 0 ? "Nada lançado ainda" : `Nenhum lançamento em ${monthLabel(month)}`}
+      </p>
+      <p className="mx-auto mt-1 max-w-sm text-sm text-[var(--dim)]">
+        Lance seu salário, o mercado, o aluguel, aquela compra parcelada… O painel soma tudo,
+        projeta o fechamento e avisa o que vence.
+      </p>
+      <button type="button" onClick={onAdd}
+        className="mt-4 inline-flex items-center gap-2 rounded-full bg-[var(--accent)] px-5 py-2.5 text-sm font-extrabold text-[var(--on-accent)]">
+        <Plus size={16} /> Novo lançamento
+      </button>
+    </div>
+  );
+}
+
+function UpcomingPanel({ data, onEdit, onToggle }: {
+  data: Dashboard; onEdit: (tx: Tx) => void; onToggle: (tx: Tx) => void;
+}) {
+  const today = todayStr();
+  const items = data.upcoming.slice(0, 8);
+  const overdue = data.upcoming.filter((t) => t.date < today);
+  return (
+    <section aria-label="Contas a pagar e receber" className="card p-5">
+      <div className="flex items-center gap-2">
+        <CalendarClock size={18} className="text-[var(--amber)]" />
+        <h2 className="text-base font-black tracking-tight">A pagar e a receber</h2>
+        {overdue.length > 0 && (
+          <span className="ml-auto rounded-full bg-[var(--expense)] px-2 py-0.5 text-[11px] font-extrabold text-white">
+            {overdue.length} vencida{overdue.length === 1 ? "" : "s"}
+          </span>
+        )}
+      </div>
+      {items.length === 0 ? (
+        <p className="py-5 text-center text-sm text-[var(--dim)]">
+          Nada pendente. Lance uma conta com status “pendente” e ela aparece aqui até você baixar.
+        </p>
+      ) : (
+        <ul className="mt-3 divide-y divide-[var(--border)]">
+          {items.map((tx) => (
+            <li key={tx.id} className="flex items-center gap-2.5 py-2.5">
+              <button type="button" onClick={() => onToggle(tx)}
+                aria-label={`Baixar ${tx.description || tx.categoryName}`}
+                title={tx.type === "receita" ? "Marcar como recebido" : "Marcar como pago"}
+                className="grid h-8 w-8 shrink-0 place-items-center rounded-full border-2 border-[var(--amber)] bg-[var(--amber-soft)] text-[var(--warn)]">
+                <Check size={15} strokeWidth={3} />
+              </button>
+              <button type="button" onClick={() => onEdit(tx)} className="min-w-0 flex-1 text-left"
+                aria-label={`Editar ${tx.description || tx.categoryName}`}>
+                <span className="block truncate text-sm font-bold">{tx.description || tx.categoryName}</span>
+                <span className={`block text-xs font-semibold ${tx.date < today ? "text-[var(--expense)]" : "text-[var(--dim)]"}`}>
+                  {dateLabel(tx.date)} · {dueLabel(tx.date)}
+                  {tx.installmentTotal !== null ? ` · parcela ${tx.installmentCurrent}/${tx.installmentTotal}` : ""}
+                </span>
+              </button>
+              <span className={`num shrink-0 text-sm font-semibold ${tx.type === "receita" ? "text-[var(--income)]" : "text-[var(--expense)]"}`}>
+                {fmtSigned(tx)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {data.upcoming.length > items.length && (
+        <p className="mt-2 text-[11px] text-[var(--dim)]">
+          e mais {data.upcoming.length - items.length} pendência{data.upcoming.length - items.length === 1 ? "" : "s"} nos próximos meses.
+        </p>
+      )}
+    </section>
+  );
+}
+
+function BudgetPanel({ data, onChanged, showNotice }: {
+  data: Dashboard; onChanged: () => void; showNotice: (m: string) => void;
+}) {
+  const { token } = useAuth();
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [value, setValue] = useState("");
+  const [error, setError] = useState("");
+
+  const setBudget = useMutation({
+    mutationFn: (args: { categoryId: number; amountCents: number | null }) => api.setBudget({ token, ...args }),
+    onSuccess: (_r, args) => {
+      setEditingId(null); setError(""); onChanged();
+      showNotice(args.amountCents === null ? "Meta removida." : "Meta mensal salva.");
+    },
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível salvar a meta."),
+  });
+
+  const spentByCat = new Map(data.categoryTotals.map((c) => [c.categoryId, c.totalCents]));
+  const expenseCats = data.categories.filter((c) => c.type === "despesa");
+  const withBudget = expenseCats.filter((c) => c.budgetCents !== null);
+  const withoutBudget = expenseCats.filter((c) => c.budgetCents === null);
+
+  const startEdit = (cat: Category) => {
+    setEditingId(cat.id);
+    setValue(cat.budgetCents !== null ? centsToInput(cat.budgetCents) : "");
+    setError("");
+  };
+  const submit = (e: FormEvent, cat: Category) => {
+    e.preventDefault();
+    const cents = parseAmountToCents(value);
+    if (cents === null) { setError("Informe um valor válido, por exemplo 800,00."); return; }
+    setBudget.mutate({ categoryId: cat.id, amountCents: cents });
+  };
+
+  const editor = (cat: Category) => (
+    <form onSubmit={(e) => submit(e, cat)} className="mt-2 rounded-xl bg-[var(--surface-alt)] p-3">
+      <label className="block text-xs font-extrabold text-[var(--dim)]">
+        Meta mensal para {cat.name} (R$)
+        <input aria-label={`Meta mensal para ${cat.name}`} inputMode="decimal" value={value} autoFocus
+          onChange={(e) => setValue(e.target.value)} placeholder="0,00"
+          className="num mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-base font-semibold text-[var(--text)] outline-none focus:border-[var(--amber)]" />
+      </label>
+      {error && <p role="alert" className="mt-1.5 text-xs font-bold text-[var(--expense)]">{error}</p>}
+      <div className="mt-2 flex flex-wrap gap-2">
+        <button type="submit" disabled={setBudget.isPending}
+          className="rounded-full bg-[var(--accent)] px-4 py-2 text-xs font-extrabold text-[var(--on-accent)] disabled:opacity-60">
+          Salvar meta
+        </button>
+        {cat.budgetCents !== null && (
+          <button type="button" disabled={setBudget.isPending}
+            onClick={() => setBudget.mutate({ categoryId: cat.id, amountCents: null })}
+            className="rounded-full border border-[var(--expense)] px-4 py-2 text-xs font-extrabold text-[var(--expense)]">
+            Remover meta
+          </button>
+        )}
+        <button type="button" onClick={() => setEditingId(null)}
+          className="rounded-full px-3 py-2 text-xs font-extrabold text-[var(--dim)]">
+          Cancelar
+        </button>
+      </div>
+    </form>
+  );
+
+  return (
+    <section aria-label="Orçamento por categoria" className="card p-5">
+      <div className="flex items-center gap-2">
+        <Target size={18} className="text-[var(--amber)]" />
+        <h2 className="text-base font-black tracking-tight">Orçamento por categoria</h2>
+      </div>
+      <p className="mt-1 text-xs text-[var(--dim)]">
+        Meta mensal por categoria, contando o que já foi pago e o que ainda vai vencer no mês.
+      </p>
+
+      {withBudget.length === 0 && (
+        <p className="py-4 text-center text-sm text-[var(--dim)]">Nenhuma meta definida ainda. Toque em “definir meta” numa categoria abaixo.</p>
+      )}
+      <ul className="history-scroll mt-3 max-h-[24rem] space-y-4 overflow-y-auto overscroll-contain pr-1">
+        {withBudget.map((cat) => {
+          const spent = spentByCat.get(cat.id) ?? 0;
+          const budget = cat.budgetCents ?? 0;
+          const pct = budget > 0 ? Math.round((spent / budget) * 100) : 0;
+          const over = spent > budget;
+          return (
+            <li key={cat.id}>
+              <div className="flex items-baseline gap-2 text-sm">
+                <span className="h-2.5 w-2.5 shrink-0 translate-y-px rounded-full" style={{ background: cat.color }} aria-hidden />
+                <span className="min-w-0 flex-1 truncate font-bold">{cat.name}</span>
+                <span className={`num text-xs font-semibold ${over ? "text-[var(--expense)]" : "text-[var(--dim)]"}`}>
+                  {fmt(spent)} de {fmt(budget)} · {pct}%
+                </span>
+                <button type="button" aria-label={`Editar meta de ${cat.name}`} onClick={() => startEdit(cat)}
+                  className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-[var(--surface-alt)]">
+                  <Pencil size={13} />
+                </button>
+              </div>
+              <div className="ml-[18px] mt-1.5 h-2 overflow-hidden rounded-full bg-[var(--surface-alt)]"
+                role="img" aria-label={`${cat.name}: ${pct}% da meta usada`}>
+                <div className="h-full rounded-full transition-all"
+                  style={{ width: `${Math.min(100, pct)}%`, background: over ? "var(--expense)" : pct >= 80 ? "var(--amber)" : cat.color }} />
+              </div>
+              <p className={`ml-[18px] mt-1 text-[11px] font-semibold ${over ? "text-[var(--expense)]" : "text-[var(--dim)]"}`}>
+                {over ? `Estourou a meta em ${fmt(spent - budget)}.` : `Ainda restam ${fmt(budget - spent)} neste mês.`}
+              </p>
+              {editingId === cat.id && editor(cat)}
+            </li>
+          );
+        })}
+      </ul>
+
+      {withoutBudget.length > 0 && (
+        <div className="mt-4 border-t border-[var(--border)] pt-3">
+          <p className="text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">Sem meta</p>
+          <ul className="history-scroll mt-2 flex max-h-[10rem] flex-wrap gap-1.5 overflow-y-auto overscroll-contain pr-1">
+            {withoutBudget.map((cat) => (
+              <li key={cat.id} className={editingId === cat.id ? "w-full" : undefined}>
+                <button type="button" onClick={() => startEdit(cat)} aria-label={`Definir meta para ${cat.name}`}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-dashed border-[var(--border)] px-2.5 py-1.5 text-xs font-bold text-[var(--dim)] hover:border-[var(--amber)] hover:text-[var(--text)]">
+                  <span className="h-2 w-2 rounded-full" style={{ background: cat.color }} aria-hidden />
+                  {cat.name} · definir meta
+                </button>
+                {editingId === cat.id && <div className="w-full">{editor(cat)}</div>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function CategoryChart({ data, onPickCategory }: { data: Dashboard; onPickCategory: (id: number) => void }) {
+  const [kind, setKind] = useState<TxType>("despesa");
+  const items = data.categoryTotals.filter((c) => c.type === kind);
+  const total = items.reduce((s, c) => s + c.totalCents, 0);
+  const max = Math.max(1, ...items.map((c) => c.totalCents));
+
+  let acc = 0;
+  const segments = items.map((c) => {
+    const start = total > 0 ? (acc / total) * 360 : 0;
+    acc += c.totalCents;
+    const end = total > 0 ? (acc / total) * 360 : 0;
+    return `${c.color} ${start}deg ${end}deg`;
+  });
+  const donut = segments.length > 0 ? `conic-gradient(${segments.join(", ")})` : "var(--surface-alt)";
+
+  return (
+    <section aria-label="Totais por categoria" className="card p-5">
+      <div className="flex items-center gap-2">
+        <h2 className="text-base font-black tracking-tight">Por categoria</h2>
+        <div className="ml-auto flex rounded-full border border-[var(--border)] p-0.5 text-xs font-bold">
+          {(["despesa", "receita"] as const).map((k) => (
+            <button key={k} type="button" onClick={() => setKind(k)} aria-pressed={kind === k}
+              className={`rounded-full px-3 py-1.5 ${kind === k ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--dim)]"}`}>
+              {k === "despesa" ? "Saiu" : "Entrou"}
+            </button>
+          ))}
+        </div>
+      </div>
+      {items.length === 0 ? (
+        <p className="py-6 text-center text-sm text-[var(--dim)]">
+          Nenhuma {kind === "despesa" ? "despesa" : "receita"} neste mês.
+        </p>
+      ) : (
+        <div className="mt-4 flex flex-col items-start gap-4 min-[480px]:flex-row lg:flex-col xl:flex-row">
+          <div className="relative h-28 w-28 shrink-0 rounded-full" style={{ background: donut }}
+            role="img" aria-label={`Distribuição de ${kind === "despesa" ? "despesas" : "receitas"} por categoria, total ${fmt(total)}`}>
+            <div className="absolute inset-[18%] grid place-items-center rounded-full bg-[var(--surface)] text-center">
+              <div>
+                <p className="num text-sm font-semibold leading-tight">{fmtShort(total)}</p>
+                <p className="text-[10px] font-bold uppercase tracking-wide text-[var(--dim)]">no mês</p>
+              </div>
+            </div>
+          </div>
+          <ul className="min-w-0 flex-1 space-y-2.5">
+            {items.slice(0, 6).map((c) => (
+              <li key={c.categoryId}>
+                <button type="button" onClick={() => onPickCategory(c.categoryId)}
+                  aria-label={`Filtrar lançamentos de ${c.name}`}
+                  className="w-full text-left">
+                  <span className="flex items-baseline gap-2 text-sm">
+                    <span className="h-2.5 w-2.5 shrink-0 translate-y-px rounded-full" style={{ background: c.color }} aria-hidden />
+                    <span className="min-w-0 flex-1 truncate font-bold">{c.name}</span>
+                    <span className="num text-xs text-[var(--dim)]">{total > 0 ? `${Math.round((c.totalCents / total) * 100)}%` : ""}</span>
+                    <span className="num font-semibold">{fmt(c.totalCents)}</span>
+                  </span>
+                  <span className="ml-[18px] mt-1 block h-1.5 overflow-hidden rounded-full bg-[var(--surface-alt)]">
+                    <span className="block h-full rounded-full" style={{ width: `${(c.totalCents / max) * 100}%`, background: c.color }} />
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {items.length > 0 && <p className="mt-3 text-[11px] text-[var(--dim)]">Toque numa categoria para filtrar os lançamentos. Valores incluem pendentes do mês.</p>}
+    </section>
+  );
+}
+
+function EvolutionChart({ data, month, onPickMonth }: { data: Dashboard; month: string; onPickMonth: (m: string) => void }) {
+  const max = Math.max(1, ...data.evolution.flatMap((e) => [e.receitas, e.despesas]));
+  const hasAny = data.evolution.some((e) => e.receitas > 0 || e.despesas > 0);
+  return (
+    <section aria-label="Evolução dos últimos 6 meses" className="card p-5">
+      <h2 className="text-base font-black tracking-tight">Últimos 6 meses</h2>
+      <div className="mt-1 flex gap-4 text-xs font-bold text-[var(--dim)]">
+        <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-sm bg-[var(--income)]" /> Entrou</span>
+        <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-sm bg-[var(--expense)]" /> Saiu</span>
+      </div>
+      {!hasAny ? (
+        <p className="py-8 text-center text-sm text-[var(--dim)]">O gráfico aparece conforme você lança.</p>
+      ) : (
+        <div className="mt-4 grid grid-cols-6 items-end gap-2">
+          {data.evolution.map((e) => {
+            const [, m = 1] = e.month.split("-").map(Number);
+            const selected = e.month === month;
+            return (
+              <button key={e.month} type="button" onClick={() => onPickMonth(e.month)}
+                aria-label={`${monthLabel(e.month)}: entrou ${fmt(e.receitas)}, saiu ${fmt(e.despesas)}, saldo ${fmt(e.saldo)}`}
+                className={`flex flex-col items-center gap-1.5 rounded-lg px-1 pb-1 pt-2 ${selected ? "bg-[var(--surface-alt)]" : ""}`}>
+                <span className="flex h-28 items-end gap-1">
+                  <span className="w-3 rounded-t bg-[var(--income)]" style={{ height: `${Math.max(2, (e.receitas / max) * 112)}px` }} />
+                  <span className="w-3 rounded-t bg-[var(--expense)]" style={{ height: `${Math.max(2, (e.despesas / max) * 112)}px` }} />
+                </span>
+                <span className={`text-[11px] font-extrabold capitalize ${selected ? "text-[var(--text)]" : "text-[var(--dim)]"}`}>
+                  {MESES_CURTOS[m - 1]}
+                </span>
+                <span className={`num text-[10px] ${e.saldo < 0 ? "text-[var(--expense)]" : "text-[var(--income)]"}`}>
+                  {e.receitas === 0 && e.despesas === 0 ? "—" : fmtShort(e.saldo)}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+      <p className="mt-2 text-[11px] text-[var(--dim)]">Toque num mês para abrir. O número embaixo é o saldo realizado.</p>
+    </section>
+  );
+}
+
+function YearView({ data, month, onPickMonth }: { data: Dashboard; month: string; onPickMonth: (m: string) => void }) {
+  const { yearView } = data;
+  const maxAbs = Math.max(1, ...yearView.months.map((m) => Math.abs(m.saldo)));
+  const hasAny = yearView.receitas > 0 || yearView.despesas > 0;
+  return (
+    <section aria-label={`Visão anual de ${yearView.year}`} className="card p-5">
+      <div className="flex flex-wrap items-baseline gap-2">
+        <h2 className="text-base font-black tracking-tight">Ano de {yearView.year}</h2>
+        <span className={`num ml-auto text-sm font-semibold ${yearView.saldo < 0 ? "text-[var(--expense)]" : "text-[var(--income)]"}`}>
+          saldo {fmt(yearView.saldo)}
+        </span>
+      </div>
+      <p className="mt-1 text-xs text-[var(--dim)]">
+        Entrou <span className="num font-semibold text-[var(--income)]">{fmt(yearView.receitas)}</span> ·
+        saiu <span className="num font-semibold text-[var(--expense)]">{fmt(yearView.despesas)}</span> no ano (realizado).
+      </p>
+      {!hasAny ? (
+        <p className="py-6 text-center text-sm text-[var(--dim)]">A visão do ano aparece conforme você lança.</p>
+      ) : (
+        <div className="mt-4 grid grid-cols-12 items-end gap-1">
+          {yearView.months.map((m) => {
+            const [, mm = 1] = m.month.split("-").map(Number);
+            const selected = m.month === month;
+            const h = Math.max(3, (Math.abs(m.saldo) / maxAbs) * 84);
+            return (
+              <button key={m.month} type="button" onClick={() => onPickMonth(m.month)}
+                aria-label={`${monthLabel(m.month)}: saldo ${fmt(m.saldo)}`}
+                className={`flex flex-col items-center gap-1 rounded-md px-0.5 pb-1 pt-1.5 ${selected ? "bg-[var(--surface-alt)]" : ""}`}>
+                <span className="flex h-[84px] items-end">
+                  <span className={`w-2.5 rounded-t sm:w-3.5 ${m.saldo < 0 ? "bg-[var(--expense)]" : "bg-[var(--income)]"}`}
+                    style={{ height: `${h}px` }} />
+                </span>
+                <span className={`text-[10px] font-extrabold capitalize ${selected ? "text-[var(--text)]" : "text-[var(--dim)]"}`}>
+                  {(MESES_CURTOS[mm - 1] ?? "").slice(0, 1)}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+      <p className="mt-2 text-[11px] text-[var(--dim)]">Saldo realizado de cada mês. Toque para abrir o mês.</p>
+    </section>
+  );
+}
+
+function CategoriesPanel({ categories, onChanged, showNotice }: {
+  categories: Category[]; onChanged: () => void; showNotice: (m: string) => void;
+}) {
+  const { token } = useAuth();
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [type, setType] = useState<TxType>("despesa");
+  const [color, setColor] = useState(CORES[1] ?? "#D97706");
+  const [error, setError] = useState("");
+
+  const add = useMutation({
+    mutationFn: () => api.addCategory({ token, type, name: name.trim(), color }),
+    onSuccess: () => { setName(""); setError(""); onChanged(); showNotice("Categoria criada."); },
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível criar a categoria."),
+  });
+  const remove = useMutation({
+    mutationFn: (id: number) => api.deleteCategory({ token, id }),
+    onSuccess: () => { onChanged(); showNotice("Categoria excluída."); },
+    onError: (e) => showNotice(e instanceof Error ? e.message : "Não foi possível excluir."),
+  });
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) { setError("Dê um nome à categoria."); return; }
+    add.mutate();
+  };
+
+  return (
+    <section aria-label="Categorias" className="card p-5">
+      <div className="flex items-center gap-2">
+        <h2 className="text-base font-black tracking-tight">Categorias</h2>
+        <button type="button" onClick={() => setOpen(!open)} aria-expanded={open}
+          className="ml-auto inline-flex items-center gap-1 rounded-full border border-[var(--border)] px-3 py-1.5 text-xs font-extrabold">
+          <Plus size={13} /> Nova categoria
+        </button>
+      </div>
+
+      {open && (
+        <form onSubmit={submit} className="mt-4 space-y-3 rounded-[var(--radius)] bg-[var(--surface-alt)] p-4">
+          <div className="flex rounded-full border border-[var(--border)] bg-[var(--surface)] p-0.5 text-xs font-bold">
+            {(["despesa", "receita"] as const).map((t) => (
+              <button key={t} type="button" onClick={() => setType(t)} aria-pressed={type === t}
+                className={`flex-1 rounded-full px-3 py-1.5 capitalize ${type === t ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--dim)]"}`}>
+                {t === "despesa" ? "Despesa" : "Receita"}
+              </button>
+            ))}
+          </div>
+          <label className="block text-xs font-extrabold text-[var(--dim)]">
+            Nome
+            <input {...FIELDS.addCategory.name} aria-label="Nome da categoria" value={name} onChange={(e) => setName(e.target.value)}
+              placeholder="Ex.: Streaming, Academia…"
+              className="mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-sm font-semibold text-[var(--text)] outline-none focus:border-[var(--amber)]" />
+          </label>
+          <div>
+            <p className="text-xs font-extrabold text-[var(--dim)]">Cor</p>
+            <div className="mt-1.5 flex flex-wrap gap-2">
+              {CORES.map((c) => (
+                <button key={c} type="button" aria-label={`Cor ${c}`} aria-pressed={color === c} onClick={() => setColor(c)}
+                  className={`h-8 w-8 rounded-full ${color === c ? "ring-2 ring-[var(--text)] ring-offset-2 ring-offset-[var(--surface-alt)]" : ""}`}
+                  style={{ background: c }} />
+              ))}
+            </div>
+          </div>
+          {error && <p role="alert" className="text-xs font-bold text-[var(--expense)]">{error}</p>}
+          <button type="submit" disabled={add.isPending}
+            className="w-full rounded-full bg-[var(--accent)] py-2.5 text-sm font-extrabold text-[var(--on-accent)] disabled:opacity-60">
+            {add.isPending ? "Criando…" : "Criar categoria"}
+          </button>
+        </form>
+      )}
+
+      <div className="mt-4 grid gap-5 sm:grid-cols-2">
+      {(["receita", "despesa"] as const).map((t) => (
+        <div key={t}>
+          <p className="text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">{t === "receita" ? "Receitas" : "Despesas"}</p>
+          <ul className="mt-2 flex flex-wrap gap-1.5">
+            {categories.filter((c) => c.type === t).map((c) => (
+              <li key={c.id} className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] py-1 pl-2.5 pr-1.5 text-xs font-bold">
+                <span className="h-2 w-2 rounded-full" style={{ background: c.color }} aria-hidden />
+                {c.name}
+                {!c.isDefault && (
+                  <button type="button" aria-label={`Excluir categoria ${c.name}`} onClick={() => remove.mutate(c.id)}
+                    className="grid h-6 w-6 place-items-center rounded-full text-[var(--dim)] hover:text-[var(--expense)]">
+                    <X size={12} />
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+      </div>
+    </section>
+  );
+}
+
+function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  return (
+    <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/55 p-0 sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-label={title}>
+      <div className="max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-[var(--surface)] p-5 pb-safe sm:rounded-3xl sm:pb-5">
+        <div className="mb-4 flex items-center gap-2">
+          <h2 className="flex-1 text-lg font-black tracking-tight">{title}</h2>
+          <button type="button" aria-label="Fechar" onClick={onClose} className="grid h-9 w-9 place-items-center rounded-full bg-[var(--surface-alt)]">
+            <X size={17} />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function TransactionForm({ month, categories, editing, onClose, onSaved }: {
+  month: string; categories: Category[]; editing: Tx | null;
+  onClose: () => void; onSaved: (msg: string) => void;
+}) {
+  const { token } = useAuth();
+  const [type, setType] = useState<TxType>(editing?.type ?? "despesa");
+  const [amount, setAmount] = useState(editing ? centsToInput(editing.amountCents) : "");
+  const [date, setDate] = useState(editing?.date ?? (month === currentMonth() ? todayStr() : `${month}-01`));
+  const [categoryId, setCategoryId] = useState<number | null>(editing?.categoryId ?? null);
+  const [description, setDescription] = useState(editing?.description ?? "");
+  const [recurring, setRecurring] = useState(editing?.recurring ?? false);
+  const [status, setStatus] = useState<TxStatus>(editing?.status ?? "pago");
+  const [parcelado, setParcelado] = useState(false);
+  const [installments, setInstallments] = useState(2);
+  const [error, setError] = useState("");
+
+  const options = categories.filter((c) => c.type === type);
+  const selectedCategory = categoryId !== null && options.some((c) => c.id === categoryId)
+    ? categoryId : (options[0]?.id ?? null);
+  const amountCents = parseAmountToCents(amount);
+  const perInstallment = parcelado && amountCents !== null ? Math.round(amountCents / installments) : null;
+
+  const save = useMutation({
+    mutationFn: async (cents: number) => {
+      if (selectedCategory === null) throw new Error("Escolha uma categoria.");
+      if (editing) {
+        await api.updateTransaction({
+          token, id: editing.id, type, amountCents: cents, date,
+          categoryId: selectedCategory, description: description.trim(), recurring, status,
+        });
+        return "Lançamento atualizado.";
+      }
+      const r = await api.addTransaction({
+        token, type, amountCents: cents, date, categoryId: selectedCategory,
+        description: description.trim(), recurring: parcelado ? false : recurring,
+        status, installments: parcelado ? installments : 1,
+      });
+      if (parcelado && r.created > 1) return `Compra parcelada em ${r.created}x criada — as parcelas entram como pendentes nos próximos meses.`;
+      if (recurring && r.created > 1) return `Recorrência criada para os próximos ${r.created} meses (os seguintes ficam pendentes até você baixar).`;
+      return status === "pendente" ? "Conta lançada como pendente." : "Lançamento salvo.";
+    },
+    onSuccess: (msg) => onSaved(msg),
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível salvar. Tente de novo."),
+  });
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const cents = parseAmountToCents(amount);
+    if (cents === null) { setError("Informe um valor válido, por exemplo 250,00."); return; }
+    if (!date) { setError("Escolha a data do lançamento."); return; }
+    if (selectedCategory === null) { setError("Escolha uma categoria."); return; }
+    setError("");
+    save.mutate(cents);
+  };
+
+  const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--amber)]";
+  const labelCls = "block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]";
+
+  return (
+    <Modal title={editing ? "Editar lançamento" : "Novo lançamento"} onClose={onClose}>
+      <form onSubmit={submit} className="space-y-4">
+        <div className="grid grid-cols-2 gap-2" role="group" aria-label="Tipo de lançamento">
+          <button type="button" aria-pressed={type === "despesa"} onClick={() => setType("despesa")}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-3 text-sm font-black ${type === "despesa" ? "border-[var(--expense)] bg-[var(--expense)] text-white" : "border-[var(--border)] text-[var(--dim)]"}`}>
+            <ArrowDownRight size={16} /> Despesa
+          </button>
+          <button type="button" aria-pressed={type === "receita"} onClick={() => setType("receita")}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-3 text-sm font-black ${type === "receita" ? "border-[var(--income)] bg-[var(--income)] text-white" : "border-[var(--border)] text-[var(--dim)]"}`}>
+            <ArrowUpRight size={16} /> Receita
+          </button>
+        </div>
+
+        <label className={labelCls}>
+          {parcelado && !editing ? "Valor total da compra (R$)" : "Valor (R$)"}
+          <input aria-label="Valor em reais" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)}
+            placeholder="0,00" autoFocus={!editing}
+            className={`${inputCls} num text-2xl font-semibold`} />
+        </label>
+
+        <div className="grid grid-cols-2 gap-2" role="group" aria-label="Status do lançamento">
+          <button type="button" aria-pressed={status === "pago"} onClick={() => setStatus("pago")}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-sm font-extrabold ${status === "pago" ? "border-[var(--income)] bg-[var(--income)] text-white" : "border-[var(--border)] text-[var(--dim)]"}`}>
+            <Check size={15} /> {type === "receita" ? "Já recebi" : "Já paguei"}
+          </button>
+          <button type="button" aria-pressed={status === "pendente"} onClick={() => setStatus("pendente")}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-sm font-extrabold ${status === "pendente" ? "border-[var(--amber)] bg-[var(--amber)] text-white" : "border-[var(--border)] text-[var(--dim)]"}`}>
+            <CalendarClock size={15} /> {type === "receita" ? "A receber" : "A pagar"}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <label className={labelCls}>
+            {status === "pendente" ? "Vencimento" : "Data"}
+            <input aria-label={status === "pendente" ? "Data de vencimento" : "Data do lançamento"} type="date"
+              value={date} onChange={(e) => setDate(e.target.value)} className={`${inputCls} num`} />
+          </label>
+          <label className={labelCls}>
+            Categoria
+            <select aria-label="Categoria" value={selectedCategory ?? ""} onChange={(e) => setCategoryId(Number(e.target.value))} className={inputCls}>
+              {options.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+          </label>
+        </div>
+
+        <label className={labelCls}>
+          Descrição (opcional)
+          <input {...FIELDS.addTransaction.description} aria-label="Descrição" value={description} onChange={(e) => setDescription(e.target.value)}
+            placeholder={type === "despesa" ? "Ex.: Conta de luz, fatura do cartão…" : "Ex.: Salário, reembolso…"}
+            className={inputCls} />
+        </label>
+
+        {!editing && (
+          <div className="space-y-2">
+            <label className="flex cursor-pointer items-start gap-3 rounded-xl bg-[var(--surface-alt)] p-3.5">
+              <input type="checkbox" checked={parcelado}
+                onChange={(e) => { setParcelado(e.target.checked); if (e.target.checked) setRecurring(false); }}
+                aria-label="Compra parcelada" className="mt-0.5 h-5 w-5 accent-[#D97706]" />
+              <span className="text-sm">
+                <span className="inline-flex items-center gap-1.5 font-black"><CreditCard size={15} /> Parcelado</span>
+                <span className="block text-xs text-[var(--dim)]">
+                  Divide o valor total em parcelas mensais; as próximas entram como pendentes.
+                </span>
+              </span>
+            </label>
+            {parcelado && (
+              <div className="flex items-center gap-3 rounded-xl border border-[var(--border)] p-3.5">
+                <label className="flex items-center gap-2 text-sm font-extrabold">
+                  Parcelas
+                  <input {...FIELDS.addTransaction.installments} aria-label="Número de parcelas" value={installments}
+                    onChange={(e) => setInstallments(Math.min(48, Math.max(2, Number(e.target.value) || 2)))}
+                    className="num w-20 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-2 text-base font-semibold outline-none focus:border-[var(--amber)]" />
+                </label>
+                <p className="num text-sm font-semibold text-[var(--dim)]">
+                  {perInstallment !== null ? `${installments}x de ${fmt(perInstallment)}` : "informe o valor total"}
+                </p>
+              </div>
+            )}
+            <label className="flex cursor-pointer items-start gap-3 rounded-xl bg-[var(--surface-alt)] p-3.5">
+              <input type="checkbox" checked={recurring}
+                onChange={(e) => { setRecurring(e.target.checked); if (e.target.checked) setParcelado(false); }}
+                aria-label="Lançamento recorrente mensal" className="mt-0.5 h-5 w-5 accent-[#D97706]" />
+              <span className="text-sm">
+                <span className="inline-flex items-center gap-1.5 font-black"><Repeat size={15} /> Recorrente todo mês</span>
+                <span className="block text-xs text-[var(--dim)]">
+                  Cria o mesmo lançamento nos próximos 12 meses (aluguel, salário, assinaturas…).
+                  Os meses seguintes ficam pendentes até você baixar.
+                </span>
+              </span>
+            </label>
+          </div>
+        )}
+        {editing && (
+          <label className="flex cursor-pointer items-start gap-3 rounded-xl bg-[var(--surface-alt)] p-3.5">
+            <input type="checkbox" checked={recurring} onChange={(e) => setRecurring(e.target.checked)}
+              aria-label="Lançamento recorrente mensal" className="mt-0.5 h-5 w-5 accent-[#D97706]" />
+            <span className="text-sm">
+              <span className="font-black">Recorrente todo mês</span>
+              <span className="block text-xs text-[var(--dim)]">Marca este lançamento como recorrente.</span>
+            </span>
+          </label>
+        )}
+
+        {error && <p role="alert" className="rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+
+        <button type="submit" disabled={save.isPending}
+          className="w-full rounded-full bg-[var(--accent)] py-3.5 text-sm font-black text-[var(--on-accent)] disabled:opacity-60">
+          {save.isPending ? "Salvando…" : editing ? "Salvar alterações" : "Salvar lançamento"}
+        </button>
+      </form>
+    </Modal>
+  );
+}
+
+function DeleteConfirm({ tx, onClose, onDone }: { tx: Tx; onClose: () => void; onDone: (msg: string) => void }) {
+  const { token } = useAuth();
+  const [error, setError] = useState("");
+  const del = useMutation({
+    mutationFn: (mode: "um" | "futuros") => api.deleteTransaction({ token, id: tx.id, mode }),
+    onSuccess: (r) => onDone(r.deleted > 1 ? `${r.deleted} lançamentos excluídos.` : "Lançamento excluído."),
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível excluir."),
+  });
+  const isParcel = tx.installmentTotal !== null;
+  return (
+    <Modal title="Excluir lançamento" onClose={onClose}>
+      <p className="text-sm">
+        <span className="font-bold">{tx.description || tx.categoryName}</span> · {dateLabel(tx.date)} ·{" "}
+        <span className={`num font-semibold ${tx.type === "receita" ? "text-[var(--income)]" : "text-[var(--expense)]"}`}>{fmtSigned(tx)}</span>
+        {isParcel ? ` · parcela ${tx.installmentCurrent}/${tx.installmentTotal}` : ""}
+      </p>
+      {tx.seriesId ? (
+        <>
+          <p className="mt-2 text-sm text-[var(--dim)]">
+            Este lançamento faz parte de {isParcel ? "um parcelamento" : "uma recorrência mensal"}. O que você quer excluir?
+          </p>
+          <div className="mt-4 space-y-2">
+            <button type="button" disabled={del.isPending} onClick={() => del.mutate("um")}
+              className="w-full rounded-full border border-[var(--expense)] py-3 text-sm font-black text-[var(--expense)] disabled:opacity-60">
+              {isParcel ? "Só esta parcela" : "Só este mês"}
+            </button>
+            <button type="button" disabled={del.isPending} onClick={() => del.mutate("futuros")}
+              className="w-full rounded-full bg-[var(--expense)] py-3 text-sm font-black text-white disabled:opacity-60">
+              {isParcel ? "Esta e as parcelas seguintes" : "Este e os próximos meses"}
+            </button>
+          </div>
+        </>
+      ) : (
+        <button type="button" disabled={del.isPending} onClick={() => del.mutate("um")}
+          className="mt-4 w-full rounded-full bg-[var(--expense)] py-3 text-sm font-black text-white disabled:opacity-60">
+          {del.isPending ? "Excluindo…" : "Excluir"}
+        </button>
+      )}
+      {error && <p role="alert" className="mt-3 text-sm font-bold text-[var(--expense)]">{error}</p>}
+      <button type="button" onClick={onClose} className="mt-2 w-full rounded-full py-2.5 text-sm font-bold text-[var(--dim)]">Cancelar</button>
+    </Modal>
+  );
+}
+
+type ExportRow = ApiResponse<typeof api, "exportTransactions">["rows"][number];
+
+function downloadBlob(content: string, filename: string, mime: string) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+const csvEscape = (s: string) => (/[";\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+const xmlEscape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const decimalComma = (cents: number) => (cents / 100).toFixed(2).replace(".", ",");
+const dateBR = (date: string) => {
+  const [y = "", m = "", d = ""] = date.split("-");
+  return `${d}/${m}/${y}`;
+};
+const statusLabel = (r: ExportRow) => r.status === "pago"
+  ? (r.type === "receita" ? "Recebido" : "Pago")
+  : (r.type === "receita" ? "A receber" : "A pagar");
+const parcelaLabel = (r: ExportRow) =>
+  r.installmentTotal !== null && r.installmentCurrent !== null ? `${r.installmentCurrent}/${r.installmentTotal}` : "";
+
+function exportTotals(rows: ExportRow[]) {
+  const receitas = rows.filter((r) => r.type === "receita" && r.status === "pago").reduce((s, r) => s + r.amountCents, 0);
+  const despesas = rows.filter((r) => r.type === "despesa" && r.status === "pago").reduce((s, r) => s + r.amountCents, 0);
+  const aReceber = rows.filter((r) => r.type === "receita" && r.status === "pendente").reduce((s, r) => s + r.amountCents, 0);
+  const aPagar = rows.filter((r) => r.type === "despesa" && r.status === "pendente").reduce((s, r) => s + r.amountCents, 0);
+  return { receitas, despesas, aReceber, aPagar };
+}
+
+function buildCsv(rows: ExportRow[], periodLabel: string) {
+  const t = exportTotals(rows);
+  const lines = [
+    `Painel Financeiro — Finanças pessoais — ${periodLabel}`,
+    "",
+    "Data;Tipo;Categoria;Descrição;Status;Parcela;Recorrente;Valor (R$)",
+    ...rows.map((r) => [
+      dateBR(r.date), r.type === "receita" ? "Receita" : "Despesa", csvEscape(r.categoryName),
+      csvEscape(r.description), statusLabel(r), parcelaLabel(r), r.recurring ? "Sim" : "Não",
+      decimalComma(r.type === "receita" ? r.amountCents : -r.amountCents),
+    ].join(";")),
+    "",
+    `Total de receitas (recebido);;;;;;;${decimalComma(t.receitas)}`,
+    `Total de despesas (pago);;;;;;;${decimalComma(-t.despesas)}`,
+    `Saldo realizado;;;;;;;${decimalComma(t.receitas - t.despesas)}`,
+    `A receber (pendente);;;;;;;${decimalComma(t.aReceber)}`,
+    `A pagar (pendente);;;;;;;${decimalComma(-t.aPagar)}`,
+    `Saldo projetado;;;;;;;${decimalComma(t.receitas - t.despesas + t.aReceber - t.aPagar)}`,
+  ];
+  return "\uFEFF" + lines.join("\r\n");
+}
+
+function buildExcelXml(rows: ExportRow[], periodLabel: string) {
+  const t = exportTotals(rows);
+  const cell = (value: string, style = "") => `<Cell${style ? ` ss:StyleID="${style}"` : ""}><Data ss:Type="String">${xmlEscape(value)}</Data></Cell>`;
+  const money = (cents: number, style = "money") =>
+    `<Cell ss:StyleID="${style}"><Data ss:Type="Number">${(cents / 100).toFixed(2)}</Data></Cell>`;
+  const empty = "<Cell/>".repeat(7);
+  const body = rows.map((r) => `<Row>
+    ${cell(dateBR(r.date))}${cell(r.type === "receita" ? "Receita" : "Despesa")}${cell(r.categoryName)}${cell(r.description)}${cell(statusLabel(r))}${cell(parcelaLabel(r))}${cell(r.recurring ? "Sim" : "Não")}${money(r.type === "receita" ? r.amountCents : -r.amountCents, r.type === "receita" ? "moneyIn" : "moneyOut")}
+  </Row>`).join("\n");
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+<Styles>
+  <Style ss:ID="title"><Font ss:Bold="1" ss:Size="14" ss:Color="#0B2340"/></Style>
+  <Style ss:ID="head"><Font ss:Bold="1" ss:Color="#FFFFFF"/><Interior ss:Color="#0B2340" ss:Pattern="Solid"/></Style>
+  <Style ss:ID="money"><NumberFormat ss:Format="R$ #,##0.00"/></Style>
+  <Style ss:ID="moneyIn"><NumberFormat ss:Format="R$ #,##0.00"/><Font ss:Color="#0B7A6B"/></Style>
+  <Style ss:ID="moneyOut"><NumberFormat ss:Format="R$ #,##0.00"/><Font ss:Color="#BC3F0E"/></Style>
+  <Style ss:ID="total"><Font ss:Bold="1"/><NumberFormat ss:Format="R$ #,##0.00"/></Style>
+  <Style ss:ID="totalLabel"><Font ss:Bold="1"/></Style>
+</Styles>
+<Worksheet ss:Name="Finanças pessoais">
+<Table>
+  <Column ss:Width="90"/><Column ss:Width="80"/><Column ss:Width="160"/><Column ss:Width="260"/><Column ss:Width="100"/><Column ss:Width="70"/><Column ss:Width="90"/><Column ss:Width="120"/>
+  <Row>${cell(`Painel Financeiro — Finanças pessoais — ${periodLabel}`, "title")}</Row>
+  <Row/>
+  <Row>${cell("Data", "head")}${cell("Tipo", "head")}${cell("Categoria", "head")}${cell("Descrição", "head")}${cell("Status", "head")}${cell("Parcela", "head")}${cell("Recorrente", "head")}${cell("Valor (R$)", "head")}</Row>
+  ${body}
+  <Row/>
+  <Row>${cell("Total de receitas (recebido)", "totalLabel")}${empty}${money(t.receitas, "total")}</Row>
+  <Row>${cell("Total de despesas (pago)", "totalLabel")}${empty}${money(-t.despesas, "total")}</Row>
+  <Row>${cell("Saldo realizado", "totalLabel")}${empty}${money(t.receitas - t.despesas, "total")}</Row>
+  <Row>${cell("A receber (pendente)", "totalLabel")}${empty}${money(t.aReceber, "total")}</Row>
+  <Row>${cell("A pagar (pendente)", "totalLabel")}${empty}${money(-t.aPagar, "total")}</Row>
+  <Row>${cell("Saldo projetado", "totalLabel")}${empty}${money(t.receitas - t.despesas + t.aReceber - t.aPagar, "total")}</Row>
+</Table>
+</Worksheet>
+</Workbook>`;
+}
+
+function ExportDialog({ month, onClose, showNotice }: {
+  month: string; onClose: () => void; showNotice: (m: string) => void;
+}) {
+  const { token } = useAuth();
+  const [period, setPeriod] = useState<"mes" | "tudo">("mes");
+  const [format, setFormat] = useState<"excel" | "csv">("excel");
+  const [error, setError] = useState("");
+
+  const run = useMutation({
+    mutationFn: () => api.exportTransactions({ token, period, month }),
+    onSuccess: ({ rows }) => {
+      if (rows.length === 0) {
+        setError(period === "mes"
+          ? `Não há lançamentos em ${monthLabel(month)} para exportar.`
+          : "Ainda não há lançamentos para exportar.");
+        return;
+      }
+      const periodLabel = period === "mes" ? monthLabel(month) : "todo o histórico";
+      const base = `painel-financeiro-${period === "mes" ? month : "historico"}`;
+      if (format === "csv") downloadBlob(buildCsv(rows, periodLabel), `${base}.csv`, "text/csv;charset=utf-8");
+      else downloadBlob(buildExcelXml(rows, periodLabel), `${base}.xls`, "application/vnd.ms-excel");
+      onClose();
+      showNotice(`Planilha exportada com ${rows.length} lançamento${rows.length === 1 ? "" : "s"}.`);
+    },
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível exportar."),
+  });
+
+  const optionCls = (active: boolean) =>
+    `flex-1 rounded-xl border px-3 py-3 text-left text-sm ${active ? "border-[var(--amber)] bg-[var(--surface-alt)]" : "border-[var(--border)]"}`;
+
+  return (
+    <Modal title="Exportar planilha" onClose={onClose}>
+      <p className="text-sm text-[var(--dim)]">
+        Suas finanças pessoais, com status (pago/pendente), parcelas e totais realizado e projetado.
+      </p>
+
+      <p className="mt-4 text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">Período</p>
+      <div className="mt-1.5 flex gap-2">
+        <button type="button" aria-pressed={period === "mes"} onClick={() => setPeriod("mes")} className={optionCls(period === "mes")}>
+          <span className="font-black">{monthLabel(month)}</span>
+          <span className="block text-xs text-[var(--dim)]">Só o mês aberto no painel</span>
+        </button>
+        <button type="button" aria-pressed={period === "tudo"} onClick={() => setPeriod("tudo")} className={optionCls(period === "tudo")}>
+          <span className="font-black">Todo o histórico</span>
+          <span className="block text-xs text-[var(--dim)]">Todos os meses lançados</span>
+        </button>
+      </div>
+
+      <p className="mt-4 text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">Formato</p>
+      <div className="mt-1.5 flex gap-2">
+        <button type="button" aria-pressed={format === "excel"} onClick={() => setFormat("excel")} className={optionCls(format === "excel")}>
+          <span className="font-black">Excel (.xls)</span>
+          <span className="block text-xs text-[var(--dim)]">Formatada, com totais e saldo</span>
+        </button>
+        <button type="button" aria-pressed={format === "csv"} onClick={() => setFormat("csv")} className={optionCls(format === "csv")}>
+          <span className="font-black">CSV</span>
+          <span className="block text-xs text-[var(--dim)]">Abre em qualquer planilha</span>
+        </button>
+      </div>
+
+      {error && <p role="alert" className="mt-4 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+
+      <button type="button" disabled={run.isPending} onClick={() => { setError(""); run.mutate(); }}
+        className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-full bg-[var(--accent)] py-3.5 text-sm font-black text-[var(--on-accent)] disabled:opacity-60">
+        <Download size={16} /> {run.isPending ? "Gerando…" : "Baixar planilha"}
+      </button>
+      <p className="mt-2 text-center text-[11px] text-[var(--dim)]">Mês aberto: {monthShortLabel(month)}</p>
+    </Modal>
+  );
+}
+
+/* ---------------- Entrada: login e registro ----------------
+   Sem sessão, nada financeiro aparece: só esta tela. O primeiro
+   registro vira o admin; depois, registros só com liberação dele. */
+
+const TOKEN_KEY = "painel-financeiro-token";
+
+function AuthScreen({ isFirstSetup, canRegister, onAuthed }: {
+  isFirstSetup: boolean; canRegister: boolean; onAuthed: (token: string) => void;
+}) {
+  const [mode, setMode] = useState<"login" | "register">(isFirstSetup ? "register" : "login");
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+
+  const submit = useMutation({
+    mutationFn: async () => {
+      if (mode === "register") {
+        if (!name.trim()) throw new Error("Informe seu nome.");
+        return api.register({ name: name.trim(), email: email.trim(), password });
+      }
+      return api.login({ email: email.trim(), password });
+    },
+    onSuccess: (r) => onAuthed(r.token),
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível continuar. Tente de novo."),
+  });
+
+  const onSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!email.trim()) { setError("Informe seu e-mail."); return; }
+    if (!password) { setError("Informe a senha."); return; }
+    if (mode === "register" && password.length < 8) {
+      setError("A senha precisa de pelo menos 8 caracteres.");
+      return;
+    }
+    setError("");
+    submit.mutate();
+  };
+
+  const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3.5 py-3 text-base font-semibold outline-none focus:border-[var(--amber)]";
+  const labelCls = "block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]";
+
+  return (
+    <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
+            <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col justify-center px-4 py-10">
+        <section className="hero-panel overflow-hidden rounded-[calc(var(--radius)+8px)] px-6 py-7 shadow-lg">
+          <p className="inline-flex items-center gap-2 text-xs font-extrabold uppercase tracking-[0.16em] opacity-80">
+            <Wallet size={15} /> Painel Financeiro
+          </p>
+          <h1 className="mt-2 text-3xl font-black leading-tight tracking-tight">
+            Suas finanças, só suas.
+          </h1>
+          <p className="mt-2 text-sm opacity-90">
+            {isFirstSetup
+              ? "Primeira configuração: crie a conta do administrador. Os lançamentos que já existem passam para ela."
+              : "Entre para ver e lançar suas receitas e despesas. Sem login, nenhum dado fica visível."}
+          </p>
+        </section>
+
+        <section className="card mt-4 p-5" aria-label={mode === "register" ? "Criar conta" : "Entrar"}>
+          {canRegister && !isFirstSetup && (
+            <div className="mb-4 grid grid-cols-2 gap-2" role="group" aria-label="Entrar ou criar conta">
+              <button type="button" aria-pressed={mode === "login"} onClick={() => { setMode("login"); setError(""); }}
+                className={`rounded-xl border px-3 py-2.5 text-sm font-black ${mode === "login" ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)]" : "border-[var(--border)] text-[var(--dim)]"}`}>
+                Entrar
+              </button>
+              <button type="button" aria-pressed={mode === "register"} onClick={() => { setMode("register"); setError(""); }}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-sm font-black ${mode === "register" ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)]" : "border-[var(--border)] text-[var(--dim)]"}`}>
+                <UserPlus size={15} /> Criar conta
+              </button>
+            </div>
+          )}
+
+          <form onSubmit={onSubmit} className="space-y-4">
+            {mode === "register" && (
+              <label className={labelCls}>
+                Nome
+                <input {...FIELDS.register.name} aria-label="Nome" autoComplete="name" value={name}
+                  onChange={(e) => setName(e.target.value)} placeholder="Seu nome" className={inputCls} />
+              </label>
+            )}
+            <label className={labelCls}>
+              E-mail
+              {mode === "register" ? (
+                <input {...FIELDS.register.email} aria-label="E-mail" type="email" autoComplete="email" value={email}
+                  onChange={(e) => setEmail(e.target.value)} placeholder="voce@exemplo.com" className={inputCls} />
+              ) : (
+                <input {...FIELDS.login.email} aria-label="E-mail" type="email" autoComplete="email" value={email}
+                  onChange={(e) => setEmail(e.target.value)} placeholder="voce@exemplo.com" className={inputCls} />
+              )}
+            </label>
+            <label className={labelCls}>
+              Senha
+              {mode === "register" ? (
+                <input {...FIELDS.register.password} aria-label="Senha" type="password" autoComplete="new-password"
+                  value={password} onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Mínimo de 8 caracteres" className={inputCls} />
+              ) : (
+                <input {...FIELDS.login.password} aria-label="Senha" type="password" autoComplete="current-password"
+                  value={password} onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Sua senha" className={inputCls} />
+              )}
+            </label>
+
+            {error && <p role="alert" className="rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+
+            <button type="submit" disabled={submit.isPending}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-[var(--accent)] py-3.5 text-sm font-black text-[var(--on-accent)] disabled:opacity-60">
+              <Lock size={15} />
+              {submit.isPending
+                ? "Aguarde…"
+                : mode === "register"
+                  ? isFirstSetup ? "Criar conta do administrador" : "Criar minha conta"
+                  : "Entrar"}
+            </button>
+          </form>
+
+          {!canRegister && !isFirstSetup && (
+            <p className="mt-4 rounded-lg bg-[var(--amber-soft)] px-3 py-2.5 text-center text-xs font-bold text-[var(--warn)]">
+              Registros fechados: só entra quem já tem conta, a menos que o administrador libere novos acessos.
+            </p>
+          )}
+          {isFirstSetup && (
+            <p className="mt-4 text-center text-xs font-semibold text-[var(--dim)]">
+              Depois desta conta, novos registros ficam bloqueados até você liberar no painel admin.
+            </p>
+          )}
+        </section>
+      </main>
+    </div>
+  );
+}
+
+/* ---------------- Painel admin ---------------- */
+
+function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
+  const { token, user } = useAuth();
+  const queryClient = useQueryClient();
+  const [error, setError] = useState("");
+  const [registrationOpen, setRegistrationOpen] = useState(false);
+  const [maxUsers, setMaxUsers] = useState(1);
+
+  const overview = useQuery({
+    queryKey: ["admin", user.id],
+    queryFn: () => api.adminOverview({ token }),
+  });
+  const data = overview.data;
+
+  useEffect(() => {
+    if (data) {
+      setRegistrationOpen(data.registrationOpen);
+      setMaxUsers(data.maxUsers);
+    }
+  }, [data?.registrationOpen, data?.maxUsers]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: ["admin"] });
+    queryClient.invalidateQueries({ queryKey: ["auth"] });
+  };
+  const fail = (e: unknown) => setError(e instanceof Error ? e.message : "Não foi possível concluir.");
+
+  const saveSettings = useMutation({
+    mutationFn: () => api.adminUpdateRegistration({ token, registrationOpen, maxUsers }),
+    onSuccess: () => { setError(""); refresh(); showNotice("Configuração de registros salva."); },
+    onError: fail,
+  });
+  const setRole = useMutation({
+    mutationFn: (args: { userId: number; role: "admin" | "user" }) => api.adminSetUserRole({ token, ...args }),
+    onSuccess: () => { setError(""); refresh(); showNotice("Permissão atualizada."); },
+    onError: fail,
+  });
+  const setSuspended = useMutation({
+    mutationFn: (args: { userId: number; suspended: boolean }) => api.adminSetUserSuspended({ token, ...args }),
+    onSuccess: (_r, args) => {
+      setError(""); refresh();
+      showNotice(args.suspended ? "Conta suspensa e sessões encerradas." : "Conta reativada.");
+    },
+    onError: fail,
+  });
+
+  if (overview.isPending) return <p className="py-16 text-center text-sm text-[var(--dim)]">Carregando o painel admin…</p>;
+  if (overview.error || !data) {
+    return (
+      <div className="card mt-8 p-5 text-center">
+        <p className="font-semibold">Não foi possível carregar o painel admin.</p>
+        <button type="button" onClick={() => overview.refetch()}
+          className="mt-3 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-bold text-[var(--on-accent)]">
+          Tentar de novo
+        </button>
+      </div>
+    );
+  }
+
+  const busy = saveSettings.isPending || setRole.isPending || setSuspended.isPending;
+
+  return (
+    <div className="space-y-6">
+      <section aria-label="Registros e acessos" className="card p-5">
+        <div className="flex items-center gap-2">
+          <ShieldCheck size={18} className="text-[var(--amber)]" />
+          <h2 className="text-lg font-black tracking-tight">Registros e acessos</h2>
+          <span className="num ml-auto text-xs font-semibold text-[var(--dim)]">
+            {data.users.length} de {data.maxUsers} conta{data.maxUsers === 1 ? "" : "s"}
+          </span>
+        </div>
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          Por padrão só existe 01 conta (a sua, de administrador) e ninguém mais consegue se registrar.
+          Abra os registros e aumente o limite quando quiser liberar acesso para outra pessoa.
+        </p>
+
+        <div className="mt-4 flex flex-wrap items-end gap-4">
+          <label className="flex cursor-pointer items-center gap-3 rounded-xl bg-[var(--surface-alt)] px-4 py-3">
+            <input type="checkbox" checked={registrationOpen}
+              onChange={(e) => setRegistrationOpen(e.target.checked)}
+              aria-label="Permitir novos registros" className="h-5 w-5 accent-[#D97706]" />
+            <span className="text-sm font-black">
+              {registrationOpen ? "Registros abertos" : "Registros fechados"}
+              <span className="block text-xs font-semibold text-[var(--dim)]">
+                {registrationOpen ? "Novas contas podem ser criadas até o limite." : "Ninguém novo consegue se registrar."}
+              </span>
+            </span>
+          </label>
+          <label className="block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
+            Limite de contas
+            <input {...FIELDS.adminUpdateRegistration.maxUsers} aria-label="Limite de contas"
+              value={maxUsers}
+              onChange={(e) => setMaxUsers(Math.max(1, Number(e.target.value) || 1))}
+              className="num mt-1 w-28 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-base font-semibold text-[var(--text)] outline-none focus:border-[var(--amber)]" />
+          </label>
+          <button type="button" disabled={busy} onClick={() => saveSettings.mutate()}
+            className="rounded-full bg-[var(--accent)] px-5 py-3 text-sm font-black text-[var(--on-accent)] disabled:opacity-60">
+            {saveSettings.isPending ? "Salvando…" : "Salvar"}
+          </button>
+        </div>
+        {registrationOpen && data.users.length >= maxUsers && (
+          <p className="mt-3 rounded-lg bg-[var(--amber-soft)] px-3 py-2.5 text-xs font-bold text-[var(--warn)]">
+            Atenção: o limite atual ({maxUsers}) já foi atingido — aumente o limite para liberar um novo registro.
+          </p>
+        )}
+      </section>
+
+      <section aria-label="Usuários" className="card p-5">
+        <div className="flex items-center gap-2">
+          <Users size={18} className="text-[var(--amber)]" />
+          <h2 className="text-lg font-black tracking-tight">Usuários</h2>
+        </div>
+        {error && <p role="alert" className="mt-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+        <ul className="mt-3 divide-y divide-[var(--border)]">
+          {data.users.map((u) => (
+            <li key={u.id} className="flex flex-wrap items-center gap-2 py-3">
+              <div className="min-w-0 flex-1">
+                <p className="flex flex-wrap items-center gap-2 text-sm font-black">
+                  <span className="break-words">{u.name}</span>
+                  {u.id === user.id && <span className="text-[11px] font-extrabold text-[var(--dim)]">(você)</span>}
+                  <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${u.role === "admin" ? "bg-[var(--amber-soft)] text-[var(--warn)]" : "bg-[var(--surface-alt)] text-[var(--dim)]"}`}>
+                    {u.role === "admin" ? "admin" : "usuário"}
+                  </span>
+                  {u.suspended && (
+                    <span className="rounded-full bg-[var(--expense)] px-2 py-0.5 text-[11px] font-extrabold text-white">suspenso</span>
+                  )}
+                </p>
+                <p className="break-words text-xs text-[var(--dim)]">
+                  {u.email} · desde {new Date(u.createdAt).toLocaleDateString("pt-BR")} ·{" "}
+                  <span className="num">{u.transactionCount}</span> lançamento{u.transactionCount === 1 ? "" : "s"}
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {u.id !== user.id && (
+                  <>
+                    <button type="button" disabled={busy}
+                      onClick={() => setRole.mutate({ userId: u.id, role: u.role === "admin" ? "user" : "admin" })}
+                      aria-label={u.role === "admin" ? `Rebaixar ${u.name} para usuário` : `Promover ${u.name} a admin`}
+                      className="rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold hover:border-[var(--amber)] disabled:opacity-60">
+                      {u.role === "admin" ? "Rebaixar" : "Promover a admin"}
+                    </button>
+                    <button type="button" disabled={busy}
+                      onClick={() => setSuspended.mutate({ userId: u.id, suspended: !u.suspended })}
+                      aria-label={u.suspended ? `Reativar ${u.name}` : `Suspender ${u.name}`}
+                      className={`rounded-full border px-3.5 py-2 text-xs font-extrabold disabled:opacity-60 ${u.suspended ? "border-[var(--income)] text-[var(--income)]" : "border-[var(--expense)] text-[var(--expense)]"}`}>
+                      {u.suspended ? "Reativar" : "Suspender"}
+                    </button>
+                  </>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+        <p className="mt-2 text-[11px] text-[var(--dim)]">
+          Cada conta enxerga apenas os próprios lançamentos, categorias e orçamentos. Suspender encerra as sessões da conta na hora.
+        </p>
+      </section>
+    </div>
+  );
+}
+
+/* ---------------- Raiz: decide entre entrada e painel ---------------- */
+
+export function App() {
+  const queryClient = useQueryClient();
+  const [token, setToken] = useState<string>(() => {
+    try { return localStorage.getItem(TOKEN_KEY) ?? ""; } catch { return ""; }
+  });
+
+  const auth = useQuery({
+    queryKey: ["auth", token],
+    queryFn: () => api.getAuthState(token ? { token } : {}),
+  });
+
+  const onAuthed = (newToken: string) => {
+    try { localStorage.setItem(TOKEN_KEY, newToken); } catch { /* sessão só nesta aba */ }
+    setToken(newToken);
+  };
+
+  const logout = () => {
+    if (token) void api.logout({ token }).catch(() => undefined);
+    try { localStorage.removeItem(TOKEN_KEY); } catch { /* ok */ }
+    setToken("");
+    queryClient.clear();
+  };
+
+  if (auth.isPending) {
+    return (
+      <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
+                <p className="py-24 text-center text-sm text-[var(--dim)]">Carregando…</p>
+      </div>
+    );
+  }
+
+  const user = auth.data?.user ?? null;
+  if (!user || !token) {
+    return (
+      <AuthScreen
+        isFirstSetup={auth.data?.isFirstSetup ?? false}
+        canRegister={auth.data?.canRegister ?? false}
+        onAuthed={onAuthed}
+      />
+    );
+  }
+
+  return (
+    <AuthContext.Provider value={{ token, user, logout }}>
+      <Panel />
+    </AuthContext.Provider>
+  );
+}

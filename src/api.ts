@@ -1,0 +1,158 @@
+// Cliente RPC tipado do Painel Financeiro.
+// Cada chamada faz POST /api com { action, args } e devolve o resultado;
+// erros do servidor chegam como { error: "mensagem" } e viram Error aqui,
+// para a interface mostrar a mensagem em pt-BR.
+
+type TxType = "receita" | "despesa";
+type TxStatus = "pago" | "pendente";
+type Role = "admin" | "user";
+
+export type UserOut = { id: number; name: string; email: string; role: Role };
+
+export type CategoryOut = {
+  id: number; type: TxType; name: string; color: string;
+  isDefault: boolean; budgetCents: number | null;
+};
+
+export type TxOut = {
+  id: number; type: TxType; amountCents: number; date: string;
+  categoryId: number; categoryName: string; categoryColor: string;
+  description: string; recurring: boolean; seriesId: string | null;
+  status: TxStatus; installmentCurrent: number | null; installmentTotal: number | null;
+};
+
+type MonthTotals = { month: string; receitas: number; despesas: number; saldo: number };
+
+export type DashboardOut = {
+  categories: CategoryOut[];
+  transactions: TxOut[];
+  summary: { receitas: number; despesas: number; saldo: number; count: number };
+  pending: { aReceber: number; aPagar: number; count: number };
+  projection: { saldoProjetado: number; receitasProjetadas: number; despesasProjetadas: number };
+  previous: { month: string; receitas: number; despesas: number; saldo: number };
+  upcoming: TxOut[];
+  categoryTotals: {
+    categoryId: number; name: string; color: string; type: TxType;
+    totalCents: number; paidCents: number; count: number; budgetCents: number | null;
+  }[];
+  evolution: MonthTotals[];
+  yearView: {
+    year: number; months: MonthTotals[];
+    receitas: number; despesas: number; saldo: number;
+  };
+  totalCount: number;
+};
+
+export type ExportRowOut = {
+  date: string; type: TxType; categoryName: string; description: string;
+  amountCents: number; recurring: boolean; status: TxStatus;
+  installmentCurrent: number | null; installmentTotal: number | null;
+};
+
+/** Mapa ação -> { args, result }, espelhando o servidor em api/index.ts. */
+export interface Actions {
+  getAuthState: {
+    args: { token?: string };
+    result: { user: UserOut | null; isFirstSetup: boolean; canRegister: boolean };
+  };
+  register: {
+    args: { name: string; email: string; password: string };
+    result: { token: string; user: UserOut };
+  };
+  login: {
+    args: { email: string; password: string };
+    result: { token: string; user: UserOut };
+  };
+  logout: { args: { token: string }; result: { ok: boolean } };
+  adminOverview: {
+    args: { token: string };
+    result: {
+      users: {
+        id: number; name: string; email: string; role: Role;
+        suspended: boolean; createdAt: string; transactionCount: number;
+      }[];
+      registrationOpen: boolean;
+      maxUsers: number;
+    };
+  };
+  adminUpdateRegistration: {
+    args: { token: string; registrationOpen: boolean; maxUsers: number };
+    result: { ok: boolean };
+  };
+  adminSetUserRole: {
+    args: { token: string; userId: number; role: Role };
+    result: { ok: boolean };
+  };
+  adminSetUserSuspended: {
+    args: { token: string; userId: number; suspended: boolean };
+    result: { ok: boolean };
+  };
+  getDashboard: { args: { token: string; month: string }; result: DashboardOut };
+  addTransaction: {
+    args: {
+      token: string; type: TxType; amountCents: number; date: string;
+      categoryId: number; description: string; recurring: boolean;
+      status: TxStatus; installments: number;
+    };
+    result: { id: number; created: number };
+  };
+  updateTransaction: {
+    args: {
+      token: string; id: number; type: TxType; amountCents: number; date: string;
+      categoryId: number; description: string; recurring: boolean; status: TxStatus;
+    };
+    result: { ok: boolean };
+  };
+  setTransactionStatus: {
+    args: { token: string; id: number; status: TxStatus };
+    result: { ok: boolean };
+  };
+  deleteTransaction: {
+    args: { token: string; id: number; mode: "um" | "futuros" };
+    result: { deleted: number };
+  };
+  setBudget: {
+    args: { token: string; categoryId: number; amountCents: number | null };
+    result: { ok: boolean };
+  };
+  addCategory: {
+    args: { token: string; type: TxType; name: string; color: string };
+    result: { id: number };
+  };
+  deleteCategory: { args: { token: string; id: number }; result: { ok: boolean } };
+  exportTransactions: {
+    args: { token: string; period: "mes" | "tudo"; month: string };
+    result: { rows: ExportRowOut[] };
+  };
+}
+
+export type Api = {
+  [K in keyof Actions]: (args: Actions[K]["args"]) => Promise<Actions[K]["result"]>;
+};
+
+export type ApiResponse<TApi, K extends keyof Actions> = Actions[K]["result"];
+export type ApiRequest<TApi, K extends keyof Actions> = Actions[K]["args"];
+
+async function call(action: string, args: unknown): Promise<unknown> {
+  let res: Response;
+  try {
+    res = await fetch("/api", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action, args }),
+    });
+  } catch {
+    throw new Error("Sem conexão com o servidor. Verifique sua internet e tente de novo.");
+  }
+  const data = (await res.json().catch(() => null)) as
+    | { result?: unknown; error?: string }
+    | null;
+  if (!res.ok || !data || typeof data.error === "string") {
+    throw new Error(data?.error ?? "Algo deu errado. Tente de novo.");
+  }
+  return data.result;
+}
+
+export const api = new Proxy({} as Api, {
+  get: (_target, prop) => (args: unknown) => call(String(prop), args ?? {}),
+});
