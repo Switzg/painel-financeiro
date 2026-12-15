@@ -30,7 +30,16 @@ const FIELDS = {
 };
 
 type AuthUser = ApiResponse<typeof api, "getAuthState">["user"];
-type Session = { token: string; user: NonNullable<AuthUser>; logout: () => void };
+/* Sessão pode estar vazia: visitante sem login vê o painel do
+   administrador em modo somente leitura e só entra ao tentar lançar,
+   editar, excluir ou exportar (requireLogin abre a tela de entrada). */
+type Session = {
+  token: string;
+  user: AuthUser;
+  canRegister: boolean;
+  logout: () => void;
+  requireLogin: () => void;
+};
 const AuthContext = createContext<Session | null>(null);
 function useAuth(): Session {
   const ctx = useContext(AuthContext);
@@ -118,7 +127,8 @@ function pctChange(current: number, previous: number): number | null {
 }
 
 function Panel() {
-  const { token, user, logout } = useAuth();
+  const { token, user, logout, requireLogin } = useAuth();
+  const readOnly = !user;
   const [view, setView] = useState<"painel" | "admin">("painel");
   const queryClient = useQueryClient();
   const [month, setMonth] = useState(currentMonth());
@@ -136,9 +146,14 @@ function Panel() {
   const [historyVisible, setHistoryVisible] = useState(HISTORY_STEP);
   const historyScrollRef = useRef<HTMLDivElement>(null);
 
+  // Sem login (ou após sair), a visão admin não existe: volta ao painel.
+  useEffect(() => {
+    if (!user && view === "admin") setView("painel");
+  }, [user, view]);
+
   const dash = useQuery({
-    queryKey: ["dashboard", user.id, month],
-    queryFn: () => api.getDashboard({ token, month }),
+    queryKey: ["dashboard", user?.id ?? "publico", month],
+    queryFn: () => api.getDashboard(token ? { token, month } : { month }),
     enabled: view === "painel",
   });
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["dashboard"] });
@@ -203,8 +218,13 @@ function Panel() {
   const hasFilters = search.trim() !== "" || typeFilter !== "todos" || statusFilter !== "todos" || categoryFilter !== 0;
   const clearFilters = () => { setSearch(""); setTypeFilter("todos"); setStatusFilter("todos"); setCategoryFilter(0); resetHistory(); };
 
-  const openAdd = () => { setEditing(null); setFormOpen(true); };
-  const openEdit = (tx: Tx) => { setEditing(tx); setFormOpen(true); };
+  // Escrita exige login: visitante que tenta lançar/editar/excluir/
+  // baixar/exportar cai na tela de entrada, sem perder o painel de vista.
+  const openAdd = () => { if (readOnly) { requireLogin(); return; } setEditing(null); setFormOpen(true); };
+  const openEdit = (tx: Tx) => { if (readOnly) { requireLogin(); return; } setEditing(tx); setFormOpen(true); };
+  const openDelete = (tx: Tx) => { if (readOnly) { requireLogin(); return; } setDeleting(tx); };
+  const openExport = () => { if (readOnly) { requireLogin(); return; } setExportOpen(true); };
+  const toggleTx = (tx: Tx) => { if (readOnly) { requireLogin(); return; } toggleStatus.mutate(tx); };
 
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
@@ -218,7 +238,11 @@ function Panel() {
             </button>
             <div className="min-w-[9.5rem] text-center">
               <p className="text-base font-black leading-tight tracking-tight sm:text-lg">{monthLabel(month)}</p>
-              <p className="text-[11px] font-semibold text-[var(--dim)]">suas finanças pessoais</p>
+              <p className="text-[11px] font-semibold text-[var(--dim)]">
+                {readOnly
+                  ? data?.ownerName ? `finanças de ${data.ownerName} · visualização pública` : "visualização pública · somente leitura"
+                  : "suas finanças pessoais"}
+              </p>
             </div>
             <button type="button" aria-label="Próximo mês" onClick={() => changeMonth(shiftMonth(month, 1))}
               className="grid h-10 w-10 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface)]">
@@ -232,21 +256,30 @@ function Panel() {
             )}
           </div>
           <div className="ml-auto flex items-center gap-2">
-            {user.role === "admin" && (
+            {user?.role === "admin" && (
               <button type="button" onClick={() => setView(view === "admin" ? "painel" : "admin")}
                 aria-pressed={view === "admin"}
                 className={`inline-flex items-center gap-2 rounded-full border px-4 py-2 text-sm font-bold ${view === "admin" ? "border-[var(--amber)] bg-[var(--amber-soft)]" : "border-[var(--border)] bg-[var(--surface)] hover:border-[var(--amber)]"}`}>
                 <ShieldCheck size={16} /> <span className="hidden sm:inline">{view === "admin" ? "Voltar ao painel" : "Admin"}</span><span className="sm:hidden">Admin</span>
               </button>
             )}
-            <span className="hidden max-w-[12rem] truncate text-sm font-bold text-[var(--dim)] md:inline" title={user.email}>
-              {user.name}{user.role === "admin" ? " · admin" : ""}
-            </span>
-            <button type="button" onClick={logout} aria-label="Sair da conta"
-              className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-bold hover:border-[var(--amber)]">
-              <LogOut size={16} /> <span className="hidden sm:inline">Sair</span>
-            </button>
-            <button type="button" onClick={() => setExportOpen(true)}
+            {user ? (
+              <>
+                <span className="hidden max-w-[12rem] truncate text-sm font-bold text-[var(--dim)] md:inline" title={user.email}>
+                  {user.name}{user.role === "admin" ? " · admin" : ""}
+                </span>
+                <button type="button" onClick={logout} aria-label="Sair da conta"
+                  className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-bold hover:border-[var(--amber)]">
+                  <LogOut size={16} /> <span className="hidden sm:inline">Sair</span>
+                </button>
+              </>
+            ) : (
+              <button type="button" onClick={requireLogin}
+                className="inline-flex items-center gap-2 rounded-full border border-[var(--amber)] bg-[var(--amber-soft)] px-4 py-2 text-sm font-extrabold hover:border-[var(--amber)]">
+                <Lock size={16} /> Entrar
+              </button>
+            )}
+            <button type="button" onClick={openExport}
               className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-bold hover:border-[var(--amber)]">
               <Download size={16} /> <span className="hidden sm:inline">Exportar planilha</span><span className="sm:hidden">Exportar</span>
             </button>
@@ -259,7 +292,7 @@ function Panel() {
       </header>
 
       <main className="mx-auto max-w-[88rem] px-4 pb-28 pt-5 sm:px-6 sm:pb-12">
-        {view === "admin" && user.role === "admin" && <AdminPanel showNotice={showNotice} />}
+        {view === "admin" && user?.role === "admin" && <AdminPanel showNotice={showNotice} />}
         {view === "painel" && dash.isPending && <p className="py-16 text-center text-sm text-[var(--dim)]">Carregando seu painel…</p>}
         {view === "painel" && dash.error && (
           <div className="card mt-8 p-5 text-center">
@@ -272,7 +305,7 @@ function Panel() {
 
         {view === "painel" && data && (
           <>
-            <SummaryHero data={data} month={month} onAdd={openAdd} />
+            <SummaryHero data={data} month={month} onAdd={openAdd} readOnly={readOnly} />
             <InsightsStrip data={data} month={month} />
 
             {/* Centro: histórico contido. Direita: a pagar/receber + orçamento.
@@ -338,7 +371,7 @@ function Panel() {
                 </div>
 
                 {data.transactions.length === 0 ? (
-                  <EmptyMonth month={month} totalCount={data.totalCount} onAdd={openAdd} />
+                  <EmptyMonth month={month} totalCount={data.totalCount} onAdd={openAdd} readOnly={readOnly} />
                 ) : filteredTx.length === 0 ? (
                   <p className="mt-4 rounded-[var(--radius)] border border-dashed border-[var(--border)] p-6 text-center text-sm text-[var(--dim)]">
                     Nenhum lançamento combina com esses filtros.
@@ -351,8 +384,8 @@ function Panel() {
                       aria-label={`Histórico de lançamentos, mostrando ${visibleTx.length} de ${filteredTx.length}`}
                       className="history-scroll mt-4 max-h-[30rem] overflow-y-auto overscroll-contain pr-1 sm:max-h-[34rem] lg:max-h-[37rem]">
                       {sort !== "data" ? (
-                        <TxList flat items={visibleTx} showDate onEdit={openEdit} onDelete={setDeleting}
-                          onToggle={(tx) => toggleStatus.mutate(tx)} />
+                        <TxList flat items={visibleTx} showDate onEdit={openEdit} onDelete={openDelete}
+                          onToggle={toggleTx} />
                       ) : (
                         <div className="space-y-4 pb-1">
                           {grouped.map(([date, items]) => (
@@ -360,8 +393,8 @@ function Panel() {
                               <p className="num sticky top-0 z-10 bg-[var(--surface)] py-1.5 text-xs font-semibold uppercase tracking-wide text-[var(--dim)]">
                                 {dateLabel(date)}
                               </p>
-                              <TxList flat items={items} onEdit={openEdit} onDelete={setDeleting}
-                                onToggle={(tx) => toggleStatus.mutate(tx)} />
+                              <TxList flat items={items} onEdit={openEdit} onDelete={openDelete}
+                                onToggle={toggleTx} />
                             </div>
                           ))}
                         </div>
@@ -412,7 +445,7 @@ function Panel() {
               </section>
 
               <aside className="min-w-0 space-y-6 lg:col-span-5">
-                <UpcomingPanel data={data} onEdit={openEdit} onToggle={(tx) => toggleStatus.mutate(tx)} />
+                <UpcomingPanel data={data} onEdit={openEdit} onToggle={toggleTx} />
                 <BudgetPanel data={data} onChanged={invalidate} showNotice={showNotice} />
               </aside>
             </div>
@@ -473,7 +506,7 @@ function DeltaChip({ current, previous, invert = false }: { current: number; pre
   );
 }
 
-function SummaryHero({ data, month, onAdd }: { data: Dashboard; month: string; onAdd: () => void }) {
+function SummaryHero({ data, month, onAdd, readOnly = false }: { data: Dashboard; month: string; onAdd: () => void; readOnly?: boolean }) {
   const { receitas, despesas, saldo } = data.summary;
   const { pending, projection, previous } = data;
   const comprometido = projection.receitasProjetadas > 0
@@ -548,10 +581,10 @@ function SummaryHero({ data, month, onAdd }: { data: Dashboard; month: string; o
 
         {data.totalCount === 0 && (
           <div className="mt-5 flex flex-wrap items-center gap-3">
-            <p className="text-sm opacity-90">Nenhum lançamento ainda. Comece pelo primeiro — leva segundos.</p>
+            <p className="text-sm opacity-90">{readOnly ? "Nenhum lançamento ainda." : "Nenhum lançamento ainda. Comece pelo primeiro — leva segundos."}</p>
             <button type="button" onClick={onAdd}
               className="inline-flex items-center gap-2 rounded-full bg-[#f2a81d] px-4 py-2 text-sm font-extrabold text-[#1d1304]">
-              <Plus size={16} /> Lançar o primeiro
+              <Plus size={16} /> {readOnly ? "Entrar para lançar" : "Lançar o primeiro"}
             </button>
           </div>
         )}
@@ -681,7 +714,7 @@ function TxList({ items, showDate = false, flat = false, onEdit, onDelete, onTog
   );
 }
 
-function EmptyMonth({ month, totalCount, onAdd }: { month: string; totalCount: number; onAdd: () => void }) {
+function EmptyMonth({ month, totalCount, onAdd, readOnly = false }: { month: string; totalCount: number; onAdd: () => void; readOnly?: boolean }) {
   return (
     <div className="mt-4 rounded-[var(--radius)] border border-dashed border-[var(--border)] px-6 py-10 text-center">
       <Wallet className="mx-auto text-[var(--amber)]" size={34} />
@@ -689,12 +722,13 @@ function EmptyMonth({ month, totalCount, onAdd }: { month: string; totalCount: n
         {totalCount === 0 ? "Nada lançado ainda" : `Nenhum lançamento em ${monthLabel(month)}`}
       </p>
       <p className="mx-auto mt-1 max-w-sm text-sm text-[var(--dim)]">
-        Lance seu salário, o mercado, o aluguel, aquela compra parcelada… O painel soma tudo,
-        projeta o fechamento e avisa o que vence.
+        {readOnly
+          ? "Quando houver lançamentos, eles aparecem aqui — a visualização é pública, sem precisar entrar."
+          : "Lance seu salário, o mercado, o aluguel, aquela compra parcelada… O painel soma tudo, projeta o fechamento e avisa o que vence."}
       </p>
       <button type="button" onClick={onAdd}
         className="mt-4 inline-flex items-center gap-2 rounded-full bg-[var(--accent)] px-5 py-2.5 text-sm font-extrabold text-[var(--on-accent)]">
-        <Plus size={16} /> Novo lançamento
+        <Plus size={16} /> {readOnly ? "Entrar para lançar" : "Novo lançamento"}
       </button>
     </div>
   );
@@ -758,7 +792,7 @@ function UpcomingPanel({ data, onEdit, onToggle }: {
 function BudgetPanel({ data, onChanged, showNotice }: {
   data: Dashboard; onChanged: () => void; showNotice: (m: string) => void;
 }) {
-  const { token } = useAuth();
+  const { token, user, requireLogin } = useAuth();
   const [editingId, setEditingId] = useState<number | null>(null);
   const [value, setValue] = useState("");
   const [error, setError] = useState("");
@@ -778,6 +812,7 @@ function BudgetPanel({ data, onChanged, showNotice }: {
   const withoutBudget = expenseCats.filter((c) => c.budgetCents === null);
 
   const startEdit = (cat: Category) => {
+    if (!user) { requireLogin(); return; }
     setEditingId(cat.id);
     setValue(cat.budgetCents !== null ? centsToInput(cat.budgetCents) : "");
     setError("");
@@ -1043,7 +1078,7 @@ function YearView({ data, month, onPickMonth }: { data: Dashboard; month: string
 function CategoriesPanel({ categories, onChanged, showNotice }: {
   categories: Category[]; onChanged: () => void; showNotice: (m: string) => void;
 }) {
-  const { token } = useAuth();
+  const { token, user, requireLogin } = useAuth();
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [type, setType] = useState<TxType>("despesa");
@@ -1071,7 +1106,7 @@ function CategoriesPanel({ categories, onChanged, showNotice }: {
     <section aria-label="Categorias" className="card p-5">
       <div className="flex items-center gap-2">
         <h2 className="text-base font-black tracking-tight">Categorias</h2>
-        <button type="button" onClick={() => setOpen(!open)} aria-expanded={open}
+        <button type="button" onClick={() => { if (!user) { requireLogin(); return; } setOpen(!open); }} aria-expanded={open}
           className="ml-auto inline-flex items-center gap-1 rounded-full border border-[var(--border)] px-3 py-1.5 text-xs font-extrabold">
           <Plus size={13} /> Nova categoria
         </button>
@@ -1121,7 +1156,8 @@ function CategoriesPanel({ categories, onChanged, showNotice }: {
                 <span className="h-2 w-2 rounded-full" style={{ background: c.color }} aria-hidden />
                 {c.name}
                 {!c.isDefault && (
-                  <button type="button" aria-label={`Excluir categoria ${c.name}`} onClick={() => remove.mutate(c.id)}
+                  <button type="button" aria-label={`Excluir categoria ${c.name}`}
+                    onClick={() => { if (!user) { requireLogin(); return; } remove.mutate(c.id); }}
                     className="grid h-6 w-6 place-items-center rounded-full text-[var(--dim)] hover:text-[var(--expense)]">
                     <X size={12} />
                   </button>
@@ -1538,13 +1574,16 @@ function ExportDialog({ month, onClose, showNotice }: {
 }
 
 /* ---------------- Entrada: login e registro ----------------
-   Sem sessão, nada financeiro aparece: só esta tela. O primeiro
-   registro vira o admin; depois, registros só com liberação dele. */
+   A página inicial é o painel em visualização pública somente leitura;
+   o login só é pedido ao lançar, editar, excluir ou exportar. O
+   primeiro registro vira o admin; depois, registros só com liberação
+   dele. Na primeira configuração (nenhuma conta), a tela cheia de
+   criação do admin continua sendo a entrada. */
 
 const TOKEN_KEY = "painel-financeiro-token";
 
-function AuthScreen({ isFirstSetup, canRegister, onAuthed }: {
-  isFirstSetup: boolean; canRegister: boolean; onAuthed: (token: string) => void;
+function AuthForm({ isFirstSetup, canRegister, onAuthed, intro }: {
+  isFirstSetup: boolean; canRegister: boolean; onAuthed: (token: string) => void; intro?: string;
 }) {
   const [mode, setMode] = useState<"login" | "register">(isFirstSetup ? "register" : "login");
   const [name, setName] = useState("");
@@ -1580,8 +1619,88 @@ function AuthScreen({ isFirstSetup, canRegister, onAuthed }: {
   const labelCls = "block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]";
 
   return (
+    <section aria-label={mode === "register" ? "Criar conta" : "Entrar"}>
+      {intro && <p className="mb-4 text-sm text-[var(--dim)]">{intro}</p>}
+        {canRegister && !isFirstSetup && (
+          <div className="mb-4 grid grid-cols-2 gap-2" role="group" aria-label="Entrar ou criar conta">
+            <button type="button" aria-pressed={mode === "login"} onClick={() => { setMode("login"); setError(""); }}
+              className={`rounded-xl border px-3 py-2.5 text-sm font-black ${mode === "login" ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)]" : "border-[var(--border)] text-[var(--dim)]"}`}>
+              Entrar
+            </button>
+            <button type="button" aria-pressed={mode === "register"} onClick={() => { setMode("register"); setError(""); }}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-sm font-black ${mode === "register" ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)]" : "border-[var(--border)] text-[var(--dim)]"}`}>
+              <UserPlus size={15} /> Criar conta
+            </button>
+          </div>
+        )}
+
+        <form onSubmit={onSubmit} className="space-y-4">
+          {mode === "register" && (
+            <label className={labelCls}>
+              Nome
+              <input {...FIELDS.register.name} aria-label="Nome" autoComplete="name" value={name}
+                onChange={(e) => setName(e.target.value)} placeholder="Seu nome" className={inputCls} />
+            </label>
+          )}
+          <label className={labelCls}>
+            E-mail
+            {mode === "register" ? (
+              <input {...FIELDS.register.email} aria-label="E-mail" type="email" autoComplete="email" value={email}
+                onChange={(e) => setEmail(e.target.value)} placeholder="voce@exemplo.com" className={inputCls} />
+            ) : (
+              <input {...FIELDS.login.email} aria-label="E-mail" type="email" autoComplete="email" value={email}
+                onChange={(e) => setEmail(e.target.value)} placeholder="voce@exemplo.com" className={inputCls} />
+            )}
+          </label>
+          <label className={labelCls}>
+            Senha
+            {mode === "register" ? (
+              <input {...FIELDS.register.password} aria-label="Senha" type="password" autoComplete="new-password"
+                value={password} onChange={(e) => setPassword(e.target.value)}
+                placeholder="Mínimo de 8 caracteres" className={inputCls} />
+            ) : (
+              <input {...FIELDS.login.password} aria-label="Senha" type="password" autoComplete="current-password"
+                value={password} onChange={(e) => setPassword(e.target.value)}
+                placeholder="Sua senha" className={inputCls} />
+            )}
+          </label>
+
+          {error && <p role="alert" className="rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+
+          <button type="submit" disabled={submit.isPending}
+            className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-[var(--accent)] py-3.5 text-sm font-black text-[var(--on-accent)] disabled:opacity-60">
+            <Lock size={15} />
+            {submit.isPending
+              ? "Aguarde…"
+              : mode === "register"
+                ? isFirstSetup ? "Criar conta do administrador" : "Criar minha conta"
+                : "Entrar"}
+          </button>
+        </form>
+
+        {!canRegister && !isFirstSetup && (
+          <p className="mt-4 rounded-lg bg-[var(--amber-soft)] px-3 py-2.5 text-center text-xs font-bold text-[var(--warn)]">
+            Registros fechados: só entra quem já tem conta, a menos que o administrador libere novos acessos.
+          </p>
+        )}
+        {isFirstSetup && (
+          <p className="mt-4 text-center text-xs font-semibold text-[var(--dim)]">
+            Depois desta conta, novos registros ficam bloqueados até você liberar no painel admin.
+          </p>
+        )}
+    </section>
+  );
+}
+
+/* Tela cheia de entrada: só na primeira configuração (criar o admin).
+   Depois disso, a página inicial é o painel público somente leitura e
+   o login aparece como modal ao tentar lançar/editar/exportar. */
+function AuthScreen({ isFirstSetup, canRegister, onAuthed }: {
+  isFirstSetup: boolean; canRegister: boolean; onAuthed: (token: string) => void;
+}) {
+  return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
-            <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col justify-center px-4 py-10">
+      <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col justify-center px-4 py-10">
         <section className="hero-panel overflow-hidden rounded-[calc(var(--radius)+8px)] px-6 py-7 shadow-lg">
           <p className="inline-flex items-center gap-2 text-xs font-extrabold uppercase tracking-[0.16em] opacity-80">
             <Wallet size={15} /> Painel Financeiro
@@ -1592,81 +1711,30 @@ function AuthScreen({ isFirstSetup, canRegister, onAuthed }: {
           <p className="mt-2 text-sm opacity-90">
             {isFirstSetup
               ? "Primeira configuração: crie a conta do administrador. Os lançamentos que já existem passam para ela."
-              : "Entre para ver e lançar suas receitas e despesas. Sem login, nenhum dado fica visível."}
+              : "Entre para lançar, editar e exportar. A visualização do painel é pública, sem login."}
           </p>
         </section>
 
-        <section className="card mt-4 p-5" aria-label={mode === "register" ? "Criar conta" : "Entrar"}>
-          {canRegister && !isFirstSetup && (
-            <div className="mb-4 grid grid-cols-2 gap-2" role="group" aria-label="Entrar ou criar conta">
-              <button type="button" aria-pressed={mode === "login"} onClick={() => { setMode("login"); setError(""); }}
-                className={`rounded-xl border px-3 py-2.5 text-sm font-black ${mode === "login" ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)]" : "border-[var(--border)] text-[var(--dim)]"}`}>
-                Entrar
-              </button>
-              <button type="button" aria-pressed={mode === "register"} onClick={() => { setMode("register"); setError(""); }}
-                className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-sm font-black ${mode === "register" ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)]" : "border-[var(--border)] text-[var(--dim)]"}`}>
-                <UserPlus size={15} /> Criar conta
-              </button>
-            </div>
-          )}
-
-          <form onSubmit={onSubmit} className="space-y-4">
-            {mode === "register" && (
-              <label className={labelCls}>
-                Nome
-                <input {...FIELDS.register.name} aria-label="Nome" autoComplete="name" value={name}
-                  onChange={(e) => setName(e.target.value)} placeholder="Seu nome" className={inputCls} />
-              </label>
-            )}
-            <label className={labelCls}>
-              E-mail
-              {mode === "register" ? (
-                <input {...FIELDS.register.email} aria-label="E-mail" type="email" autoComplete="email" value={email}
-                  onChange={(e) => setEmail(e.target.value)} placeholder="voce@exemplo.com" className={inputCls} />
-              ) : (
-                <input {...FIELDS.login.email} aria-label="E-mail" type="email" autoComplete="email" value={email}
-                  onChange={(e) => setEmail(e.target.value)} placeholder="voce@exemplo.com" className={inputCls} />
-              )}
-            </label>
-            <label className={labelCls}>
-              Senha
-              {mode === "register" ? (
-                <input {...FIELDS.register.password} aria-label="Senha" type="password" autoComplete="new-password"
-                  value={password} onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Mínimo de 8 caracteres" className={inputCls} />
-              ) : (
-                <input {...FIELDS.login.password} aria-label="Senha" type="password" autoComplete="current-password"
-                  value={password} onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Sua senha" className={inputCls} />
-              )}
-            </label>
-
-            {error && <p role="alert" className="rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
-
-            <button type="submit" disabled={submit.isPending}
-              className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-[var(--accent)] py-3.5 text-sm font-black text-[var(--on-accent)] disabled:opacity-60">
-              <Lock size={15} />
-              {submit.isPending
-                ? "Aguarde…"
-                : mode === "register"
-                  ? isFirstSetup ? "Criar conta do administrador" : "Criar minha conta"
-                  : "Entrar"}
-            </button>
-          </form>
-
-          {!canRegister && !isFirstSetup && (
-            <p className="mt-4 rounded-lg bg-[var(--amber-soft)] px-3 py-2.5 text-center text-xs font-bold text-[var(--warn)]">
-              Registros fechados: só entra quem já tem conta, a menos que o administrador libere novos acessos.
-            </p>
-          )}
-          {isFirstSetup && (
-            <p className="mt-4 text-center text-xs font-semibold text-[var(--dim)]">
-              Depois desta conta, novos registros ficam bloqueados até você liberar no painel admin.
-            </p>
-          )}
+        <section className="card mt-4 p-5">
+          <AuthForm isFirstSetup={isFirstSetup} canRegister={canRegister} onAuthed={onAuthed} />
         </section>
       </main>
     </div>
+  );
+}
+
+function LoginModal({ canRegister, onAuthed, onClose }: {
+  canRegister: boolean; onAuthed: (token: string) => void; onClose: () => void;
+}) {
+  return (
+    <Modal title="Entrar" onClose={onClose}>
+      <AuthForm
+        isFirstSetup={false}
+        canRegister={canRegister}
+        onAuthed={onAuthed}
+        intro="A visualização do painel é pública. Entre para lançar, editar, excluir e exportar."
+      />
+    </Modal>
   );
 }
 
@@ -1680,7 +1748,7 @@ function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
   const [maxUsers, setMaxUsers] = useState(1);
 
   const overview = useQuery({
-    queryKey: ["admin", user.id],
+    queryKey: ["admin", user?.id],
     queryFn: () => api.adminOverview({ token }),
   });
   const data = overview.data;
@@ -1790,7 +1858,7 @@ function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
               <div className="min-w-0 flex-1">
                 <p className="flex flex-wrap items-center gap-2 text-sm font-black">
                   <span className="break-words">{u.name}</span>
-                  {u.id === user.id && <span className="text-[11px] font-extrabold text-[var(--dim)]">(você)</span>}
+                  {u.id === user?.id && <span className="text-[11px] font-extrabold text-[var(--dim)]">(você)</span>}
                   <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${u.role === "admin" ? "bg-[var(--amber-soft)] text-[var(--warn)]" : "bg-[var(--surface-alt)] text-[var(--dim)]"}`}>
                     {u.role === "admin" ? "admin" : "usuário"}
                   </span>
@@ -1804,7 +1872,7 @@ function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
-                {u.id !== user.id && (
+                {u.id !== user?.id && (
                   <>
                     <button type="button" disabled={busy}
                       onClick={() => setRole.mutate({ userId: u.id, role: u.role === "admin" ? "user" : "admin" })}
@@ -1832,13 +1900,17 @@ function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
   );
 }
 
-/* ---------------- Raiz: decide entre entrada e painel ---------------- */
+/* ---------------- Raiz: painel público, login sob demanda ----------------
+   Sem nenhuma conta, mostra a criação do administrador. Depois disso, a
+   página inicial é o painel (visualização pública somente leitura para
+   quem não entrou) e o login aparece como modal ao tentar escrever. */
 
 export function App() {
   const queryClient = useQueryClient();
   const [token, setToken] = useState<string>(() => {
     try { return localStorage.getItem(TOKEN_KEY) ?? ""; } catch { return ""; }
   });
+  const [loginOpen, setLoginOpen] = useState(false);
 
   const auth = useQuery({
     queryKey: ["auth", token],
@@ -1848,6 +1920,7 @@ export function App() {
   const onAuthed = (newToken: string) => {
     try { localStorage.setItem(TOKEN_KEY, newToken); } catch { /* sessão só nesta aba */ }
     setToken(newToken);
+    setLoginOpen(false);
   };
 
   const logout = () => {
@@ -1860,25 +1933,47 @@ export function App() {
   if (auth.isPending) {
     return (
       <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
-                <p className="py-24 text-center text-sm text-[var(--dim)]">Carregando…</p>
+        <p className="py-24 text-center text-sm text-[var(--dim)]">Carregando…</p>
       </div>
     );
   }
 
-  const user = auth.data?.user ?? null;
-  if (!user || !token) {
+  if (auth.isError || !auth.data) {
     return (
-      <AuthScreen
-        isFirstSetup={auth.data?.isFirstSetup ?? false}
-        canRegister={auth.data?.canRegister ?? false}
-        onAuthed={onAuthed}
-      />
+      <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
+        <div className="mx-auto max-w-md px-4 py-24 text-center">
+          <p className="font-semibold">Não foi possível carregar o painel.</p>
+          <button type="button" onClick={() => auth.refetch()}
+            className="mt-3 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-bold text-[var(--on-accent)]">
+            Tentar de novo
+          </button>
+        </div>
+      </div>
     );
   }
 
+  const { user, isFirstSetup, canRegister } = auth.data;
+  if (isFirstSetup) {
+    return <AuthScreen isFirstSetup canRegister={canRegister} onAuthed={onAuthed} />;
+  }
+
+  // Token guardado mas inválido/expirado: trata como visitante.
+  const sessionToken = user ? token : "";
+
   return (
-    <AuthContext.Provider value={{ token, user, logout }}>
+    <AuthContext.Provider
+      value={{
+        token: sessionToken,
+        user,
+        canRegister,
+        logout,
+        requireLogin: () => setLoginOpen(true),
+      }}
+    >
       <Panel />
+      {loginOpen && !user && (
+        <LoginModal canRegister={canRegister} onAuthed={onAuthed} onClose={() => setLoginOpen(false)} />
+      )}
     </AuthContext.Provider>
   );
 }

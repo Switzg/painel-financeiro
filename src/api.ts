@@ -24,6 +24,10 @@ export type TxOut = {
 type MonthTotals = { month: string; receitas: number; despesas: number; saldo: number };
 
 export type DashboardOut = {
+  /** true quando é a visualização pública (sem login), só leitura. */
+  readOnly: boolean;
+  /** Nome do dono do painel exibido (sem e-mail nem outros dados da conta). */
+  ownerName: string;
   categories: CategoryOut[];
   transactions: TxOut[];
   summary: { receitas: number; despesas: number; saldo: number; count: number };
@@ -87,7 +91,7 @@ export interface Actions {
     args: { token: string; userId: number; suspended: boolean };
     result: { ok: boolean };
   };
-  getDashboard: { args: { token: string; month: string }; result: DashboardOut };
+  getDashboard: { args: { token?: string; month: string }; result: DashboardOut };
   addTransaction: {
     args: {
       token: string; type: TxType; amountCents: number; date: string;
