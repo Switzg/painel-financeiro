@@ -50,6 +50,8 @@ export type DashboardOut = {
     receitas: number; despesas: number; saldo: number;
   };
   totalCount: number;
+  /** Saldo acumulado de todos os meses (só realizados). */
+  totalBalance: { receitas: number; despesas: number; saldo: number };
 };
 
 export type ExportRowOut = {
