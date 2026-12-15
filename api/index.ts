@@ -1,4 +1,4 @@
-import { runAction } from "../server/actions";
+import { runAction } from "../server/actions.js";
 
 // Função serverless da Vercel: recebe POST /api com { action, args }
 // e responde { result } ou { error: "mensagem em pt-BR" }.
