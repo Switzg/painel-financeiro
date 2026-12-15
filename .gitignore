@@ -1,0 +1,12 @@
+# Dados reais: nunca publicar
+app.db
+app.db-*
+blobs/
+# Build e dependências
+node_modules/
+.space-build/
+client/dist/
+client/dist-cvm/
+server/dist/
+audits/
+.harness/
