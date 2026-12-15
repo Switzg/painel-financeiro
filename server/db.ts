@@ -1,0 +1,96 @@
+import { createClient, type Client } from "@libsql/client";
+
+// Banco de dados: Turso (libSQL/SQLite) em produção, via variáveis de
+// ambiente TURSO_DATABASE_URL e TURSO_AUTH_TOKEN. Sem essas variáveis
+// (desenvolvimento local), usa um arquivo SQLite local.
+let client: Client | null = null;
+let schemaReady: Promise<void> | null = null;
+
+export function db(): Client {
+  if (!client) {
+    const url = process.env.TURSO_DATABASE_URL;
+    const authToken = process.env.TURSO_AUTH_TOKEN;
+    client = url
+      ? createClient({ url, authToken })
+      : createClient({ url: "file:local.db" });
+  }
+  return client;
+}
+
+// Schema final do painel (equivalente às migrações drizzle 0001–0004 do
+// projeto original). CREATE TABLE IF NOT EXISTS: um banco Turso novo
+// funciona sem nenhum passo manual, e rodar de novo não apaga nada.
+const SCHEMA_STATEMENTS = [
+  `CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'user',
+    suspended INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)`,
+  `CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS categories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER REFERENCES users(id),
+    type TEXT NOT NULL,
+    name TEXT NOT NULL,
+    color TEXT NOT NULL,
+    is_default INTEGER NOT NULL DEFAULT 0,
+    sort INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_cat_user ON categories(user_id, type, sort)`,
+  `CREATE TABLE IF NOT EXISTS transactions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER REFERENCES users(id),
+    type TEXT NOT NULL,
+    amount_cents INTEGER NOT NULL,
+    date TEXT NOT NULL,
+    category_id INTEGER NOT NULL REFERENCES categories(id),
+    description TEXT NOT NULL DEFAULT '',
+    recurring INTEGER NOT NULL DEFAULT 0,
+    series_id TEXT,
+    status TEXT NOT NULL DEFAULT 'pago',
+    installment_current INTEGER,
+    installment_total INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_tx_user_date ON transactions(user_id, date)`,
+  `CREATE INDEX IF NOT EXISTS idx_tx_status_date ON transactions(status, date)`,
+  `CREATE TABLE IF NOT EXISTS budgets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    category_id INTEGER NOT NULL UNIQUE REFERENCES categories(id),
+    amount_cents INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+];
+
+export function ensureSchema(): Promise<void> {
+  if (!schemaReady) {
+    schemaReady = (async () => {
+      for (const sql of SCHEMA_STATEMENTS) {
+        await db().execute(sql);
+      }
+    })().catch((err) => {
+      // Permite tentar de novo na próxima requisição se algo falhar.
+      schemaReady = null;
+      throw err;
+    });
+  }
+  return schemaReady;
+}
