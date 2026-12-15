@@ -4,15 +4,16 @@ import {
   ArrowDownRight, ArrowUpRight, CalendarClock, Check, ChevronLeft, ChevronRight,
   CreditCard, Download, Gauge, Lock, LogOut, Pencil, Plus, Repeat, Search,
   ShieldCheck, SlidersHorizontal, Target, Trash2, TrendingDown, TrendingUp,
-  UserPlus, Users, Wallet, X,
+  Upload, UserPlus, Users, Wallet, X,
 } from "lucide-react";
-import { api, type ApiResponse } from "./api";
+import { api, type ApiResponse, type ImportEntry, type PaymentMethod } from "./api";
 
 // Limites dos campos, espelhando a validação do servidor (api/index.ts).
 const FIELDS = {
   addCategory: { name: { maxLength: 40 } },
   addTransaction: {
     description: { maxLength: 140 },
+    cardLabel: { maxLength: 60 },
     installments: { type: "number", min: 2, max: 48, inputMode: "numeric" as const },
   },
   register: {
@@ -56,6 +57,17 @@ type Category = Dashboard["categories"][number];
 const MESES = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
 const MESES_CURTOS = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
 const CORES = ["#0E2A47", "#D97706", "#0F766E", "#7C3AED", "#DB2777", "#0891B2", "#4D7C0F", "#B91C1C", "#EA580C", "#64748B"];
+
+// Formas de pagamento (mesma lista validada no servidor). Só as de
+// cartão pedem "qual cartão?".
+const PAYMENT_METHODS: PaymentMethod[] = [
+  "Pix", "Cartão de Crédito", "Cartão de Débito", "Dinheiro",
+  "Cartão Corp (VR)", "Boleto", "Outro",
+];
+const isCardPayment = (m: PaymentMethod | "" | null | undefined) =>
+  m === "Cartão de Crédito" || m === "Cartão de Débito" || m === "Cartão Corp (VR)";
+const paymentLabel = (tx: { paymentMethod: PaymentMethod | null; cardLabel: string | null }) =>
+  tx.paymentMethod ? tx.paymentMethod + (tx.cardLabel ? ` · ${tx.cardLabel}` : "") : "";
 
 // Histórico principal: nunca mais de 200 itens exibidos por vez.
 // Começa com 50, "mostrar mais" sobe de 50 em 50 até 200 e, passando
@@ -136,6 +148,7 @@ function Panel() {
   const [editing, setEditing] = useState<Tx | null>(null);
   const [deleting, setDeleting] = useState<Tx | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [notice, setNotice] = useState("");
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState<"todos" | TxType>("todos");
@@ -181,7 +194,8 @@ function Panel() {
       (typeFilter === "todos" || t.type === typeFilter) &&
       (statusFilter === "todos" || t.status === statusFilter) &&
       (categoryFilter === 0 || t.categoryId === categoryFilter) &&
-      (!q || t.description.toLowerCase().includes(q) || t.categoryName.toLowerCase().includes(q)),
+      (!q || t.description.toLowerCase().includes(q) || t.categoryName.toLowerCase().includes(q)
+        || paymentLabel(t).toLowerCase().includes(q)),
     );
     if (sort === "maior") return [...list].sort((a, b) => b.amountCents - a.amountCents);
     if (sort === "menor") return [...list].sort((a, b) => a.amountCents - b.amountCents);
@@ -224,6 +238,7 @@ function Panel() {
   const openEdit = (tx: Tx) => { if (readOnly) { requireLogin(); return; } setEditing(tx); setFormOpen(true); };
   const openDelete = (tx: Tx) => { if (readOnly) { requireLogin(); return; } setDeleting(tx); };
   const openExport = () => { if (readOnly) { requireLogin(); return; } setExportOpen(true); };
+  const openImport = () => { if (readOnly) { requireLogin(); return; } setImportOpen(true); };
   const toggleTx = (tx: Tx) => { if (readOnly) { requireLogin(); return; } toggleStatus.mutate(tx); };
 
   return (
@@ -279,6 +294,10 @@ function Panel() {
                 <Lock size={16} /> Entrar
               </button>
             )}
+            <button type="button" onClick={openImport}
+              className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-bold hover:border-[var(--amber)]">
+              <Upload size={16} /> <span className="hidden sm:inline">Importar lançamentos</span><span className="sm:hidden">Importar</span>
+            </button>
             <button type="button" onClick={openExport}
               className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-bold hover:border-[var(--amber)]">
               <Download size={16} /> <span className="hidden sm:inline">Exportar planilha</span><span className="sm:hidden">Exportar</span>
@@ -490,6 +509,10 @@ function Panel() {
       {exportOpen && (
         <ExportDialog month={month} onClose={() => setExportOpen(false)} showNotice={showNotice} />
       )}
+      {importOpen && (
+        <ImportDialog onClose={() => setImportOpen(false)}
+          onImported={(msg) => { setImportOpen(false); invalidate(); showNotice(msg); }} />
+      )}
     </div>
   );
 }
@@ -661,6 +684,12 @@ function TxBadges({ tx }: { tx: Tx }) {
           <Repeat size={11} /> recorrente
         </span>
       )}
+      {tx.paymentMethod && (
+        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--dim)]">
+          {isCardPayment(tx.paymentMethod) ? <CreditCard size={11} /> : <Wallet size={11} />}
+          {paymentLabel(tx)}
+        </span>
+      )}
     </>
   );
 }
@@ -771,6 +800,7 @@ function UpcomingPanel({ data, onEdit, onToggle }: {
                 <span className={`block text-xs font-semibold ${tx.date < today ? "text-[var(--expense)]" : "text-[var(--dim)]"}`}>
                   {dateLabel(tx.date)} · {dueLabel(tx.date)}
                   {tx.installmentTotal !== null ? ` · parcela ${tx.installmentCurrent}/${tx.installmentTotal}` : ""}
+                  {tx.paymentMethod ? ` · ${paymentLabel(tx)}` : ""}
                 </span>
               </button>
               <span className={`num shrink-0 text-sm font-semibold ${tx.type === "receita" ? "text-[var(--income)]" : "text-[var(--expense)]"}`}>
@@ -1202,6 +1232,8 @@ function TransactionForm({ month, categories, editing, onClose, onSaved }: {
   const [status, setStatus] = useState<TxStatus>(editing?.status ?? "pago");
   const [parcelado, setParcelado] = useState(false);
   const [installments, setInstallments] = useState(2);
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod | "">(editing?.paymentMethod ?? "");
+  const [cardLabel, setCardLabel] = useState(editing?.cardLabel ?? "");
   const [error, setError] = useState("");
 
   const options = categories.filter((c) => c.type === type);
@@ -1213,10 +1245,15 @@ function TransactionForm({ month, categories, editing, onClose, onSaved }: {
   const save = useMutation({
     mutationFn: async (cents: number) => {
       if (selectedCategory === null) throw new Error("Escolha uma categoria.");
+      const payment = {
+        paymentMethod: paymentMethod === "" ? null : paymentMethod,
+        cardLabel: isCardPayment(paymentMethod) && cardLabel.trim() ? cardLabel.trim() : null,
+      };
       if (editing) {
         await api.updateTransaction({
           token, id: editing.id, type, amountCents: cents, date,
           categoryId: selectedCategory, description: description.trim(), recurring, status,
+          ...payment,
         });
         return "Lançamento atualizado.";
       }
@@ -1224,6 +1261,7 @@ function TransactionForm({ month, categories, editing, onClose, onSaved }: {
         token, type, amountCents: cents, date, categoryId: selectedCategory,
         description: description.trim(), recurring: parcelado ? false : recurring,
         status, installments: parcelado ? installments : 1,
+        ...payment,
       });
       if (parcelado && r.created > 1) return `Compra parcelada em ${r.created}x criada — as parcelas entram como pendentes nos próximos meses.`;
       if (recurring && r.created > 1) return `Recorrência criada para os próximos ${r.created} meses (os seguintes ficam pendentes até você baixar).`;
@@ -1298,6 +1336,27 @@ function TransactionForm({ month, categories, editing, onClose, onSaved }: {
             placeholder={type === "despesa" ? "Ex.: Conta de luz, fatura do cartão…" : "Ex.: Salário, reembolso…"}
             className={inputCls} />
         </label>
+
+        <div className={isCardPayment(paymentMethod) ? "grid grid-cols-2 gap-3" : undefined}>
+          <label className={labelCls}>
+            Forma de pagamento
+            <select aria-label="Forma de pagamento" value={paymentMethod}
+              onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod | "")}
+              className={inputCls}>
+              <option value="">Não informado</option>
+              {PAYMENT_METHODS.map((m) => <option key={m} value={m}>{m}</option>)}
+            </select>
+          </label>
+          {isCardPayment(paymentMethod) && (
+            <label className={labelCls}>
+              Qual cartão?
+              <input {...FIELDS.addTransaction.cardLabel} aria-label="Qual cartão" value={cardLabel}
+                onChange={(e) => setCardLabel(e.target.value)}
+                placeholder="Ex.: Nubank final 1234"
+                className={inputCls} />
+            </label>
+          )}
+        </div>
 
         {!editing && (
           <div className="space-y-2">
@@ -1445,19 +1504,20 @@ function buildCsv(rows: ExportRow[], periodLabel: string) {
   const lines = [
     `Painel Financeiro — Finanças pessoais — ${periodLabel}`,
     "",
-    "Data;Tipo;Categoria;Descrição;Status;Parcela;Recorrente;Valor (R$)",
+    "Data;Tipo;Categoria;Descrição;Status;Parcela;Recorrente;Forma de pagamento;Cartão;Valor (R$)",
     ...rows.map((r) => [
       dateBR(r.date), r.type === "receita" ? "Receita" : "Despesa", csvEscape(r.categoryName),
       csvEscape(r.description), statusLabel(r), parcelaLabel(r), r.recurring ? "Sim" : "Não",
+      csvEscape(r.paymentMethod ?? ""), csvEscape(r.cardLabel ?? ""),
       decimalComma(r.type === "receita" ? r.amountCents : -r.amountCents),
     ].join(";")),
     "",
-    `Total de receitas (recebido);;;;;;;${decimalComma(t.receitas)}`,
-    `Total de despesas (pago);;;;;;;${decimalComma(-t.despesas)}`,
-    `Saldo realizado;;;;;;;${decimalComma(t.receitas - t.despesas)}`,
-    `A receber (pendente);;;;;;;${decimalComma(t.aReceber)}`,
-    `A pagar (pendente);;;;;;;${decimalComma(-t.aPagar)}`,
-    `Saldo projetado;;;;;;;${decimalComma(t.receitas - t.despesas + t.aReceber - t.aPagar)}`,
+    `Total de receitas (recebido);;;;;;;;;${decimalComma(t.receitas)}`,
+    `Total de despesas (pago);;;;;;;;;${decimalComma(-t.despesas)}`,
+    `Saldo realizado;;;;;;;;;${decimalComma(t.receitas - t.despesas)}`,
+    `A receber (pendente);;;;;;;;;${decimalComma(t.aReceber)}`,
+    `A pagar (pendente);;;;;;;;;${decimalComma(-t.aPagar)}`,
+    `Saldo projetado;;;;;;;;;${decimalComma(t.receitas - t.despesas + t.aReceber - t.aPagar)}`,
   ];
   return "\uFEFF" + lines.join("\r\n");
 }
@@ -1467,9 +1527,9 @@ function buildExcelXml(rows: ExportRow[], periodLabel: string) {
   const cell = (value: string, style = "") => `<Cell${style ? ` ss:StyleID="${style}"` : ""}><Data ss:Type="String">${xmlEscape(value)}</Data></Cell>`;
   const money = (cents: number, style = "money") =>
     `<Cell ss:StyleID="${style}"><Data ss:Type="Number">${(cents / 100).toFixed(2)}</Data></Cell>`;
-  const empty = "<Cell/>".repeat(7);
+  const empty = "<Cell/>".repeat(8);
   const body = rows.map((r) => `<Row>
-    ${cell(dateBR(r.date))}${cell(r.type === "receita" ? "Receita" : "Despesa")}${cell(r.categoryName)}${cell(r.description)}${cell(statusLabel(r))}${cell(parcelaLabel(r))}${cell(r.recurring ? "Sim" : "Não")}${money(r.type === "receita" ? r.amountCents : -r.amountCents, r.type === "receita" ? "moneyIn" : "moneyOut")}
+    ${cell(dateBR(r.date))}${cell(r.type === "receita" ? "Receita" : "Despesa")}${cell(r.categoryName)}${cell(r.description)}${cell(statusLabel(r))}${cell(parcelaLabel(r))}${cell(r.recurring ? "Sim" : "Não")}${cell(r.paymentMethod ?? "")}${cell(r.cardLabel ?? "")}${money(r.type === "receita" ? r.amountCents : -r.amountCents, r.type === "receita" ? "moneyIn" : "moneyOut")}
   </Row>`).join("\n");
   return `<?xml version="1.0" encoding="UTF-8"?>
 <?mso-application progid="Excel.Sheet"?>
@@ -1485,10 +1545,10 @@ function buildExcelXml(rows: ExportRow[], periodLabel: string) {
 </Styles>
 <Worksheet ss:Name="Finanças pessoais">
 <Table>
-  <Column ss:Width="90"/><Column ss:Width="80"/><Column ss:Width="160"/><Column ss:Width="260"/><Column ss:Width="100"/><Column ss:Width="70"/><Column ss:Width="90"/><Column ss:Width="120"/>
+  <Column ss:Width="90"/><Column ss:Width="80"/><Column ss:Width="160"/><Column ss:Width="260"/><Column ss:Width="100"/><Column ss:Width="70"/><Column ss:Width="90"/><Column ss:Width="150"/><Column ss:Width="160"/><Column ss:Width="120"/>
   <Row>${cell(`Painel Financeiro — Finanças pessoais — ${periodLabel}`, "title")}</Row>
   <Row/>
-  <Row>${cell("Data", "head")}${cell("Tipo", "head")}${cell("Categoria", "head")}${cell("Descrição", "head")}${cell("Status", "head")}${cell("Parcela", "head")}${cell("Recorrente", "head")}${cell("Valor (R$)", "head")}</Row>
+  <Row>${cell("Data", "head")}${cell("Tipo", "head")}${cell("Categoria", "head")}${cell("Descrição", "head")}${cell("Status", "head")}${cell("Parcela", "head")}${cell("Recorrente", "head")}${cell("Forma de pagamento", "head")}${cell("Cartão", "head")}${cell("Valor (R$)", "head")}</Row>
   ${body}
   <Row/>
   <Row>${cell("Total de receitas (recebido)", "totalLabel")}${empty}${money(t.receitas, "total")}</Row>
@@ -1569,6 +1629,182 @@ function ExportDialog({ month, onClose, showNotice }: {
         <Download size={16} /> {run.isPending ? "Gerando…" : "Baixar planilha"}
       </button>
       <p className="mt-2 text-center text-[11px] text-[var(--dim)]">Mês aberto: {monthShortLabel(month)}</p>
+    </Modal>
+  );
+}
+
+/* ---------------- Importação de lançamentos (JSON) ----------------
+   O arquivo é lido e conferido aqui no navegador; nada é enviado
+   antes da confirmação com o resumo. O servidor valida de novo,
+   cria categorias que faltam e pula duplicados (importar o mesmo
+   arquivo outra vez não duplica nada). */
+
+const IMPORT_MAX_BYTES = 5 * 1024 * 1024;
+const IMPORT_MAX_ENTRIES = 5000;
+
+type ImportPreview = {
+  entries: ImportEntry[];
+  fileName: string;
+  receitas: number;
+  despesas: number;
+  firstDate: string;
+  lastDate: string;
+  categories: number;
+};
+
+/** Aceita uma lista de lançamentos ou um objeto com a lista dentro
+    (entries, lancamentos ou transactions). Lança Error em pt-BR. */
+function parseImportFile(text: string, fileName: string): ImportPreview {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new Error("Esse arquivo não é um JSON válido. Confira se escolheu o arquivo certo e tente de novo.");
+  }
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === "object"
+      ? (["entries", "lancamentos", "transactions"] as const)
+          .map((k) => (raw as Record<string, unknown>)[k])
+          .find((v) => Array.isArray(v))
+      : undefined;
+  if (!Array.isArray(list)) {
+    throw new Error("Não encontrei a lista de lançamentos nesse arquivo. Ele precisa ser um JSON com uma lista de lançamentos.");
+  }
+  if (list.length === 0) throw new Error("O arquivo não tem nenhum lançamento para importar.");
+  if (list.length > IMPORT_MAX_ENTRIES) {
+    throw new Error(`O arquivo tem ${list.length} lançamentos; o máximo por importação é ${IMPORT_MAX_ENTRIES}. Divida em arquivos menores.`);
+  }
+
+  const invalid = (i: number, what: string) =>
+    new Error(`Lançamento ${i + 1} do arquivo está inválido (${what}). Corrija o arquivo e tente de novo.`);
+  const dateOk = (d: string) => {
+    if (!/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(d)) return false;
+    const [y = 0, m = 0, day = 0] = d.split("-").map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, day));
+    return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === day;
+  };
+
+  const entries: ImportEntry[] = list.map((item, i) => {
+    if (!item || typeof item !== "object") throw invalid(i, "não é um lançamento");
+    const e = item as Record<string, unknown>;
+    if (typeof e.date !== "string" || !dateOk(e.date)) throw invalid(i, "data fora do formato AAAA-MM-DD");
+    if (e.type !== "receita" && e.type !== "despesa") throw invalid(i, "tipo precisa ser receita ou despesa");
+    if (typeof e.category !== "string" || !e.category.trim() || e.category.trim().length > 60) {
+      throw invalid(i, "categoria vazia ou longa demais");
+    }
+    const description = e.description === undefined || e.description === null ? "" : e.description;
+    if (typeof description !== "string" || description.trim().length > 200) {
+      throw invalid(i, "descrição longa demais");
+    }
+    if (typeof e.amountCents !== "number" || !Number.isInteger(e.amountCents) || e.amountCents <= 0) {
+      throw invalid(i, "valor precisa ser um número inteiro de centavos maior que zero");
+    }
+    const paymentMethod = e.paymentMethod === undefined ? null : e.paymentMethod;
+    if (paymentMethod !== null && !PAYMENT_METHODS.includes(paymentMethod as PaymentMethod)) {
+      throw invalid(i, "forma de pagamento desconhecida");
+    }
+    const cardLabel = e.cardLabel === undefined ? null : e.cardLabel;
+    if (cardLabel !== null && (typeof cardLabel !== "string" || cardLabel.trim().length > 60)) {
+      throw invalid(i, "nome do cartão longo demais");
+    }
+    return {
+      date: e.date, type: e.type, category: e.category.trim(),
+      description: description.trim(), amountCents: e.amountCents,
+      paymentMethod: paymentMethod as PaymentMethod | null,
+      cardLabel: typeof cardLabel === "string" && cardLabel.trim() ? cardLabel.trim() : null,
+    };
+  });
+
+  const dates = entries.map((e) => e.date).sort();
+  return {
+    entries, fileName,
+    receitas: entries.filter((e) => e.type === "receita").reduce((s, e) => s + e.amountCents, 0),
+    despesas: entries.filter((e) => e.type === "despesa").reduce((s, e) => s + e.amountCents, 0),
+    firstDate: dates[0] ?? "", lastDate: dates[dates.length - 1] ?? "",
+    categories: new Set(entries.map((e) => `${e.type}:${e.category.toLowerCase()}`)).size,
+  };
+}
+
+function ImportDialog({ onClose, onImported }: {
+  onClose: () => void; onImported: (msg: string) => void;
+}) {
+  const { token } = useAuth();
+  const [preview, setPreview] = useState<ImportPreview | null>(null);
+  const [error, setError] = useState("");
+
+  const run = useMutation({
+    mutationFn: (entries: ImportEntry[]) => api.importTransactions({ token, entries }),
+    onSuccess: (r) => {
+      const parts = [
+        r.imported > 0
+          ? `${r.imported} lançamento${r.imported === 1 ? "" : "s"} importado${r.imported === 1 ? "" : "s"}`
+          : "Nenhum lançamento novo",
+      ];
+      if (r.skipped > 0) parts.push(`${r.skipped} duplicado${r.skipped === 1 ? "" : "s"} pulado${r.skipped === 1 ? "" : "s"}`);
+      if (r.categoriesCreated > 0) {
+        parts.push(`${r.categoriesCreated} categoria${r.categoriesCreated === 1 ? "" : "s"} criada${r.categoriesCreated === 1 ? "" : "s"}`);
+      }
+      onImported(`${parts.join(" · ")}.`);
+    },
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível importar. Tente de novo."),
+  });
+
+  const onFile = async (file: File | undefined) => {
+    setError("");
+    setPreview(null);
+    if (!file) return;
+    if (file.size > IMPORT_MAX_BYTES) {
+      setError("Esse arquivo passa de 5 MB. Divida em arquivos menores e tente de novo.");
+      return;
+    }
+    try {
+      setPreview(parseImportFile(await file.text(), file.name));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Não foi possível ler esse arquivo.");
+    }
+  };
+
+  return (
+    <Modal title="Importar lançamentos" onClose={onClose}>
+      <p className="text-sm text-[var(--dim)]">
+        Escolha um arquivo <strong>.json</strong> com a lista de lançamentos. Eles entram na sua conta
+        como pagos, categorias que faltam são criadas e duplicados são pulados — importar o mesmo
+        arquivo de novo não duplica nada.
+      </p>
+
+      <label className="mt-4 flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--border)] px-4 py-5 text-sm font-extrabold hover:border-[var(--amber)]">
+        <Upload size={17} />
+        {preview ? "Escolher outro arquivo" : "Escolher arquivo .json"}
+        <input type="file" accept=".json,application/json" className="sr-only"
+          aria-label="Arquivo JSON de lançamentos"
+          onChange={(e) => { void onFile(e.target.files?.[0]); e.target.value = ""; }} />
+      </label>
+
+      {preview && (
+        <div className="mt-4 rounded-xl bg-[var(--surface-alt)] p-4 text-sm" aria-live="polite">
+          <p className="break-all font-black">{preview.fileName}</p>
+          <ul className="mt-2 space-y-1 text-[var(--dim)]">
+            <li><strong className="num text-[var(--text)]">{preview.entries.length}</strong> lançamento{preview.entries.length === 1 ? "" : "s"} · {preview.categories} categoria{preview.categories === 1 ? "" : "s"}</li>
+            <li>Período: <span className="num">{dateBR(preview.firstDate)}</span> a <span className="num">{dateBR(preview.lastDate)}</span></li>
+            <li>Receitas: <span className="num font-semibold text-[var(--income)]">{fmt(preview.receitas)}</span></li>
+            <li>Despesas: <span className="num font-semibold text-[var(--expense)]">{fmt(preview.despesas)}</span></li>
+          </ul>
+          <p className="mt-2 text-xs">Confira o resumo e confirme para importar para a sua conta.</p>
+        </div>
+      )}
+
+      {error && <p role="alert" className="mt-4 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+
+      <button type="button" disabled={!preview || run.isPending}
+        onClick={() => { if (preview) { setError(""); run.mutate(preview.entries); } }}
+        className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-full bg-[var(--accent)] py-3.5 text-sm font-black text-[var(--on-accent)] disabled:opacity-60">
+        <Upload size={16} />
+        {run.isPending
+          ? "Importando…"
+          : preview ? `Importar ${preview.entries.length} lançamento${preview.entries.length === 1 ? "" : "s"}` : "Importar"}
+      </button>
+      <button type="button" onClick={onClose} className="mt-2 w-full rounded-full py-2.5 text-sm font-bold text-[var(--dim)]">Cancelar</button>
     </Modal>
   );
 }

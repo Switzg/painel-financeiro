@@ -7,6 +7,10 @@ type TxType = "receita" | "despesa";
 type TxStatus = "pago" | "pendente";
 type Role = "admin" | "user";
 
+export type PaymentMethod =
+  | "Pix" | "Cartão de Crédito" | "Cartão de Débito" | "Dinheiro"
+  | "Cartão Corp (VR)" | "Boleto" | "Outro";
+
 export type UserOut = { id: number; name: string; email: string; role: Role };
 
 export type CategoryOut = {
@@ -19,6 +23,7 @@ export type TxOut = {
   categoryId: number; categoryName: string; categoryColor: string;
   description: string; recurring: boolean; seriesId: string | null;
   status: TxStatus; installmentCurrent: number | null; installmentTotal: number | null;
+  paymentMethod: PaymentMethod | null; cardLabel: string | null;
 };
 
 type MonthTotals = { month: string; receitas: number; despesas: number; saldo: number };
@@ -51,6 +56,14 @@ export type ExportRowOut = {
   date: string; type: TxType; categoryName: string; description: string;
   amountCents: number; recurring: boolean; status: TxStatus;
   installmentCurrent: number | null; installmentTotal: number | null;
+  paymentMethod: PaymentMethod | null; cardLabel: string | null;
+};
+
+/** Um lançamento do arquivo JSON de importação. */
+export type ImportEntry = {
+  date: string; type: TxType; category: string; description: string;
+  amountCents: number;
+  paymentMethod?: PaymentMethod | null; cardLabel?: string | null;
 };
 
 /** Mapa ação -> { args, result }, espelhando o servidor em api/index.ts. */
@@ -97,6 +110,7 @@ export interface Actions {
       token: string; type: TxType; amountCents: number; date: string;
       categoryId: number; description: string; recurring: boolean;
       status: TxStatus; installments: number;
+      paymentMethod?: PaymentMethod | null; cardLabel?: string | null;
     };
     result: { id: number; created: number };
   };
@@ -104,6 +118,7 @@ export interface Actions {
     args: {
       token: string; id: number; type: TxType; amountCents: number; date: string;
       categoryId: number; description: string; recurring: boolean; status: TxStatus;
+      paymentMethod?: PaymentMethod | null; cardLabel?: string | null;
     };
     result: { ok: boolean };
   };
@@ -127,6 +142,10 @@ export interface Actions {
   exportTransactions: {
     args: { token: string; period: "mes" | "tudo"; month: string };
     result: { rows: ExportRowOut[] };
+  };
+  importTransactions: {
+    args: { token: string; entries: ImportEntry[] };
+    result: { imported: number; skipped: number; categoriesCreated: number };
   };
 }
 
