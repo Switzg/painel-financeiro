@@ -1,34 +1,90 @@
 # Painel Financeiro
 
-Painel de finanças pessoais com acesso controlado: receitas e despesas,
-contas a pagar e receber, compras parceladas, orçamento por categoria,
-projeção de fechamento, visão anual e exportação em planilha (Excel/CSV).
+Controle de **finanças pessoais** em um painel web: receitas e despesas,
+orçamento/meta mensal por categoria, contas a pagar e a receber com
+vencimento, compras parceladas, recorrência mensal, gráficos, comparativo
+com o mês anterior, projeção de fechamento, visão anual e **exportação da
+planilha** (Excel/CSV).
 
-## Acesso
+O acesso é controlado por login: **a primeira conta registrada vira a
+administradora**, o sistema é limitado a **01 conta** por padrão (registros
+fechados) e só o admin pode liberar novos registros, definir o limite de
+contas, promover/rebaixar e suspender/reativar usuários. Cada conta enxerga
+apenas os próprios lançamentos, categorias e orçamentos. Sem login, nenhum
+dado financeiro fica visível.
 
-- **Sem login, nada é visível nem alterável** — a tela inicial é só a entrada.
-- O **primeiro registro vira o administrador** e assume os lançamentos que
-  já existiam antes do login.
-- Por padrão o sistema é **limitado a 01 conta** e os registros ficam
-  fechados. No painel admin dá para abrir os registros, definir quantas
-  contas são permitidas, promover/rebaixar administradores e
-  suspender/reativar contas.
-- Cada conta enxerga **apenas os próprios** lançamentos, categorias e
-  orçamentos.
+## Arquitetura
 
-## Segurança
+- **Interface:** React + TypeScript + Tailwind CSS, compilada com Vite
+  (`src/`, saída estática em `dist/`).
+- **API:** uma função serverless da Vercel (`api/index.ts`) que recebe
+  `POST /api` com `{ action, args }` e executa as ações em
+  `server/actions.ts` (autenticação, painel admin, lançamentos, categorias,
+  orçamentos e exportação), com validação via Zod.
+- **Banco de dados:** [Turso](https://turso.tech) (libSQL/SQLite) via
+  `@libsql/client` (`server/db.ts`). O schema é criado automaticamente na
+  primeira utilização (`CREATE TABLE IF NOT EXISTS`), então um banco novo
+  funciona sem nenhum passo manual.
+- **Segurança:** senhas com PBKDF2-HMAC-SHA256 (210 mil iterações, salt por
+  usuário); sessões com token aleatório de 32 bytes — no banco fica só o
+  SHA-256 do token, com validade de 30 dias.
 
-- Senhas com **PBKDF2-HMAC-SHA256** (210 mil iterações, salt aleatório por
-  usuário) — nunca em texto puro.
-- Sessões com token aleatório de 32 bytes; no banco fica só o SHA-256 do
-  token, com validade de 30 dias. Suspender uma conta encerra as sessões
-  dela na hora.
-- O banco de dados (`app.db`) **não** vai para o repositório: ele guarda
-  contas e lançamentos reais. Veja o `.gitignore`.
+## Variáveis de ambiente
+
+| Variável | Para que serve |
+| --- | --- |
+| `TURSO_DATABASE_URL` | URL do banco no Turso, ex.: `libsql://painel-financeiro-seuusuario.turso.io` |
+| `TURSO_AUTH_TOKEN` | Token de acesso desse banco, gerado no painel do Turso |
+
+Veja `.env.example`. Sem essas variáveis (desenvolvimento local), o
+servidor usa um arquivo SQLite local (`local.db`) — nunca use isso em
+produção, pois o disco das funções serverless é temporário.
+
+## Como publicar (Vercel + Turso, gratuito)
+
+1. **Turso:** crie uma conta em [turso.tech](https://turso.tech) (login com
+   GitHub, sem cartão), crie um banco (ex.: `painel-financeiro`) e copie a
+   **URL** do banco e um **token de acesso** gerado para ele.
+2. **Vercel:** crie uma conta em [vercel.com](https://vercel.com) (login com
+   GitHub), clique em **Add New → Project** e importe este repositório. A
+   Vercel detecta o Vite automaticamente (`vercel.json` já traz build e
+   rewrites).
+3. Em **Environment Variables**, cadastre `TURSO_DATABASE_URL` e
+   `TURSO_AUTH_TOKEN` com os valores do passo 1.
+4. Clique em **Deploy**. Ao terminar, abra o endereço gerado
+   (`https://painel-financeiro-....vercel.app`) e **crie a primeira conta**
+   — ela será a administradora.
+5. Pronto: a cada atualização enviada ao GitHub, a Vercel publica a nova
+   versão automaticamente. Os dados ficam no Turso, separados do código.
+
+> Observações dos planos gratuitos: a Vercel Hobby é para uso pessoal/não
+> comercial e não "dorme" como outros hosts; o Turso gratuito tem 5 GB
+> (espaço de sobra para finanças pessoais) e arquiva bancos sem nenhum
+> acesso por 10 dias — arquivar não apaga os dados, e usando o painel no
+> dia a dia isso não acontece.
+
+## Desenvolvimento local
+
+```bash
+npm install
+npm run dev        # interface em http://localhost:5173
+```
+
+Para testar a API localmente com o banco em arquivo, use a CLI da Vercel
+(`npx vercel dev`), que sobe a interface e a função `/api` juntas. Sem
+`TURSO_DATABASE_URL`/`TURSO_AUTH_TOKEN` definidas, os dados vão para o
+arquivo `local.db` na raiz do projeto (ignorado pelo Git).
 
 ## Estrutura
 
-- `client/` — interface React (azul-marinho + âmbar, claro e escuro).
-- `server/src/actions.ts` — ações do servidor (autenticação, painel admin
-  e finanças, sempre filtradas pela conta logada).
-- `server/src/schema.ts` e `drizzle/` — esquema SQLite e migrações.
+```
+api/index.ts       Função serverless (POST /api)
+server/actions.ts  Todas as ações (auth, admin, finanças, exportação)
+server/db.ts       Conexão Turso/libSQL + criação automática do schema
+src/App.tsx        Interface do painel
+src/api.ts         Cliente RPC tipado
+src/main.tsx       Entrada do React
+src/theme.css      Tema azul-marinho + âmbar
+vercel.json        Build e rewrites da Vercel
+.env.example       Nomes das variáveis de ambiente (sem valores reais)
+```
