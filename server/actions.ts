@@ -951,34 +951,48 @@ export const actions: Record<string, Handler> = {
       const user = await requireUser(args.token);
       await ensureDefaults(user.id);
 
-      const keyOf = (date: string, description: string, amountCents: number) =>
-        `${date}\n${amountCents}\n${description}`;
+      // Reimportação atualiza: lançamento do arquivo que casa com um já
+      // existente (mesma data + descrição + valor + tipo) atualiza
+      // categoria, forma de pagamento e cartão do existente em vez de
+      // duplicar; idêntico é pulado. Cópias além das existentes entram
+      // como novos (repetições legítimas preservadas).
+      const keyOf = (type: string, date: string, description: string, amountCents: number) =>
+        `${type}\n${date}\n${amountCents}\n${description}`;
       const existingRows = await query(
-        "SELECT date, description, amount_cents FROM transactions WHERE user_id = ?",
+        `SELECT id, type, date, description, amount_cents, category_id,
+                payment_method, card_label
+           FROM transactions WHERE user_id = ? ORDER BY id`,
         [user.id],
         (r) => ({
-          date: String(r.date), description: String(r.description ?? ""),
-          amountCents: num(r.amount_cents),
+          id: num(r.id), type: String(r.type), date: String(r.date),
+          description: String(r.description ?? ""),
+          amountCents: num(r.amount_cents), categoryId: num(r.category_id),
+          paymentMethod: (r.payment_method as string | null) ?? null,
+          cardLabel: (r.card_label as string | null) ?? null,
         }),
       );
-      const existingCount = new Map<string, number>();
+      const existingByKey = new Map<string, typeof existingRows>();
       for (const r of existingRows) {
-        const k = keyOf(r.date, r.description, r.amountCents);
-        existingCount.set(k, (existingCount.get(k) ?? 0) + 1);
+        const k = keyOf(r.type, r.date, r.description, r.amountCents);
+        const list = existingByKey.get(k) ?? [];
+        list.push(r);
+        existingByKey.set(k, list);
       }
-      // A n-ésima cópia de uma chave no arquivo só entra se n passar do
-      // que já existe: importa (cópias no arquivo − já existentes).
       const seenInFile = new Map<string, number>();
-      const toImport = args.entries.filter((e) => {
-        const k = keyOf(e.date, e.description, e.amountCents);
-        const seen = (seenInFile.get(k) ?? 0) + 1;
-        seenInFile.set(k, seen);
-        return seen > (existingCount.get(k) ?? 0);
-      });
-      const skipped = args.entries.length - toImport.length;
+      const matched: { entry: (typeof args.entries)[number]; existing: (typeof existingRows)[number] }[] = [];
+      const toImport: typeof args.entries = [];
+      for (const e of args.entries) {
+        const k = keyOf(e.type, e.date, e.description, e.amountCents);
+        const seen = seenInFile.get(k) ?? 0;
+        seenInFile.set(k, seen + 1);
+        const existing = (existingByKey.get(k) ?? [])[seen];
+        if (existing) matched.push({ entry: e, existing });
+        else toImport.push(e);
+      }
 
       // Categorias: reaproveita as da conta (tipo + nome, sem diferenciar
-      // maiúsculas) e cria as que faltam, depois das padrão.
+      // maiúsculas) e cria as que faltam, depois das padrão. Vale para
+      // novos e para atualizações (ex.: categoria nova do arquivo).
       const cats = await query(
         "SELECT * FROM categories WHERE user_id = ?", [user.id], toCatRow,
       );
@@ -991,7 +1005,7 @@ export const actions: Record<string, Handler> = {
       };
       let categoriesCreated = 0;
       const now = Date.now();
-      for (const e of toImport) {
+      for (const e of args.entries) {
         const k = `${e.type}:${e.category.trim().toLowerCase()}`;
         if (catByKey.has(k)) continue;
         const color = IMPORT_CATEGORY_COLORS[
@@ -1009,28 +1023,54 @@ export const actions: Record<string, Handler> = {
         categoriesCreated += 1;
       }
 
+      // Atualiza os que casaram e mudaram; idênticos contam como pulados.
+      let updated = 0;
+      const updateStatements: { sql: string; args: (string | number | null)[] }[] = [];
+      for (const { entry: e, existing } of matched) {
+        const payment = normalizePayment(e.paymentMethod, e.cardLabel);
+        const cat = catByKey.get(`${e.type}:${e.category.trim().toLowerCase()}`);
+        const categoryId = cat?.id ?? existing.categoryId;
+        if (
+          categoryId === existing.categoryId &&
+          payment.paymentMethod === existing.paymentMethod &&
+          payment.cardLabel === existing.cardLabel
+        ) continue;
+        updateStatements.push({
+          sql: `UPDATE transactions
+                   SET category_id = ?, payment_method = ?, card_label = ?,
+                       updated_at = ?
+                 WHERE id = ? AND user_id = ?`,
+          args: [categoryId, payment.paymentMethod, payment.cardLabel, now, existing.id, user.id],
+        });
+        updated += 1;
+      }
+      const skipped = matched.length - updated;
+
       const insertSql = `INSERT INTO transactions
         (user_id, type, amount_cents, date, category_id, description, recurring,
          series_id, status, installment_current, installment_total,
          payment_method, card_label, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, 0, NULL, 'pago', NULL, NULL, ?, ?, ?, ?)`;
-      const statements = toImport.map((e) => {
-        const payment = normalizePayment(e.paymentMethod, e.cardLabel);
-        const cat = catByKey.get(`${e.type}:${e.category.trim().toLowerCase()}`);
-        return {
-          sql: insertSql,
-          args: [
-            user.id, e.type, e.amountCents, e.date, cat?.id ?? 0, e.description,
-            payment.paymentMethod, payment.cardLabel, now, now,
-          ] as (string | number | null)[],
-        };
-      });
+      const statements = [
+        ...updateStatements,
+        ...toImport.map((e) => {
+          const payment = normalizePayment(e.paymentMethod, e.cardLabel);
+          const cat = catByKey.get(`${e.type}:${e.category.trim().toLowerCase()}`);
+          return {
+            sql: insertSql,
+            args: [
+              user.id, e.type, e.amountCents, e.date, cat?.id ?? 0, e.description,
+              payment.paymentMethod, payment.cardLabel, now, now,
+            ] as (string | number | null)[],
+          };
+        }),
+      ];
       // Em lotes, para não mandar uma requisição por lançamento ao Turso.
       for (let i = 0; i < statements.length; i += 200) {
         await db().batch(statements.slice(i, i + 200), "write");
       }
 
-      return { imported: toImport.length, skipped, categoriesCreated };
+      return { imported: toImport.length, updated, skipped, categoriesCreated };
     },
   ),
 };
