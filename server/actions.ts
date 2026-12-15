@@ -4,7 +4,10 @@ import { db, ensureSchema } from "./db.js";
 // Ações do Painel Financeiro (mesma semântica da versão original):
 // - primeira conta registrada vira admin e assume lançamentos sem dono;
 // - limite padrão de 01 conta, registros fechados, admin libera;
-// - cada conta enxerga apenas os próprios dados;
+// - visualização pública somente leitura: sem login, getDashboard devolve
+//   os dados do administrador (primeira conta); lançar, editar, excluir,
+//   exportar e o painel admin continuam exigindo sessão válida;
+// - logado, cada conta enxerga apenas os próprios dados;
 // - senhas com PBKDF2-HMAC-SHA256, sessões com token aleatório
 //   (no banco fica só o SHA-256 do token, validade de 30 dias).
 
@@ -200,6 +203,16 @@ async function requireAdmin(token: string): Promise<UserRow> {
   const user = await requireUser(token);
   if (user.role !== "admin") throw new Error("Apenas o administrador pode fazer isso.");
   return user;
+}
+
+/* Dono do painel público: o administrador (primeira conta criada).
+   Visitante sem sessão enxerga os dados dele, somente leitura. */
+async function publicOwner(): Promise<UserRow | null> {
+  const admin = await queryOne(
+    "SELECT * FROM users WHERE role = 'admin' ORDER BY id ASC LIMIT 1", [], toUserRow,
+  );
+  if (admin) return admin;
+  return queryOne("SELECT * FROM users ORDER BY id ASC LIMIT 1", [], toUserRow);
 }
 
 /* Configuração de registros: por padrão só 01 conta (a do admin) e
@@ -477,13 +490,23 @@ export const actions: Record<string, Handler> = {
     },
   ),
 
-  /* ---------- Finanças (sempre da conta logada) ---------- */
+  /* ---------- Finanças ----------
+     Leitura pública: sem token (ou com token inválido/expirado), devolve
+     os dados do administrador em modo somente leitura. Com sessão
+     válida, devolve os dados da própria conta. Nenhum dado de outra
+     conta, e-mail, hash de senha ou token sai daqui. */
 
   getDashboard: defineAction(
-    z.object({ token: tokenField, month: z.string().regex(monthRe) }),
+    z.object({ token: z.string().max(200).optional(), month: z.string().regex(monthRe) }),
     async (args) => {
-      const user = await requireUser(args.token);
-      await ensureDefaults(user.id);
+      const sessionUser = await userFromToken(args.token);
+      const user = sessionUser ?? (await publicOwner());
+      if (!user) {
+        throw new Error("O painel ainda não foi configurado. Crie a conta do administrador para começar.");
+      }
+      const readOnly = !sessionUser;
+      // ensureDefaults grava no banco: só na leitura autenticada do dono.
+      if (!readOnly) await ensureDefaults(user.id);
       const cats = await query(
         "SELECT * FROM categories WHERE user_id = ? ORDER BY sort ASC, id ASC",
         [user.id], toCatRow,
@@ -556,6 +579,8 @@ export const actions: Record<string, Handler> = {
       );
 
       return {
+        readOnly,
+        ownerName: user.name,
         categories: cats.map((c) => ({
           id: c.id, type: c.type, name: c.name, color: c.color, isDefault: c.isDefault,
           budgetCents: budgetByCat.get(c.id) ?? null,
