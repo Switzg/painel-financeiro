@@ -1741,7 +1741,8 @@ function ImportDialog({ onClose, onImported }: {
           ? `${r.imported} lançamento${r.imported === 1 ? "" : "s"} importado${r.imported === 1 ? "" : "s"}`
           : "Nenhum lançamento novo",
       ];
-      if (r.skipped > 0) parts.push(`${r.skipped} duplicado${r.skipped === 1 ? "" : "s"} pulado${r.skipped === 1 ? "" : "s"}`);
+      if (r.updated > 0) parts.push(`${r.updated} atualizado${r.updated === 1 ? "" : "s"}`);
+      if (r.skipped > 0) parts.push(`${r.skipped} já igual${r.skipped === 1 ? "" : "is"} pulado${r.skipped === 1 ? "" : "s"}`);
       if (r.categoriesCreated > 0) {
         parts.push(`${r.categoriesCreated} categoria${r.categoriesCreated === 1 ? "" : "s"} criada${r.categoriesCreated === 1 ? "" : "s"}`);
       }
@@ -1769,8 +1770,8 @@ function ImportDialog({ onClose, onImported }: {
     <Modal title="Importar lançamentos" onClose={onClose}>
       <p className="text-sm text-[var(--dim)]">
         Escolha um arquivo <strong>.json</strong> com a lista de lançamentos. Eles entram na sua conta
-        como pagos, categorias que faltam são criadas e duplicados são pulados — importar o mesmo
-        arquivo de novo não duplica nada.
+        como pagos e categorias que faltam são criadas. Reimportar um arquivo atualizado não duplica:
+        lançamentos iguais têm categoria, forma de pagamento e cartão atualizados.
       </p>
 
       <label className="mt-4 flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--border)] px-4 py-5 text-sm font-extrabold hover:border-[var(--amber)]">

@@ -145,7 +145,7 @@ export interface Actions {
   };
   importTransactions: {
     args: { token: string; entries: ImportEntry[] };
-    result: { imported: number; skipped: number; categoriesCreated: number };
+    result: { imported: number; updated: number; skipped: number; categoriesCreated: number };
   };
 }
 
