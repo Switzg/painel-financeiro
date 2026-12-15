@@ -10,9 +10,11 @@ comparativo com o mês anterior, projeção de fechamento, visão anual,
 pagamento" e "Cartão") e **importação de lançamentos** de um arquivo JSON
 (botão "Importar lançamentos", visível logado): o arquivo é conferido no
 navegador com um resumo de confirmação, categorias que faltam são criadas
-e duplicados são pulados por contagem — importar o mesmo arquivo de novo
-não duplica nada, mas repetições legítimas (mesmo dia, descrição e valor)
-entram todas na primeira vez.
+e reimportar um arquivo atualizado não duplica: lançamentos que já existem
+(mesma data, descrição, valor e tipo) têm categoria, forma de pagamento e
+cartão atualizados, os idênticos são pulados e repetições legítimas (mesmo
+dia, descrição e valor) entram todas na primeira vez. O resumo final mostra
+importados, atualizados e pulados.
 
 A página inicial é o próprio painel em **visualização pública somente
 leitura**: sem login, qualquer pessoa com o link vê os lançamentos, o resumo
