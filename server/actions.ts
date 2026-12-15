@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { db, ensureSchema } from "./db";
+import { db, ensureSchema } from "./db.js";
 
 // Ações do Painel Financeiro (mesma semântica da versão original):
 // - primeira conta registrada vira admin e assume lançamentos sem dono;
