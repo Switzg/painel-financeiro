@@ -6,12 +6,15 @@ vencimento, compras parceladas, recorrência mensal, gráficos, comparativo
 com o mês anterior, projeção de fechamento, visão anual e **exportação da
 planilha** (Excel/CSV).
 
-O acesso é controlado por login: **a primeira conta registrada vira a
-administradora**, o sistema é limitado a **01 conta** por padrão (registros
-fechados) e só o admin pode liberar novos registros, definir o limite de
-contas, promover/rebaixar e suspender/reativar usuários. Cada conta enxerga
-apenas os próprios lançamentos, categorias e orçamentos. Sem login, nenhum
-dado financeiro fica visível.
+A página inicial é o próprio painel em **visualização pública somente
+leitura**: sem login, qualquer pessoa com o link vê os lançamentos, o resumo
+do mês, os gráficos, o orçamento e as contas a pagar/receber do
+administrador. O login só é pedido para **lançar, editar, excluir e
+exportar**. **A primeira conta registrada vira a administradora**, o sistema
+é limitado a **01 conta** por padrão (registros fechados) e só o admin pode
+liberar novos registros, definir o limite de contas, promover/rebaixar e
+suspender/reativar usuários. Logado, cada conta enxerga e altera apenas os
+próprios lançamentos, categorias e orçamentos.
 
 ## Arquitetura
 
