@@ -1,10 +1,18 @@
 # Painel Financeiro
 
-Controle de **finanças pessoais** em um painel web: receitas e despesas,
-orçamento/meta mensal por categoria, contas a pagar e a receber com
-vencimento, compras parceladas, recorrência mensal, gráficos, comparativo
-com o mês anterior, projeção de fechamento, visão anual e **exportação da
-planilha** (Excel/CSV).
+Controle de **finanças pessoais** em um painel web: receitas e despesas
+com **forma de pagamento** (Pix, cartão de crédito/débito, dinheiro,
+Cartão Corp (VR), boleto ou outro — com o nome do cartão, ex.: "Nubank
+final 1234"), orçamento/meta mensal por categoria, contas a pagar e a
+receber com vencimento, compras parceladas, recorrência mensal, gráficos,
+comparativo com o mês anterior, projeção de fechamento, visão anual,
+**exportação da planilha** (Excel/CSV, com as colunas "Forma de
+pagamento" e "Cartão") e **importação de lançamentos** de um arquivo JSON
+(botão "Importar lançamentos", visível logado): o arquivo é conferido no
+navegador com um resumo de confirmação, categorias que faltam são criadas
+e duplicados são pulados por contagem — importar o mesmo arquivo de novo
+não duplica nada, mas repetições legítimas (mesmo dia, descrição e valor)
+entram todas na primeira vez.
 
 A página inicial é o próprio painel em **visualização pública somente
 leitura**: sem login, qualquer pessoa com o link vê os lançamentos, o resumo
@@ -27,7 +35,9 @@ próprios lançamentos, categorias e orçamentos.
 - **Banco de dados:** [Turso](https://turso.tech) (libSQL/SQLite) via
   `@libsql/client` (`server/db.ts`). O schema é criado automaticamente na
   primeira utilização (`CREATE TABLE IF NOT EXISTS`), então um banco novo
-  funciona sem nenhum passo manual.
+  funciona sem nenhum passo manual; colunas novas (como
+  `payment_method`/`card_label`) são acrescentadas com `ALTER TABLE` se
+  faltarem, sem apagar dados de um banco já existente.
 - **Segurança:** senhas com PBKDF2-HMAC-SHA256 (210 mil iterações, salt por
   usuário); sessões com token aleatório de 32 bytes — no banco fica só o
   SHA-256 do token, com validade de 30 dias.
