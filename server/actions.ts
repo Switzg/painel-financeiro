@@ -620,6 +620,19 @@ export const actions: Record<string, Handler> = {
       const totalCount = await count(
         "SELECT count(*) AS n FROM transactions WHERE user_id = ?", [user.id],
       );
+      // Saldo acumulado de todos os meses (só realizados/pagos).
+      const balanceRows = await query(
+        `SELECT type, COALESCE(SUM(amount_cents), 0) AS total FROM transactions
+         WHERE user_id = ? AND status = 'pago' GROUP BY type`,
+        [user.id],
+        (r) => ({ type: String(r.type), total: num(r.total) }),
+      );
+      const totalReceitas = balanceRows.find((r) => r.type === "receita")?.total ?? 0;
+      const totalDespesas = balanceRows.find((r) => r.type === "despesa")?.total ?? 0;
+      const totalBalance = {
+        receitas: totalReceitas, despesas: totalDespesas,
+        saldo: totalReceitas - totalDespesas,
+      };
 
       return {
         readOnly,
@@ -656,6 +669,7 @@ export const actions: Record<string, Handler> = {
           saldo: yearMonths.reduce((s, m) => s + m.saldo, 0),
         },
         totalCount,
+        totalBalance,
       };
     },
   ),
