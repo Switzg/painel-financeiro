@@ -8,7 +8,7 @@ type TxStatus = "pago" | "pendente";
 type Role = "admin" | "user";
 
 export type PaymentMethod =
-  | "Pix" | "Cartão de Crédito" | "Cartão de Débito" | "Dinheiro"
+  | "Pix" | "Transferência bancária" | "Cartão de Crédito" | "Cartão de Débito" | "Dinheiro"
   | "Cartão Corp (VR)" | "Boleto" | "Outro";
 
 export type UserOut = { id: number; name: string; email: string; role: Role };

@@ -61,11 +61,11 @@ const CORES = ["#0E2A47", "#D97706", "#0F766E", "#7C3AED", "#DB2777", "#0891B2",
 // Formas de pagamento (mesma lista validada no servidor). Só as de
 // cartão pedem "qual cartão?".
 const PAYMENT_METHODS: PaymentMethod[] = [
-  "Pix", "Cartão de Crédito", "Cartão de Débito", "Dinheiro",
+  "Pix", "Transferência bancária", "Cartão de Crédito", "Cartão de Débito", "Dinheiro",
   "Cartão Corp (VR)", "Boleto", "Outro",
 ];
 const isCardPayment = (m: PaymentMethod | "" | null | undefined) =>
-  m === "Cartão de Crédito" || m === "Cartão de Débito" || m === "Cartão Corp (VR)";
+  m === "Cartão de Crédito" || m === "Cartão de Débito" || m === "Cartão Corp (VR)" || m === "Transferência bancária";
 const paymentLabel = (tx: { paymentMethod: PaymentMethod | null; cardLabel: string | null }) =>
   tx.paymentMethod ? tx.paymentMethod + (tx.cardLabel ? ` · ${tx.cardLabel}` : "") : "";
 
@@ -1349,10 +1349,10 @@ function TransactionForm({ month, categories, editing, onClose, onSaved }: {
           </label>
           {isCardPayment(paymentMethod) && (
             <label className={labelCls}>
-              Qual cartão?
-              <input {...FIELDS.addTransaction.cardLabel} aria-label="Qual cartão" value={cardLabel}
+              {paymentMethod === "Transferência bancária" ? "Qual banco/conta?" : "Qual cartão?"}
+              <input {...FIELDS.addTransaction.cardLabel} aria-label="Detalhe da forma de pagamento" value={cardLabel}
                 onChange={(e) => setCardLabel(e.target.value)}
-                placeholder="Ex.: Nubank final 1234"
+                placeholder={paymentMethod === "Transferência bancária" ? "Ex.: Itaú" : "Ex.: Nubank final 1234"}
                 className={inputCls} />
             </label>
           )}
