@@ -13,6 +13,30 @@ import { db, ensureSchema } from "./db.js";
 
 const typeEnum = z.enum(["receita", "despesa"]);
 const statusEnum = z.enum(["pago", "pendente"]);
+const PAYMENT_METHODS = [
+  "Pix", "Cartão de Crédito", "Cartão de Débito", "Dinheiro",
+  "Cartão Corp (VR)", "Boleto", "Outro",
+] as const;
+type PaymentMethod = (typeof PAYMENT_METHODS)[number];
+const paymentMethodEnum = z.enum(PAYMENT_METHODS, "Forma de pagamento inválida.");
+// Só formas de cartão guardam o rótulo do cartão (ex.: "Nubank final 1234").
+const CARD_PAYMENT_METHODS = new Set<PaymentMethod>([
+  "Cartão de Crédito", "Cartão de Débito", "Cartão Corp (VR)",
+]);
+
+/** Normaliza forma de pagamento + cartão: vazio vira null e o rótulo
+    do cartão só fica quando a forma é um cartão. */
+function normalizePayment(
+  paymentMethod: PaymentMethod | null | undefined,
+  cardLabel: string | null | undefined,
+): { paymentMethod: PaymentMethod | null; cardLabel: string | null } {
+  const method = paymentMethod ?? null;
+  const label = (cardLabel ?? "").trim();
+  return {
+    paymentMethod: method,
+    cardLabel: method && CARD_PAYMENT_METHODS.has(method) && label ? label : null,
+  };
+}
 const roleEnum = z.enum(["admin", "user"]);
 const monthRe = /^\d{4}-(0[1-9]|1[0-2])$/;
 const dateRe = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
@@ -56,6 +80,7 @@ type TxRow = {
   date: string; categoryId: number; description: string; recurring: boolean;
   seriesId: string | null; status: "pago" | "pendente";
   installmentCurrent: number | null; installmentTotal: number | null;
+  paymentMethod: PaymentMethod | null; cardLabel: string | null;
 };
 
 const num = (v: unknown): number => Number(v ?? 0);
@@ -89,6 +114,10 @@ function toTxRow(r: Record<string, unknown>): TxRow {
     status: r.status === "pendente" ? "pendente" : "pago",
     installmentCurrent: numOrNull(r.installment_current),
     installmentTotal: numOrNull(r.installment_total),
+    paymentMethod: (PAYMENT_METHODS as readonly string[]).includes(String(r.payment_method))
+      ? (r.payment_method as PaymentMethod) : null,
+    cardLabel: r.card_label === null || r.card_label === undefined || String(r.card_label) === ""
+      ? null : String(r.card_label),
   };
 }
 
@@ -295,6 +324,7 @@ function toTx(r: TxRow, catById: Map<number, CatRow>) {
     categoryColor: catById.get(r.categoryId)?.color ?? "#64748B",
     description: r.description, recurring: r.recurring, seriesId: r.seriesId,
     status: r.status, installmentCurrent: r.installmentCurrent, installmentTotal: r.installmentTotal,
+    paymentMethod: r.paymentMethod, cardLabel: r.cardLabel,
   };
 }
 function summarize(rows: TxRow[]) {
@@ -305,6 +335,19 @@ function summarize(rows: TxRow[]) {
   }
   return { receitas, despesas, saldo: receitas - despesas };
 }
+
+/** Data real no formato AAAA-MM-DD (rejeita 2026-02-31, por exemplo). */
+function isValidDateString(date: string): boolean {
+  const [y = 0, m = 0, d = 0] = date.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+// Cores para categorias criadas na importação (mesma paleta da interface).
+const IMPORT_CATEGORY_COLORS = [
+  "#0E2A47", "#D97706", "#0F766E", "#7C3AED", "#DB2777",
+  "#0891B2", "#4D7C0F", "#B91C1C", "#EA580C", "#64748B",
+];
 
 const ownCategory = (userId: number, categoryId: number) =>
   queryOne("SELECT * FROM categories WHERE id = ? AND user_id = ?", [categoryId, userId], toCatRow);
@@ -628,6 +671,8 @@ export const actions: Record<string, Handler> = {
       recurring: z.boolean().default(false),
       status: statusEnum.default("pago"),
       installments: z.number().int().min(1).max(48).default(1),
+      paymentMethod: paymentMethodEnum.nullable().optional(),
+      cardLabel: z.string().trim().max(60).nullable().optional(),
     }),
     async (args) => {
       const user = await requireUser(args.token);
@@ -667,16 +712,20 @@ export const actions: Record<string, Handler> = {
         }));
       }
 
+      // Parcelas e recorrências herdam a mesma forma de pagamento.
+      const payment = normalizePayment(args.paymentMethod, args.cardLabel);
       let firstId = 0;
       for (const v of values) {
         const row = await queryOne(
           `INSERT INTO transactions
              (user_id, type, amount_cents, date, category_id, description, recurring,
-              series_id, status, installment_current, installment_total, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+              series_id, status, installment_current, installment_total,
+              payment_method, card_label, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
           [user.id, args.type, v.amountCents, v.date, args.categoryId, args.description,
             v.recurring ? 1 : 0, seriesId, v.status,
-            v.installmentCurrent, v.installmentTotal, now, now],
+            v.installmentCurrent, v.installmentTotal,
+            payment.paymentMethod, payment.cardLabel, now, now],
           (r) => num(r.id),
         );
         if (!firstId) firstId = row ?? 0;
@@ -696,6 +745,8 @@ export const actions: Record<string, Handler> = {
       description: z.string().trim().max(140).default(""),
       recurring: z.boolean().default(false),
       status: statusEnum.default("pago"),
+      paymentMethod: paymentMethodEnum.nullable().optional(),
+      cardLabel: z.string().trim().max(60).nullable().optional(),
     }),
     async (args) => {
       const user = await requireUser(args.token);
@@ -703,13 +754,15 @@ export const actions: Record<string, Handler> = {
       if (!tx) throw new Error("Lançamento não encontrado.");
       const cat = await ownCategory(user.id, args.categoryId);
       if (!cat || cat.type !== args.type) throw new Error("Categoria inválida para este tipo de lançamento.");
+      const payment = normalizePayment(args.paymentMethod, args.cardLabel);
       await exec(
         `UPDATE transactions
          SET type = ?, amount_cents = ?, date = ?, category_id = ?, description = ?,
-             recurring = ?, status = ?, updated_at = ?
+             recurring = ?, status = ?, payment_method = ?, card_label = ?, updated_at = ?
          WHERE id = ? AND user_id = ?`,
         [args.type, args.amountCents, args.date, args.categoryId, args.description,
-          args.recurring ? 1 : 0, args.status, Date.now(), args.id, user.id],
+          args.recurring ? 1 : 0, args.status, payment.paymentMethod, payment.cardLabel,
+          Date.now(), args.id, user.id],
       );
       return { ok: true };
     },
@@ -865,8 +918,119 @@ export const actions: Record<string, Handler> = {
           description: r.description, amountCents: r.amountCents, recurring: r.recurring,
           status: r.status, installmentCurrent: r.installmentCurrent,
           installmentTotal: r.installmentTotal,
+          paymentMethod: r.paymentMethod, cardLabel: r.cardLabel,
         })),
       };
+    },
+  ),
+
+  /* Importação em massa (arquivo JSON escolhido na interface).
+     Cada lançamento entra como avulso e pago, sem recorrência nem
+     parcelas. Categorias que faltam são criadas para a conta.
+     Proteção contra duplicidade por contagem: para cada chave
+     (data + descrição + valor), o total final é o maior entre o que
+     já existe e o que vem no arquivo — importar o mesmo arquivo de
+     novo não cria nada, mas repetições legítimas do arquivo (mesmo
+     dia, mesma descrição, mesmo valor) entram todas na 1ª vez. */
+  importTransactions: defineAction(
+    z.object({
+      token: tokenField,
+      entries: z.array(z.object({
+        date: z.string().regex(dateRe, "Data inválida em um lançamento do arquivo.")
+          .refine(isValidDateString, "Data inválida em um lançamento do arquivo."),
+        type: typeEnum,
+        category: z.string().trim().min(1, "Categoria vazia em um lançamento do arquivo.").max(60),
+        description: z.string().trim().max(200).default(""),
+        amountCents: z.number().int().positive("Valor inválido em um lançamento do arquivo."),
+        paymentMethod: paymentMethodEnum.nullable().optional(),
+        cardLabel: z.string().trim().max(60).nullable().optional(),
+      })).min(1, "O arquivo não tem lançamentos para importar.")
+        .max(5000, "O arquivo tem lançamentos demais (máximo de 5.000 por importação)."),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      await ensureDefaults(user.id);
+
+      const keyOf = (date: string, description: string, amountCents: number) =>
+        `${date}\n${amountCents}\n${description}`;
+      const existingRows = await query(
+        "SELECT date, description, amount_cents FROM transactions WHERE user_id = ?",
+        [user.id],
+        (r) => ({
+          date: String(r.date), description: String(r.description ?? ""),
+          amountCents: num(r.amount_cents),
+        }),
+      );
+      const existingCount = new Map<string, number>();
+      for (const r of existingRows) {
+        const k = keyOf(r.date, r.description, r.amountCents);
+        existingCount.set(k, (existingCount.get(k) ?? 0) + 1);
+      }
+      // A n-ésima cópia de uma chave no arquivo só entra se n passar do
+      // que já existe: importa (cópias no arquivo − já existentes).
+      const seenInFile = new Map<string, number>();
+      const toImport = args.entries.filter((e) => {
+        const k = keyOf(e.date, e.description, e.amountCents);
+        const seen = (seenInFile.get(k) ?? 0) + 1;
+        seenInFile.set(k, seen);
+        return seen > (existingCount.get(k) ?? 0);
+      });
+      const skipped = args.entries.length - toImport.length;
+
+      // Categorias: reaproveita as da conta (tipo + nome, sem diferenciar
+      // maiúsculas) e cria as que faltam, depois das padrão.
+      const cats = await query(
+        "SELECT * FROM categories WHERE user_id = ?", [user.id], toCatRow,
+      );
+      const catByKey = new Map(
+        cats.map((c) => [`${c.type}:${c.name.trim().toLowerCase()}`, c]),
+      );
+      const countByType = {
+        receita: cats.filter((c) => c.type === "receita").length,
+        despesa: cats.filter((c) => c.type === "despesa").length,
+      };
+      let categoriesCreated = 0;
+      const now = Date.now();
+      for (const e of toImport) {
+        const k = `${e.type}:${e.category.trim().toLowerCase()}`;
+        if (catByKey.has(k)) continue;
+        const color = IMPORT_CATEGORY_COLORS[
+          categoriesCreated % IMPORT_CATEGORY_COLORS.length
+        ] ?? "#64748B";
+        const inserted = await queryOne(
+          `INSERT INTO categories (user_id, type, name, color, is_default, sort, created_at)
+           VALUES (?, ?, ?, ?, 0, ?, ?) RETURNING *`,
+          [user.id, e.type, e.category.trim(), color, 100 + countByType[e.type], now],
+          toCatRow,
+        );
+        if (!inserted) throw new Error("Não foi possível criar uma categoria da importação.");
+        catByKey.set(k, inserted);
+        countByType[e.type] += 1;
+        categoriesCreated += 1;
+      }
+
+      const insertSql = `INSERT INTO transactions
+        (user_id, type, amount_cents, date, category_id, description, recurring,
+         series_id, status, installment_current, installment_total,
+         payment_method, card_label, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, 0, NULL, 'pago', NULL, NULL, ?, ?, ?, ?)`;
+      const statements = toImport.map((e) => {
+        const payment = normalizePayment(e.paymentMethod, e.cardLabel);
+        const cat = catByKey.get(`${e.type}:${e.category.trim().toLowerCase()}`);
+        return {
+          sql: insertSql,
+          args: [
+            user.id, e.type, e.amountCents, e.date, cat?.id ?? 0, e.description,
+            payment.paymentMethod, payment.cardLabel, now, now,
+          ] as (string | number | null)[],
+        };
+      });
+      // Em lotes, para não mandar uma requisição por lançamento ao Turso.
+      for (let i = 0; i < statements.length; i += 200) {
+        await db().batch(statements.slice(i, i + 200), "write");
+      }
+
+      return { imported: toImport.length, skipped, categoriesCreated };
     },
   ),
 };

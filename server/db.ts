@@ -66,6 +66,8 @@ const SCHEMA_STATEMENTS = [
     status TEXT NOT NULL DEFAULT 'pago',
     installment_current INTEGER,
     installment_total INTEGER,
+    payment_method TEXT,
+    card_label TEXT,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
@@ -80,12 +82,39 @@ const SCHEMA_STATEMENTS = [
   )`,
 ];
 
+// Colunas acrescentadas depois da primeira versão: em bancos que já
+// existem (ex.: o Turso em produção) o CREATE TABLE IF NOT EXISTS não
+// as adiciona, então cada uma é criada com ALTER TABLE se faltar.
+// Idempotente: rodar de novo não faz nada.
+const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
+  { table: "transactions", column: "payment_method", definition: "TEXT" },
+  { table: "transactions", column: "card_label", definition: "TEXT" },
+];
+
+async function addMissingColumns() {
+  const tables = [...new Set(ADDED_COLUMNS.map((c) => c.table))];
+  for (const table of tables) {
+    const info = await db().execute(`PRAGMA table_info(${table})`);
+    const existing = new Set(
+      info.rows.map((r) => String((r as unknown as Record<string, unknown>).name)),
+    );
+    for (const col of ADDED_COLUMNS.filter((c) => c.table === table)) {
+      if (!existing.has(col.column)) {
+        await db().execute(
+          `ALTER TABLE ${table} ADD COLUMN ${col.column} ${col.definition}`,
+        );
+      }
+    }
+  }
+}
+
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {
     schemaReady = (async () => {
       for (const sql of SCHEMA_STATEMENTS) {
         await db().execute(sql);
       }
+      await addMissingColumns();
     })().catch((err) => {
       // Permite tentar de novo na próxima requisição se algo falhar.
       schemaReady = null;
