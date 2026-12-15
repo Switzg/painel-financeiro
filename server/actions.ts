@@ -14,14 +14,14 @@ import { db, ensureSchema } from "./db.js";
 const typeEnum = z.enum(["receita", "despesa"]);
 const statusEnum = z.enum(["pago", "pendente"]);
 const PAYMENT_METHODS = [
-  "Pix", "Cartão de Crédito", "Cartão de Débito", "Dinheiro",
+  "Pix", "Transferência bancária", "Cartão de Crédito", "Cartão de Débito", "Dinheiro",
   "Cartão Corp (VR)", "Boleto", "Outro",
 ] as const;
 type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 const paymentMethodEnum = z.enum(PAYMENT_METHODS, "Forma de pagamento inválida.");
 // Só formas de cartão guardam o rótulo do cartão (ex.: "Nubank final 1234").
 const CARD_PAYMENT_METHODS = new Set<PaymentMethod>([
-  "Cartão de Crédito", "Cartão de Débito", "Cartão Corp (VR)",
+  "Cartão de Crédito", "Cartão de Débito", "Cartão Corp (VR)", "Transferência bancária",
 ]);
 
 /** Normaliza forma de pagamento + cartão: vazio vira null e o rótulo
