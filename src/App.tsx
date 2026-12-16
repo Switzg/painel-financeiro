@@ -149,6 +149,7 @@ function Panel() {
   const [deleting, setDeleting] = useState<Tx | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [notice, setNotice] = useState("");
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState<"todos" | TxType>("todos");
@@ -239,6 +240,7 @@ function Panel() {
   const openDelete = (tx: Tx) => { if (readOnly) { requireLogin(); return; } setDeleting(tx); };
   const openExport = () => { if (readOnly) { requireLogin(); return; } setExportOpen(true); };
   const openImport = () => { if (readOnly) { requireLogin(); return; } setImportOpen(true); };
+  const openBulkDelete = () => { if (readOnly) { requireLogin(); return; } setBulkDeleteOpen(true); };
   const toggleTx = (tx: Tx) => { if (readOnly) { requireLogin(); return; } toggleStatus.mutate(tx); };
 
   return (
@@ -297,6 +299,10 @@ function Panel() {
             <button type="button" onClick={openImport}
               className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-bold hover:border-[var(--amber)]">
               <Upload size={16} /> <span className="hidden sm:inline">Importar lançamentos</span><span className="sm:hidden">Importar</span>
+            </button>
+            <button type="button" onClick={openBulkDelete}
+              className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-bold hover:border-[var(--expense)] hover:text-[var(--expense)]">
+              <Trash2 size={16} /> <span className="hidden sm:inline">Excluir em massa</span><span className="sm:hidden">Excluir</span>
             </button>
             <button type="button" onClick={openExport}
               className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-bold hover:border-[var(--amber)]">
@@ -512,6 +518,10 @@ function Panel() {
       {importOpen && (
         <ImportDialog onClose={() => setImportOpen(false)}
           onImported={(msg) => { setImportOpen(false); invalidate(); showNotice(msg); }} />
+      )}
+      {bulkDeleteOpen && data && (
+        <BulkDeleteDialog categories={data.categories} onClose={() => setBulkDeleteOpen(false)}
+          onDone={(msg) => { setBulkDeleteOpen(false); invalidate(); showNotice(msg); }} />
       )}
     </div>
   );
@@ -1215,10 +1225,10 @@ function CategoriesPanel({ categories, onChanged, showNotice }: {
   );
 }
 
-function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+function Modal({ title, onClose, wide = false, children }: { title: string; onClose: () => void; wide?: boolean; children: ReactNode }) {
   return (
     <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/55 p-0 sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-label={title}>
-      <div className="max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-[var(--surface)] p-5 pb-safe sm:rounded-3xl sm:pb-5">
+      <div className={`max-h-[92dvh] w-full ${wide ? "max-w-2xl" : "max-w-md"} overflow-y-auto rounded-t-3xl bg-[var(--surface)] p-5 pb-safe sm:rounded-3xl sm:pb-5`}>
         <div className="mb-4 flex items-center gap-2">
           <h2 className="flex-1 text-lg font-black tracking-tight">{title}</h2>
           <button type="button" aria-label="Fechar" onClick={onClose} className="grid h-9 w-9 place-items-center rounded-full bg-[var(--surface-alt)]">
@@ -1819,6 +1829,234 @@ function ImportDialog({ onClose, onImported }: {
           : preview ? `Importar ${preview.entries.length} lançamento${preview.entries.length === 1 ? "" : "s"}` : "Importar"}
       </button>
       <button type="button" onClick={onClose} className="mt-2 w-full rounded-full py-2.5 text-sm font-bold text-[var(--dim)]">Cancelar</button>
+    </Modal>
+  );
+}
+
+/* ---------------- Exclusão em massa ----------------
+   Filtros em todos os meses, prévia com caixas de seleção (tudo marcado
+   por padrão; desmarque o que quer manter) e confirmação final com
+   quantidade e total. Exige login: sem sessão, o botão abre a entrada. */
+
+function BulkDeleteDialog({ categories, onClose, onDone }: {
+  categories: Category[]; onClose: () => void; onDone: (msg: string) => void;
+}) {
+  const { token } = useAuth();
+  const [categoryId, setCategoryId] = useState<number | 0>(0);
+  const [type, setType] = useState<"todos" | TxType>("todos");
+  const [description, setDescription] = useState("");
+  const [startMonth, setStartMonth] = useState("");
+  const [endMonth, setEndMonth] = useState("");
+  const [candidates, setCandidates] = useState<Tx[] | null>(null);
+  const [totalMatched, setTotalMatched] = useState(0);
+  const [truncated, setTruncated] = useState(false);
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [confirming, setConfirming] = useState(false);
+  const [error, setError] = useState("");
+
+  // Mexer nos filtros invalida a prévia: precisa buscar de novo.
+  const resetPreview = () => { setCandidates(null); setSelected(new Set()); setConfirming(false); };
+
+  const search = useMutation({
+    mutationFn: () => api.listBulkDeleteCandidates({
+      token,
+      categoryId: categoryId === 0 ? null : categoryId,
+      type,
+      descriptionContains: description.trim(),
+      startMonth: startMonth || null,
+      endMonth: endMonth || null,
+    }),
+    onSuccess: (r) => {
+      setCandidates(r.rows);
+      setTotalMatched(r.totalMatched);
+      setTruncated(r.truncated);
+      setSelected(new Set(r.rows.map((t) => t.id)));
+      setConfirming(false);
+    },
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível buscar. Tente de novo."),
+  });
+
+  const selectedRows = (candidates ?? []).filter((t) => selected.has(t.id));
+  const selectedReceitas = selectedRows.filter((t) => t.type === "receita")
+    .reduce((s, t) => s + t.amountCents, 0);
+  const selectedDespesas = selectedRows.filter((t) => t.type === "despesa")
+    .reduce((s, t) => s + t.amountCents, 0);
+  const selectedNet = selectedReceitas - selectedDespesas;
+
+  const remove = useMutation({
+    mutationFn: () => api.deleteTransactionsBulk({ token, ids: selectedRows.map((t) => t.id) }),
+    onSuccess: (r) => onDone(r.deleted === 1
+      ? "1 lançamento excluído."
+      : `${r.deleted} lançamentos excluídos.`),
+    onError: (e) => {
+      setConfirming(false);
+      setError(e instanceof Error ? e.message : "Não foi possível excluir. Tente de novo.");
+    },
+  });
+
+  const toggle = (id: number) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  };
+
+  const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--amber)]";
+  const labelCls = "block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]";
+
+  return (
+    <Modal title="Excluir em massa" onClose={onClose} wide>
+      <p className="text-sm text-[var(--dim)]">
+        Filtre lançamentos de <strong>todos os meses</strong>, confira a prévia e desmarque
+        o que você quer manter. A exclusão é definitiva e só alcança os seus lançamentos.
+      </p>
+
+      <div className="mt-4 grid grid-cols-2 gap-3">
+        <label className={labelCls}>
+          Categoria
+          <select aria-label="Categoria" value={categoryId}
+            onChange={(e) => { setCategoryId(Number(e.target.value)); resetPreview(); }}
+            className={inputCls}>
+            <option value={0}>Todas as categorias</option>
+            {categories.map((c) => (
+              <option key={c.id} value={c.id}>{c.name} ({c.type === "receita" ? "receita" : "despesa"})</option>
+            ))}
+          </select>
+        </label>
+        <label className={labelCls}>
+          Tipo
+          <select aria-label="Tipo" value={type}
+            onChange={(e) => { setType(e.target.value as typeof type); resetPreview(); }}
+            className={inputCls}>
+            <option value="todos">Receitas e despesas</option>
+            <option value="receita">Só receitas</option>
+            <option value="despesa">Só despesas</option>
+          </select>
+        </label>
+        <label className={`${labelCls} col-span-2`}>
+          Descrição contém
+          <input aria-label="Descrição contém" value={description} maxLength={140}
+            onChange={(e) => { setDescription(e.target.value); resetPreview(); }}
+            placeholder="Ex.: VT" className={inputCls} />
+        </label>
+        <label className={labelCls}>
+          Do mês
+          <input aria-label="Mês inicial" type="month" value={startMonth}
+            onChange={(e) => { setStartMonth(e.target.value); resetPreview(); }}
+            className={inputCls} />
+        </label>
+        <label className={labelCls}>
+          Até o mês
+          <input aria-label="Mês final" type="month" value={endMonth}
+            onChange={(e) => { setEndMonth(e.target.value); resetPreview(); }}
+            className={inputCls} />
+        </label>
+      </div>
+
+      <button type="button" disabled={search.isPending}
+        onClick={() => { setError(""); search.mutate(); }}
+        className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-full border border-[var(--amber)] bg-[var(--amber-soft)] py-3 text-sm font-black disabled:opacity-60">
+        <Search size={16} /> {search.isPending ? "Buscando…" : "Buscar lançamentos"}
+      </button>
+
+      {candidates !== null && (
+        <div className="mt-4" aria-live="polite">
+          {candidates.length === 0 ? (
+            <p className="rounded-xl border border-dashed border-[var(--border)] p-5 text-center text-sm text-[var(--dim)]">
+              Nenhum lançamento combina com esses filtros.
+            </p>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <p>
+                  <strong className="num">{totalMatched}</strong> encontrado{totalMatched === 1 ? "" : "s"} ·{" "}
+                  <strong className="num">{selectedRows.length}</strong> selecionado{selectedRows.length === 1 ? "" : "s"} ·{" "}
+                  total <strong className="num">{fmt(selectedNet)}</strong>
+                  {selectedReceitas > 0 && selectedDespesas > 0 && (
+                    <span className="text-[var(--dim)]">
+                      {" "}(receitas {fmt(selectedReceitas)} · despesas {fmt(selectedDespesas)})
+                    </span>
+                  )}
+                </p>
+                <span className="ml-auto flex gap-3 text-xs font-extrabold">
+                  <button type="button" className="text-[var(--amber)]"
+                    onClick={() => setSelected(new Set(candidates.map((t) => t.id)))}>
+                    Marcar todos
+                  </button>
+                  <button type="button" className="text-[var(--dim)]"
+                    onClick={() => setSelected(new Set())}>
+                    Desmarcar todos
+                  </button>
+                </span>
+              </div>
+              {truncated && (
+                <p className="mt-2 rounded-lg bg-[var(--surface-alt)] px-3 py-2 text-xs font-bold">
+                  Mostrando os primeiros 1.000 de {totalMatched}. Refine os filtros para excluir o restante depois.
+                </p>
+              )}
+              <ul aria-label="Lançamentos encontrados"
+                className="history-scroll mt-3 max-h-[22rem] divide-y divide-[var(--border)] overflow-y-auto overscroll-contain rounded-xl border border-[var(--border)]">
+                {candidates.map((t) => (
+                  <li key={t.id}>
+                    <label className={`flex cursor-pointer items-center gap-3 px-3 py-2.5 text-sm ${selected.has(t.id) ? "" : "opacity-45"}`}>
+                      <input type="checkbox" checked={selected.has(t.id)}
+                        onChange={() => toggle(t.id)}
+                        aria-label={`Selecionar ${t.description || t.categoryName} de ${dateBR(t.date)}`}
+                        className="h-5 w-5 shrink-0 accent-[#BC3F0E]" />
+                      <span className="num w-[5.5rem] shrink-0 text-xs font-semibold text-[var(--dim)]">{dateBR(t.date)}</span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-bold">{t.description || t.categoryName}</span>
+                        <span className="block truncate text-xs text-[var(--dim)]">
+                          {t.categoryName}{paymentLabel(t) ? ` · ${paymentLabel(t)}` : ""}
+                          {t.status === "pendente" ? " · pendente" : ""}
+                        </span>
+                      </span>
+                      <span className={`num shrink-0 font-black ${t.type === "receita" ? "text-[var(--income)]" : "text-[var(--expense)]"}`}>
+                        {fmtSigned(t)}
+                      </span>
+                    </label>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </div>
+      )}
+
+      {error && <p role="alert" className="mt-4 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+
+      {confirming ? (
+        <div className="mt-5 rounded-xl border border-[var(--expense)] bg-[var(--surface-alt)] p-4" role="alertdialog" aria-label="Confirmar exclusão em massa">
+          <p className="text-sm font-bold">
+            Excluir definitivamente {selectedRows.length} lançamento{selectedRows.length === 1 ? "" : "s"},
+            no total de <span className="num">{fmt(selectedNet)}</span>? Não dá para desfazer.
+          </p>
+          <div className="mt-3 flex gap-2">
+            <button type="button" disabled={remove.isPending}
+              onClick={() => { setError(""); remove.mutate(); }}
+              className="inline-flex flex-1 items-center justify-center gap-2 rounded-full bg-[var(--expense)] py-3 text-sm font-black text-white disabled:opacity-60">
+              <Trash2 size={16} /> {remove.isPending ? "Excluindo…" : "Excluir definitivamente"}
+            </button>
+            <button type="button" disabled={remove.isPending} onClick={() => setConfirming(false)}
+              className="rounded-full border border-[var(--border)] px-5 py-3 text-sm font-bold">
+              Voltar
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <button type="button" disabled={selectedRows.length === 0}
+            onClick={() => setConfirming(true)}
+            className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-full bg-[var(--expense)] py-3.5 text-sm font-black text-white disabled:opacity-50">
+            <Trash2 size={16} />
+            {selectedRows.length > 0
+              ? `Excluir ${selectedRows.length} lançamento${selectedRows.length === 1 ? "" : "s"} selecionado${selectedRows.length === 1 ? "" : "s"}`
+              : "Excluir selecionados"}
+          </button>
+          <button type="button" onClick={onClose} className="mt-2 w-full rounded-full py-2.5 text-sm font-bold text-[var(--dim)]">Cancelar</button>
+        </>
+      )}
     </Modal>
   );
 }

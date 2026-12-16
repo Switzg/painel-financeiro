@@ -132,6 +132,21 @@ export interface Actions {
     args: { token: string; id: number; mode: "um" | "futuros" };
     result: { deleted: number };
   };
+  listBulkDeleteCandidates: {
+    args: {
+      token: string;
+      categoryId?: number | null;
+      type: "todos" | TxType;
+      descriptionContains: string;
+      startMonth?: string | null;
+      endMonth?: string | null;
+    };
+    result: { rows: TxOut[]; totalMatched: number; truncated: boolean };
+  };
+  deleteTransactionsBulk: {
+    args: { token: string; ids: number[] };
+    result: { deleted: number };
+  };
   setBudget: {
     args: { token: string; categoryId: number; amountCents: number | null };
     result: { ok: boolean };
