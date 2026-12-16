@@ -80,6 +80,21 @@ const SCHEMA_STATEMENTS = [
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
+  // Caixinhas (ex.: Nubank): valores brutos/líquidos lançados à mão pelo
+  // dono da conta, para conferir com o saldo acumulado do painel.
+  `CREATE TABLE IF NOT EXISTS caixinhas (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER REFERENCES users(id),
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    cdi_percent REAL,
+    gross_cents INTEGER NOT NULL DEFAULT 0,
+    net_cents INTEGER NOT NULL DEFAULT 0,
+    maturity_month TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_caixinhas_user ON caixinhas(user_id, id)`,
 ];
 
 // Colunas acrescentadas depois da primeira versão: em bancos que já

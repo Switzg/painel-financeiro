@@ -38,6 +38,19 @@ function normalizePayment(
   };
 }
 const roleEnum = z.enum(["admin", "user"]);
+
+// Tipos de caixinha do Nubank (o percentual do CDI é editável à parte,
+// porque varia por caixinha e ao longo do tempo).
+const CAIXINHA_KINDS = [
+  "Caixinha Turbo",
+  "RDB imediato (100% do CDI)",
+  "RDB Planejado",
+  "RDB Resgate Planejado",
+  "Caixinha de objetivo/meta",
+  "Outro",
+] as const;
+type CaixinhaKind = (typeof CAIXINHA_KINDS)[number];
+const caixinhaKindEnum = z.enum(CAIXINHA_KINDS, "Tipo de caixinha inválido.");
 const monthRe = /^\d{4}-(0[1-9]|1[0-2])$/;
 const dateRe = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 const tokenField = z.string().min(1, "Sessão inválida. Entre novamente.").max(200);
@@ -83,6 +96,12 @@ type TxRow = {
   paymentMethod: PaymentMethod | null; cardLabel: string | null;
 };
 
+type CaixinhaRow = {
+  id: number; userId: number | null; name: string; kind: CaixinhaKind;
+  cdiPercent: number | null; grossCents: number; netCents: number;
+  maturityMonth: string | null; createdAt: number; updatedAt: number;
+};
+
 const num = (v: unknown): number => Number(v ?? 0);
 const numOrNull = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
 const bool = (v: unknown): boolean => Number(v ?? 0) !== 0;
@@ -118,6 +137,20 @@ function toTxRow(r: Record<string, unknown>): TxRow {
       ? (r.payment_method as PaymentMethod) : null,
     cardLabel: r.card_label === null || r.card_label === undefined || String(r.card_label) === ""
       ? null : String(r.card_label),
+  };
+}
+
+function toCaixinhaRow(r: Record<string, unknown>): CaixinhaRow {
+  return {
+    id: num(r.id), userId: numOrNull(r.user_id),
+    name: String(r.name),
+    kind: (CAIXINHA_KINDS as readonly string[]).includes(String(r.kind))
+      ? (r.kind as CaixinhaKind) : "Outro",
+    cdiPercent: numOrNull(r.cdi_percent),
+    grossCents: num(r.gross_cents), netCents: num(r.net_cents),
+    maturityMonth: r.maturity_month === null || r.maturity_month === undefined
+      ? null : String(r.maturity_month),
+    createdAt: num(r.created_at), updatedAt: num(r.updated_at),
   };
 }
 
@@ -424,6 +457,7 @@ export const actions: Record<string, Handler> = {
         // para ninguém perder o que já foi lançado.
         await exec("UPDATE categories SET user_id = ? WHERE user_id IS NULL", [inserted.id]);
         await exec("UPDATE transactions SET user_id = ? WHERE user_id IS NULL", [inserted.id]);
+        await exec("UPDATE caixinhas SET user_id = ? WHERE user_id IS NULL", [inserted.id]);
       }
       await ensureDefaults(inserted.id);
       const token = await createSession(inserted.id);
@@ -1166,6 +1200,126 @@ export const actions: Record<string, Handler> = {
       }
 
       return { imported: toImport.length, updated, skipped, categoriesCreated };
+    },
+  ),
+
+  /* ---------- Caixinhas ----------
+     Valores lançados à mão (bruto e líquido, como aparecem no banco).
+     Leitura segue a visualização pública: sem login, mostra as do
+     administrador; criar, editar e excluir exigem sessão e só alcançam
+     as caixinhas da própria conta. A listagem traz os totais e o saldo
+     acumulado do painel para a comparação "quanto falta para bater". */
+
+  listCaixinhas: defineAction(
+    z.object({ token: z.string().max(200).optional() }),
+    async (args) => {
+      const sessionUser = await userFromToken(args.token);
+      const user = sessionUser ?? (await publicOwner());
+      if (!user) {
+        throw new Error("O painel ainda não foi configurado. Crie a conta do administrador para começar.");
+      }
+      const rows = await query(
+        "SELECT * FROM caixinhas WHERE user_id = ? ORDER BY id ASC",
+        [user.id], toCaixinhaRow,
+      );
+      const grossCents = rows.reduce((s, r) => s + r.grossCents, 0);
+      const netCents = rows.reduce((s, r) => s + r.netCents, 0);
+      const balanceRows = await query(
+        `SELECT type, COALESCE(SUM(amount_cents), 0) AS total FROM transactions
+         WHERE user_id = ? AND status = 'pago' GROUP BY type`,
+        [user.id],
+        (r) => ({ type: String(r.type), total: num(r.total) }),
+      );
+      const panelBalanceCents =
+        (balanceRows.find((r) => r.type === "receita")?.total ?? 0) -
+        (balanceRows.find((r) => r.type === "despesa")?.total ?? 0);
+      return {
+        readOnly: !sessionUser,
+        ownerName: user.name,
+        caixinhas: rows.map((r) => ({
+          id: r.id, name: r.name, kind: r.kind, cdiPercent: r.cdiPercent,
+          grossCents: r.grossCents, netCents: r.netCents,
+          maturityMonth: r.maturityMonth,
+          updatedAt: new Date(r.updatedAt).toISOString(),
+        })),
+        totals: { grossCents, netCents, diffCents: grossCents - netCents },
+        panelBalanceCents,
+        // Positivo: há mais nas caixinhas que no painel (faltam lançamentos
+        // para bater). Negativo: o painel está acima das caixinhas.
+        differenceCents: grossCents - panelBalanceCents,
+      };
+    },
+  ),
+
+  addCaixinha: defineAction(
+    z.object({
+      token: tokenField,
+      name: z.string().trim().min(1, "Dê um nome à caixinha.").max(60),
+      kind: caixinhaKindEnum,
+      cdiPercent: z.number().min(0, "Percentual do CDI inválido.").max(1000)
+        .nullable().optional(),
+      grossCents: z.number().int().min(0, "Informe o valor bruto (pode ser zero)."),
+      netCents: z.number().int().min(0, "Informe o valor líquido (pode ser zero)."),
+      maturityMonth: z.string().regex(monthRe, "Mês de vencimento inválido.")
+        .nullable().optional(),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const now = Date.now();
+      const inserted = await queryOne(
+        `INSERT INTO caixinhas
+           (user_id, name, kind, cdi_percent, gross_cents, net_cents,
+            maturity_month, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        [user.id, args.name.trim(), args.kind, args.cdiPercent ?? null,
+          args.grossCents, args.netCents, args.maturityMonth ?? null, now, now],
+        (r) => num(r.id),
+      );
+      return { id: inserted ?? 0 };
+    },
+  ),
+
+  updateCaixinha: defineAction(
+    z.object({
+      token: tokenField,
+      id: z.number().int().positive(),
+      name: z.string().trim().min(1, "Dê um nome à caixinha.").max(60),
+      kind: caixinhaKindEnum,
+      cdiPercent: z.number().min(0, "Percentual do CDI inválido.").max(1000)
+        .nullable().optional(),
+      grossCents: z.number().int().min(0, "Informe o valor bruto (pode ser zero)."),
+      netCents: z.number().int().min(0, "Informe o valor líquido (pode ser zero)."),
+      maturityMonth: z.string().regex(monthRe, "Mês de vencimento inválido.")
+        .nullable().optional(),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const rows = await query(
+        `UPDATE caixinhas
+         SET name = ?, kind = ?, cdi_percent = ?, gross_cents = ?,
+             net_cents = ?, maturity_month = ?, updated_at = ?
+         WHERE id = ? AND user_id = ? RETURNING id`,
+        [args.name.trim(), args.kind, args.cdiPercent ?? null,
+          args.grossCents, args.netCents, args.maturityMonth ?? null,
+          Date.now(), args.id, user.id],
+        (r) => num(r.id),
+      );
+      if (rows.length === 0) throw new Error("Caixinha não encontrada.");
+      return { ok: true };
+    },
+  ),
+
+  deleteCaixinha: defineAction(
+    z.object({ token: tokenField, id: z.number().int().positive() }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const rows = await query(
+        "DELETE FROM caixinhas WHERE id = ? AND user_id = ? RETURNING id",
+        [args.id, user.id],
+        (r) => num(r.id),
+      );
+      if (rows.length === 0) throw new Error("Caixinha não encontrada.");
+      return { deleted: rows.length };
     },
   ),
 };
