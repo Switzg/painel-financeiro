@@ -65,9 +65,25 @@ categoria que mais cresceu vs. mês anterior e total investido); e
 **alertas** dispensáveis (orçamento perto/estourado, vencimento de RDB
 Planejado próximo, contas a pagar vencidas/vencendo e faturas vencendo/fechando).
 
+Mais três: a aba **Ano em revista** fecha o ano escolhido (total ganho,
+gasto, investido líquido e saldo, melhor e pior mês, categorias campeãs
+de despesa e receita, maior despesa, médias mensais e o gráfico mês a
+mês, com seletor de ano); o **relatório para imprimir (PDF)** (em Mais
+ações) monta um resumo formatado do mês aberto ou do ano — totais,
+categorias, caixinhas estimadas e faturas aproximadas — com prévia na
+tela e CSS de impressão limpo para salvar em PDF pelo navegador,
+respeitando o olho de privacidade; e o **lançamento rápido por texto**
+(também em Mais ações) interpreta frases como "99 food 45,90 pix",
+"mercado 230 cartão nubank", "salário 3500 transferência itaú" ou
+"aporte 500 caixinha sonho", detectando valor, descrição, categoria (do
+histórico ou por palavra-chave), forma de pagamento, qual cartão/banco,
+tipo receita/despesa, caixinha mencionada, data ("ontem", "amanhã",
+dd/mm) e status pendente — e abre o formulário normal já preenchido,
+com selos do que foi detectado e tudo editável antes de salvar.
+
 A interface é responsiva (celular e PC, sem rolagem horizontal): no
 cabeçalho ficam só os botões principais — **Novo lançamento**, as abas
-**Painel | Caixinhas** e **Entrar** para visitante. Importar, exportar,
+**Painel | Caixinhas | Ano em revista** e **Entrar** para visitante. Lançamento rápido, relatório, importar, exportar,
 excluir em massa, painel admin e sair vivem no botão **Mais ações**,
 que abre um modal agrupado (Lançamentos / Conta). Na aba Caixinhas,
 **Nova caixinha** continua visível como ação principal da página.
@@ -154,6 +170,7 @@ api/index.ts       Função serverless (POST /api)
 server/actions.ts  Todas as ações (auth, admin, finanças, exportação)
 server/db.ts       Conexão Turso/libSQL + criação automática do schema
 src/App.tsx        Interface do painel
+src/quickEntry.ts  Lançamento rápido por texto (detecção de campos)
 src/api.ts         Cliente RPC tipado
 src/main.tsx       Entrada do React
 src/theme.css      Tema azul-marinho + âmbar
