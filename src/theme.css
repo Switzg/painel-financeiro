@@ -72,7 +72,9 @@
   }
 }
 
-body { font-family: var(--font-sans); }
+html, body { overflow-x: clip; }
+body { font-family: var(--font-sans); -webkit-text-size-adjust: 100%; }
+img, svg, video { max-width: 100%; }
 .num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; letter-spacing: -0.015em; }
 
 .card {
@@ -102,5 +104,15 @@ body { font-family: var(--font-sans); }
 @layer base {
   button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
     min-height: 2.25rem;
+  }
+  /* Celular/tablet: alvo de toque confortável (~44px) nos controles. */
+  @media (pointer: coarse) {
+    button, [role="button"], select, summary {
+      min-height: 2.75rem;
+    }
+  }
+  /* Evita o zoom automático do iOS ao focar campos no celular. */
+  @media (max-width: 40rem) {
+    input, select, textarea { font-size: 1rem; }
   }
 }

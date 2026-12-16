@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDownRight, ArrowUpRight, CalendarClock, Check, ChevronLeft, ChevronRight,
   CreditCard, Download, Gauge, Lock, LogOut, Pencil, PiggyBank, Plus, Repeat, Search,
-  ShieldCheck, SlidersHorizontal, Target, Trash2, TrendingDown, TrendingUp,
+  LayoutGrid, ShieldCheck, SlidersHorizontal, Target, Trash2, TrendingDown, TrendingUp,
   Upload, UserPlus, Users, Wallet, X,
 } from "lucide-react";
 import { api, type ApiResponse, type CaixinhaKind, type CaixinhaOut, type ImportEntry, type PaymentMethod } from "./api";
@@ -161,6 +161,7 @@ function Panel() {
   const [exportOpen, setExportOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [actionsOpen, setActionsOpen] = useState(false);
   const [notice, setNotice] = useState("");
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState<"todos" | TxType>("todos");
@@ -258,14 +259,14 @@ function Panel() {
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
       
       <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg)]/92 backdrop-blur pt-safe">
-        <div className="mx-auto flex max-w-[88rem] flex-wrap items-center gap-2 px-4 py-3 sm:px-6">
+        <div className="mx-auto flex max-w-[88rem] flex-wrap items-center gap-2 px-3 py-3 sm:px-6">
           <div className="flex items-center gap-1" aria-label="Navegação de mês">
             <button type="button" aria-label="Mês anterior" onClick={() => changeMonth(shiftMonth(month, -1))}
-              className="grid h-10 w-10 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface)]">
+              className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface)]">
               <ChevronLeft size={18} />
             </button>
-            <div className="min-w-[9.5rem] text-center">
-              <p className="text-base font-black leading-tight tracking-tight sm:text-lg">{monthLabel(month)}</p>
+            <div className="min-w-0 text-center min-[420px]:min-w-[9.5rem]">
+              <p className="truncate text-base font-black capitalize leading-tight tracking-tight sm:text-lg">{monthLabel(month)}</p>
               <p className="text-[11px] font-semibold text-[var(--dim)]">
                 {readOnly
                   ? data?.ownerName ? `finanças de ${data.ownerName} · visualização pública` : "visualização pública · somente leitura"
@@ -273,69 +274,44 @@ function Panel() {
               </p>
             </div>
             <button type="button" aria-label="Próximo mês" onClick={() => changeMonth(shiftMonth(month, 1))}
-              className="grid h-10 w-10 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface)]">
+              className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface)]">
               <ChevronRight size={18} />
             </button>
             {month !== currentMonth() && (
               <button type="button" onClick={() => changeMonth(currentMonth())}
-                className="rounded-full border border-[var(--amber)] px-3 py-2 text-xs font-bold text-[var(--amber)]">
+                className="min-h-11 rounded-full border border-[var(--amber)] px-3 py-2 text-xs font-bold text-[var(--amber)]">
                 Hoje
               </button>
             )}
           </div>
           <div className="ml-auto flex items-center gap-2">
-            {user?.role === "admin" && (
-              <button type="button" onClick={() => setView(view === "admin" ? "painel" : "admin")}
-                aria-pressed={view === "admin"}
-                className={`inline-flex items-center gap-2 rounded-full border px-4 py-2 text-sm font-bold ${view === "admin" ? "border-[var(--amber)] bg-[var(--amber-soft)]" : "border-[var(--border)] bg-[var(--surface)] hover:border-[var(--amber)]"}`}>
-                <ShieldCheck size={16} /> <span className="hidden sm:inline">{view === "admin" ? "Voltar ao painel" : "Admin"}</span><span className="sm:hidden">Admin</span>
-              </button>
-            )}
-            {user ? (
-              <>
-                <span className="hidden max-w-[12rem] truncate text-sm font-bold text-[var(--dim)] md:inline" title={user.email}>
-                  {user.name}{user.role === "admin" ? " · admin" : ""}
-                </span>
-                <button type="button" onClick={logout} aria-label="Sair da conta"
-                  className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-bold hover:border-[var(--amber)]">
-                  <LogOut size={16} /> <span className="hidden sm:inline">Sair</span>
-                </button>
-              </>
-            ) : (
+            {!user && (
               <button type="button" onClick={requireLogin}
-                className="inline-flex items-center gap-2 rounded-full border border-[var(--amber)] bg-[var(--amber-soft)] px-4 py-2 text-sm font-extrabold hover:border-[var(--amber)]">
+                className="inline-flex min-h-11 items-center gap-2 rounded-full border border-[var(--amber)] bg-[var(--amber-soft)] px-4 py-2 text-sm font-extrabold">
                 <Lock size={16} /> Entrar
               </button>
             )}
-            <button type="button" onClick={openImport}
-              className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-bold hover:border-[var(--amber)]">
-              <Upload size={16} /> <span className="hidden sm:inline">Importar lançamentos</span><span className="sm:hidden">Importar</span>
-            </button>
-            <button type="button" onClick={openBulkDelete}
-              className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-bold hover:border-[var(--expense)] hover:text-[var(--expense)]">
-              <Trash2 size={16} /> <span className="hidden sm:inline">Excluir em massa</span><span className="sm:hidden">Excluir</span>
-            </button>
-            <button type="button" onClick={openExport}
-              className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-bold hover:border-[var(--amber)]">
-              <Download size={16} /> <span className="hidden sm:inline">Exportar planilha</span><span className="sm:hidden">Exportar</span>
+            <button type="button" onClick={() => setActionsOpen(true)} aria-haspopup="dialog"
+              className="inline-flex min-h-11 items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-bold hover:border-[var(--amber)]">
+              <LayoutGrid size={16} /> Mais ações
             </button>
             <button type="button" onClick={openAdd}
-              className="hidden items-center gap-2 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-extrabold text-[var(--on-accent)] sm:inline-flex">
+              className="hidden min-h-11 items-center gap-2 rounded-full bg-[var(--accent)] px-5 py-2 text-sm font-extrabold text-[var(--on-accent)] sm:inline-flex">
               <Plus size={16} /> Novo lançamento
             </button>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-[88rem] px-4 pb-28 pt-5 sm:px-6 sm:pb-12">
+      <main className="mx-auto w-full max-w-[88rem] px-3 pb-28 pt-5 sm:px-6 sm:pb-12">
         {/* Abas principais: painel do mês e caixinhas guardadas no banco. */}
-        <nav aria-label="Seções do painel" className="mb-5 flex w-max max-w-full rounded-full border border-[var(--border)] bg-[var(--surface)] p-1 text-sm font-bold">
+        <nav aria-label="Seções do painel" className="mb-5 flex w-full rounded-full border border-[var(--border)] bg-[var(--surface)] p-1 text-sm font-bold sm:w-max">
           <button type="button" onClick={() => setView("painel")} aria-pressed={view === "painel"}
-            className={`inline-flex items-center gap-2 rounded-full px-4 py-2 ${view === "painel" ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--dim)]"}`}>
+            className={`inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-full px-4 py-2 sm:flex-none ${view === "painel" ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--dim)]"}`}>
             <Wallet size={16} /> Painel
           </button>
           <button type="button" onClick={() => setView("caixinhas")} aria-pressed={view === "caixinhas"}
-            className={`inline-flex items-center gap-2 rounded-full px-4 py-2 ${view === "caixinhas" ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--dim)]"}`}>
+            className={`inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-full px-4 py-2 sm:flex-none ${view === "caixinhas" ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--dim)]"}`}>
             <PiggyBank size={16} /> Caixinhas
           </button>
         </nav>
@@ -359,8 +335,8 @@ function Panel() {
             {/* Centro: histórico contido. Direita: a pagar/receber + orçamento.
                 Gráficos e categorias ganham linhas próprias abaixo, em vez de
                 empilharem todos na coluna da direita. */}
-            <div className="mt-6 grid items-start gap-6 lg:grid-cols-12">
-              <section className="card min-w-0 p-4 sm:p-5 lg:col-span-7" aria-label="Lançamentos do mês">
+            <div className="mt-6 grid min-w-0 items-start gap-4 sm:gap-6 lg:grid-cols-12">
+              <section className="card min-w-0 p-3.5 sm:p-5 lg:col-span-7" aria-label="Lançamentos do mês">
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="text-lg font-black tracking-tight">Lançamentos</h2>
                   <span className="num text-xs text-[var(--dim)]">
@@ -400,13 +376,13 @@ function Panel() {
                   </div>
                   <select aria-label="Filtrar por categoria" value={categoryFilter}
                     onChange={(e) => { setCategoryFilter(Number(e.target.value)); resetHistory(); }}
-                    className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-bold outline-none">
+                    className="min-h-11 min-w-0 flex-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-bold outline-none min-[480px]:flex-none">
                     <option value={0}>Todas as categorias</option>
                     {data.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                   </select>
                   <select aria-label="Ordenar lançamentos" value={sort}
                     onChange={(e) => { setSort(e.target.value as typeof sort); resetHistory(); }}
-                    className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-bold outline-none">
+                    className="min-h-11 min-w-0 flex-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-bold outline-none min-[480px]:flex-none">
                     <option value="data">Mais recentes</option>
                     <option value="maior">Maior valor</option>
                     <option value="menor">Menor valor</option>
@@ -498,7 +474,7 @@ function Panel() {
               </aside>
             </div>
 
-            <div className="mt-6 grid items-stretch gap-6 lg:grid-cols-3">
+            <div className="mt-6 grid min-w-0 items-stretch gap-4 sm:gap-6 md:grid-cols-2 lg:grid-cols-3">
               <CategoryChart data={data} onPickCategory={(id) => { setCategoryFilter(id); resetHistory(); }} />
               <EvolutionChart data={data} month={month} onPickMonth={changeMonth} />
               <YearView data={data} month={month} onPickMonth={changeMonth} />
@@ -513,13 +489,13 @@ function Panel() {
 
       {view === "painel" && (
       <button type="button" onClick={openAdd} aria-label="Novo lançamento"
-        className="fixed bottom-safe-offset-5 right-4 z-30 inline-flex items-center gap-2 rounded-full bg-[var(--accent)] px-5 py-3.5 text-sm font-extrabold text-[var(--on-accent)] shadow-lg sm:hidden">
+        className="fixed bottom-[calc(env(safe-area-inset-bottom)+1.25rem)] right-4 z-30 inline-flex min-h-12 items-center gap-2 rounded-full bg-[var(--accent)] px-5 py-3.5 text-sm font-extrabold text-[var(--on-accent)] shadow-lg sm:hidden">
         <Plus size={18} /> Lançar
       </button>
       )}
 
       {notice && (
-        <p role="status" className="fixed bottom-safe-offset-24 left-1/2 z-50 w-max max-w-[92vw] -translate-x-1/2 rounded-2xl bg-[var(--text)] px-4 py-2.5 text-center text-sm font-semibold text-[var(--bg)] shadow-lg sm:bottom-safe-offset-6">
+        <p role="status" className="fixed bottom-[calc(env(safe-area-inset-bottom)+6rem)] left-1/2 z-50 w-max max-w-[92vw] -translate-x-1/2 rounded-2xl bg-[var(--text)] px-4 py-2.5 text-center text-sm font-semibold text-[var(--bg)] shadow-lg sm:bottom-6">
           {notice}
         </p>
       )}
@@ -541,6 +517,17 @@ function Panel() {
       {importOpen && (
         <ImportDialog onClose={() => setImportOpen(false)}
           onImported={(msg) => { setImportOpen(false); invalidate(); showNotice(msg); }} />
+      )}
+      {actionsOpen && (
+        <ActionsModal
+          user={user} view={view}
+          onClose={() => setActionsOpen(false)}
+          onImport={() => { setActionsOpen(false); openImport(); }}
+          onBulkDelete={() => { setActionsOpen(false); openBulkDelete(); }}
+          onExport={() => { setActionsOpen(false); openExport(); }}
+          onAdmin={() => { setActionsOpen(false); setView(view === "admin" ? "painel" : "admin"); }}
+          onLogout={() => { setActionsOpen(false); logout(); }}
+        />
       )}
       {bulkDeleteOpen && data && (
         <BulkDeleteDialog categories={data.categories} onClose={() => setBulkDeleteOpen(false)}
@@ -569,32 +556,32 @@ function SummaryHero({ data, month, onAdd, readOnly = false }: { data: Dashboard
     ? Math.min(100, Math.round((projection.despesasProjetadas / projection.receitasProjetadas) * 100)) : null;
   return (
     <section aria-label="Resumo do mês" className="hero-panel overflow-hidden rounded-[calc(var(--radius)+8px)] shadow-lg">
-      <div className="px-5 py-6 sm:px-8 sm:py-7">
+      <div className="px-4 py-6 sm:px-8 sm:py-7">
         <div className="flex flex-wrap items-start gap-x-8 gap-y-4">
           <div className="min-w-0">
             <p className="text-xs font-extrabold uppercase tracking-[0.16em] opacity-75">Saldo realizado · {monthLabel(month)}</p>
-            <p className={`num mt-1 text-[2.6rem] font-semibold leading-none sm:text-6xl ${saldo < 0 ? "text-[#fdba74]" : ""}`}>
+            <p className={`num mt-1 break-words text-4xl font-semibold leading-none min-[420px]:text-[2.6rem] sm:text-6xl ${saldo < 0 ? "text-[#fdba74]" : ""}`}>
               {fmt(saldo)}
             </p>
             <p className="mt-2"><DeltaChip current={saldo} previous={previous.saldo} /></p>
           </div>
-          <div className="ml-auto flex flex-wrap gap-3">
-          <div className="rounded-2xl bg-white/10 px-4 py-3 backdrop-blur-sm">
+          <div className="grid w-full grid-cols-1 gap-3 min-[420px]:grid-cols-2 lg:ml-auto lg:w-auto">
+          <div className="min-w-0 rounded-2xl bg-white/10 px-4 py-3 backdrop-blur-sm">
             <p className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wide opacity-80">
               <Wallet size={13} /> Saldo total · todos os meses
             </p>
-            <p className={`num mt-0.5 text-2xl font-semibold ${data.totalBalance.saldo < 0 ? "text-[#fdba74]" : ""}`}>
+            <p className={`num mt-0.5 break-words text-xl font-semibold sm:text-2xl ${data.totalBalance.saldo < 0 ? "text-[#fdba74]" : ""}`}>
               {fmt(data.totalBalance.saldo)}
             </p>
             <p className="text-[11px] font-semibold opacity-80">
               entrou {fmt(data.totalBalance.receitas)} · saiu {fmt(data.totalBalance.despesas)}
             </p>
           </div>
-          <div className="rounded-2xl bg-white/10 px-4 py-3 backdrop-blur-sm">
+          <div className="min-w-0 rounded-2xl bg-white/10 px-4 py-3 backdrop-blur-sm">
             <p className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wide opacity-80">
               <Gauge size={13} /> Projeção de fechamento
             </p>
-            <p className={`num mt-0.5 text-2xl font-semibold ${projection.saldoProjetado < 0 ? "text-[#fdba74]" : ""}`}>
+            <p className={`num mt-0.5 break-words text-xl font-semibold sm:text-2xl ${projection.saldoProjetado < 0 ? "text-[#fdba74]" : ""}`}>
               {fmt(projection.saldoProjetado)}
             </p>
             <p className="text-[11px] font-semibold opacity-80">
@@ -606,29 +593,29 @@ function SummaryHero({ data, month, onAdd, readOnly = false }: { data: Dashboard
           </div>
         </div>
 
-        <div className="mt-6 grid grid-cols-2 gap-4 border-t border-white/15 pt-4 sm:grid-cols-4">
+        <div className="mt-6 grid grid-cols-2 gap-x-3 gap-y-4 border-t border-white/15 pt-4 sm:grid-cols-4 sm:gap-4">
           <div>
             <p className="inline-flex items-center gap-1 text-xs font-extrabold uppercase tracking-wide opacity-80">
               <ArrowUpRight size={14} /> Entrou
             </p>
-            <p className="num mt-1 text-xl font-semibold sm:text-2xl">{fmt(receitas)}</p>
+            <p className="num mt-1 break-words text-lg font-semibold min-[420px]:text-xl sm:text-2xl">{fmt(receitas)}</p>
             <DeltaChip current={receitas} previous={previous.receitas} />
           </div>
           <div>
             <p className="inline-flex items-center gap-1 text-xs font-extrabold uppercase tracking-wide opacity-80">
               <ArrowDownRight size={14} /> Saiu
             </p>
-            <p className="num mt-1 text-xl font-semibold sm:text-2xl">{fmt(despesas)}</p>
+            <p className="num mt-1 break-words text-lg font-semibold min-[420px]:text-xl sm:text-2xl">{fmt(despesas)}</p>
             <DeltaChip current={despesas} previous={previous.despesas} invert />
           </div>
           <div>
             <p className="text-xs font-extrabold uppercase tracking-wide opacity-80">A receber</p>
-            <p className="num mt-1 text-xl font-semibold sm:text-2xl">{fmt(pending.aReceber)}</p>
+            <p className="num mt-1 break-words text-lg font-semibold min-[420px]:text-xl sm:text-2xl">{fmt(pending.aReceber)}</p>
             <p className="text-[11px] font-semibold opacity-70">pendente no mês</p>
           </div>
           <div>
             <p className="text-xs font-extrabold uppercase tracking-wide opacity-80">A pagar</p>
-            <p className="num mt-1 text-xl font-semibold sm:text-2xl">{fmt(pending.aPagar)}</p>
+            <p className="num mt-1 break-words text-lg font-semibold min-[420px]:text-xl sm:text-2xl">{fmt(pending.aPagar)}</p>
             <p className="text-[11px] font-semibold opacity-70">pendente no mês</p>
           </div>
         </div>
@@ -700,9 +687,9 @@ function InsightsStrip({ data, month }: { data: Dashboard; month: string }) {
     },
   ];
   return (
-    <div className="mt-4 grid grid-cols-2 gap-3 xl:grid-cols-4">
+    <div className="mt-4 grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-4">
       {cards.map((c) => (
-        <div key={c.label} className="card px-4 py-3.5">
+        <div key={c.label} className="card min-w-0 px-3.5 py-3.5 sm:px-4">
           <p className="text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">{c.label}</p>
           <p className="num mt-1 truncate text-lg font-semibold sm:text-xl">{c.value}</p>
           <p className="truncate text-xs text-[var(--dim)]">{c.hint}</p>
@@ -749,13 +736,13 @@ function TxList({ items, showDate = false, flat = false, onEdit, onDelete, onTog
       ? "rounded-[var(--radius)] border border-[var(--border)]"
       : "card mt-4"} divide-y divide-[var(--border)] overflow-hidden`}>
       {items.map((tx) => (
-        <li key={tx.id} className={`flex items-center gap-2.5 px-3.5 py-3 sm:gap-3 sm:px-4 ${tx.status === "pendente" ? "opacity-90" : ""}`}>
+        <li key={tx.id} className={`flex items-center gap-1.5 px-2.5 py-3 min-[420px]:gap-2.5 sm:gap-3 sm:px-4 ${tx.status === "pendente" ? "opacity-90" : ""}`}>
           <button type="button" onClick={() => onToggle(tx)}
             aria-label={tx.status === "pago"
               ? `Marcar ${tx.description || tx.categoryName} como pendente`
               : `Marcar ${tx.description || tx.categoryName} como ${tx.type === "receita" ? "recebido" : "pago"}`}
             title={tx.status === "pago" ? "Pago — toque para voltar a pendente" : "Pendente — toque para baixar"}
-            className={`grid h-8 w-8 shrink-0 place-items-center rounded-full border-2 transition ${
+            className={`grid h-10 w-10 shrink-0 place-items-center rounded-full border-2 transition ${
               tx.status === "pago"
                 ? "border-[var(--income)] bg-[var(--income)] text-white"
                 : "border-[var(--amber)] bg-[var(--amber-soft)] text-transparent hover:text-[var(--warn)]"
@@ -772,15 +759,15 @@ function TxList({ items, showDate = false, flat = false, onEdit, onDelete, onTog
               {tx.categoryName}{showDate ? ` · ${dateLabel(tx.date)}` : ""}
             </p>
           </div>
-          <span className={`num shrink-0 text-sm font-semibold ${tx.type === "receita" ? "text-[var(--income)]" : "text-[var(--expense)]"}`}>
+          <span className={`num shrink-0 text-[13px] font-semibold sm:text-sm ${tx.type === "receita" ? "text-[var(--income)]" : "text-[var(--expense)]"}`}>
             {fmtSigned(tx)}
           </span>
           <button type="button" aria-label={`Editar ${tx.description || tx.categoryName}`} onClick={() => onEdit(tx)}
-            className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-[var(--surface-alt)]">
+            className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-[var(--surface-alt)]">
             <Pencil size={15} />
           </button>
           <button type="button" aria-label={`Excluir ${tx.description || tx.categoryName}`} onClick={() => onDelete(tx)}
-            className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-[var(--surface-alt)] hover:text-[var(--expense)]">
+            className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-[var(--surface-alt)] hover:text-[var(--expense)]">
             <Trash2 size={15} />
           </button>
         </li>
@@ -816,7 +803,7 @@ function UpcomingPanel({ data, onEdit, onToggle }: {
   const items = data.upcoming.slice(0, 8);
   const overdue = data.upcoming.filter((t) => t.date < today);
   return (
-    <section aria-label="Contas a pagar e receber" className="card p-5">
+    <section aria-label="Contas a pagar e receber" className="card min-w-0 p-4 sm:p-5">
       <div className="flex items-center gap-2">
         <CalendarClock size={18} className="text-[var(--amber)]" />
         <h2 className="text-base font-black tracking-tight">A pagar e a receber</h2>
@@ -837,7 +824,7 @@ function UpcomingPanel({ data, onEdit, onToggle }: {
               <button type="button" onClick={() => onToggle(tx)}
                 aria-label={`Baixar ${tx.description || tx.categoryName}`}
                 title={tx.type === "receita" ? "Marcar como recebido" : "Marcar como pago"}
-                className="grid h-8 w-8 shrink-0 place-items-center rounded-full border-2 border-[var(--amber)] bg-[var(--amber-soft)] text-[var(--warn)]">
+                className="grid h-10 w-10 shrink-0 place-items-center rounded-full border-2 border-[var(--amber)] bg-[var(--amber-soft)] text-[var(--warn)]">
                 <Check size={15} strokeWidth={3} />
               </button>
               <button type="button" onClick={() => onEdit(tx)} className="min-w-0 flex-1 text-left"
@@ -930,7 +917,7 @@ function BudgetPanel({ data, onChanged, showNotice }: {
   );
 
   return (
-    <section aria-label="Orçamento por categoria" className="card p-5">
+    <section aria-label="Orçamento por categoria" className="card min-w-0 p-4 sm:p-5">
       <div className="flex items-center gap-2">
         <Target size={18} className="text-[var(--amber)]" />
         <h2 className="text-base font-black tracking-tight">Orçamento por categoria</h2>
@@ -1012,7 +999,7 @@ function CategoryChart({ data, onPickCategory }: { data: Dashboard; onPickCatego
   const donut = segments.length > 0 ? `conic-gradient(${segments.join(", ")})` : "var(--surface-alt)";
 
   return (
-    <section aria-label="Totais por categoria" className="card p-5">
+    <section aria-label="Totais por categoria" className="card min-w-0 p-4 sm:p-5">
       <div className="flex items-center gap-2">
         <h2 className="text-base font-black tracking-tight">Por categoria</h2>
         <div className="ml-auto flex rounded-full border border-[var(--border)] p-0.5 text-xs font-bold">
@@ -1069,7 +1056,7 @@ function EvolutionChart({ data, month, onPickMonth }: { data: Dashboard; month: 
   const max = Math.max(1, ...data.evolution.flatMap((e) => [e.receitas, e.despesas]));
   const hasAny = data.evolution.some((e) => e.receitas > 0 || e.despesas > 0);
   return (
-    <section aria-label="Evolução dos últimos 6 meses" className="card p-5">
+    <section aria-label="Evolução dos últimos 6 meses" className="card min-w-0 p-4 sm:p-5">
       <h2 className="text-base font-black tracking-tight">Últimos 6 meses</h2>
       <div className="mt-1 flex gap-4 text-xs font-bold text-[var(--dim)]">
         <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-sm bg-[var(--income)]" /> Entrou</span>
@@ -1078,7 +1065,7 @@ function EvolutionChart({ data, month, onPickMonth }: { data: Dashboard; month: 
       {!hasAny ? (
         <p className="py-8 text-center text-sm text-[var(--dim)]">O gráfico aparece conforme você lança.</p>
       ) : (
-        <div className="mt-4 grid grid-cols-6 items-end gap-2">
+        <div className="mt-4 grid grid-cols-6 items-end gap-1 sm:gap-2">
           {data.evolution.map((e) => {
             const [, m = 1] = e.month.split("-").map(Number);
             const selected = e.month === month;
@@ -1087,8 +1074,8 @@ function EvolutionChart({ data, month, onPickMonth }: { data: Dashboard; month: 
                 aria-label={`${monthLabel(e.month)}: entrou ${fmt(e.receitas)}, saiu ${fmt(e.despesas)}, saldo ${fmt(e.saldo)}`}
                 className={`flex flex-col items-center gap-1.5 rounded-lg px-1 pb-1 pt-2 ${selected ? "bg-[var(--surface-alt)]" : ""}`}>
                 <span className="flex h-28 items-end gap-1">
-                  <span className="w-3 rounded-t bg-[var(--income)]" style={{ height: `${Math.max(2, (e.receitas / max) * 112)}px` }} />
-                  <span className="w-3 rounded-t bg-[var(--expense)]" style={{ height: `${Math.max(2, (e.despesas / max) * 112)}px` }} />
+                  <span className="w-2.5 rounded-t bg-[var(--income)] sm:w-3" style={{ height: `${Math.max(2, (e.receitas / max) * 112)}px` }} />
+                  <span className="w-2.5 rounded-t bg-[var(--expense)] sm:w-3" style={{ height: `${Math.max(2, (e.despesas / max) * 112)}px` }} />
                 </span>
                 <span className={`text-[11px] font-extrabold capitalize ${selected ? "text-[var(--text)]" : "text-[var(--dim)]"}`}>
                   {MESES_CURTOS[m - 1]}
@@ -1111,7 +1098,7 @@ function YearView({ data, month, onPickMonth }: { data: Dashboard; month: string
   const maxAbs = Math.max(1, ...yearView.months.map((m) => Math.abs(m.saldo)));
   const hasAny = yearView.receitas > 0 || yearView.despesas > 0;
   return (
-    <section aria-label={`Visão anual de ${yearView.year}`} className="card p-5">
+    <section aria-label={`Visão anual de ${yearView.year}`} className="card min-w-0 p-4 sm:p-5">
       <div className="flex flex-wrap items-baseline gap-2">
         <h2 className="text-base font-black tracking-tight">Ano de {yearView.year}</h2>
         <span className={`num ml-auto text-sm font-semibold ${yearView.saldo < 0 ? "text-[var(--expense)]" : "text-[var(--income)]"}`}>
@@ -1179,7 +1166,7 @@ function CategoriesPanel({ categories, onChanged, showNotice }: {
   };
 
   return (
-    <section aria-label="Categorias" className="card p-5">
+    <section aria-label="Categorias" className="card min-w-0 p-4 sm:p-5">
       <div className="flex items-center gap-2">
         <h2 className="text-base font-black tracking-tight">Categorias</h2>
         <button type="button" onClick={() => { if (!user) { requireLogin(); return; } setOpen(!open); }} aria-expanded={open}
@@ -1248,14 +1235,77 @@ function CategoriesPanel({ categories, onChanged, showNotice }: {
   );
 }
 
+/* Ações secundárias fora do cabeçalho: só os botões principais ficam
+   visíveis (Novo lançamento, abas e Entrar); o resto vive aqui, agrupado.
+   Permissões iguais às de antes — visitante que tenta escrever cai no
+   login pelas mesmas funções openImport/openBulkDelete/openExport. */
+function ActionsModal({ user, view, onClose, onImport, onBulkDelete, onExport, onAdmin, onLogout }: {
+  user: AuthUser; view: "painel" | "caixinhas" | "admin"; onClose: () => void;
+  onImport: () => void; onBulkDelete: () => void; onExport: () => void;
+  onAdmin: () => void; onLogout: () => void;
+}) {
+  const item = "flex min-h-12 w-full items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-left text-sm font-extrabold hover:border-[var(--amber)]";
+  const hint = "block text-xs font-semibold text-[var(--dim)]";
+  const group = "text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]";
+  return (
+    <Modal title="Mais ações" onClose={onClose}>
+      <div className="space-y-5">
+        <div className="space-y-2">
+          <p className={group}>Lançamentos</p>
+          <button type="button" onClick={onImport} className={item}>
+            <Upload size={18} className="shrink-0 text-[var(--amber)]" />
+            <span>Importar lançamentos<span className={hint}>Arquivo JSON com seu histórico; reimportar atualiza sem duplicar</span></span>
+          </button>
+          <button type="button" onClick={onExport} className={item}>
+            <Download size={18} className="shrink-0 text-[var(--amber)]" />
+            <span>Exportar planilha<span className={hint}>Excel ou CSV do mês aberto ou de todo o histórico</span></span>
+          </button>
+          <button type="button" onClick={onBulkDelete} className={`${item} hover:border-[var(--expense)] hover:text-[var(--expense)]`}>
+            <Trash2 size={18} className="shrink-0 text-[var(--expense)]" />
+            <span>Excluir em massa<span className={hint}>Filtrar e apagar vários lançamentos de uma vez, com prévia</span></span>
+          </button>
+        </div>
+
+        <div className="space-y-2">
+          <p className={group}>Conta</p>
+          {user ? (
+            <>
+              <p className="rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-sm">
+                <span className="font-black">{user.name}{user.role === "admin" ? " · admin" : ""}</span>
+                <span className="block break-words text-xs font-semibold text-[var(--dim)]">{user.email}</span>
+              </p>
+              {user.role === "admin" && (
+                <button type="button" onClick={onAdmin} className={item} aria-pressed={view === "admin"}>
+                  <ShieldCheck size={18} className="shrink-0 text-[var(--amber)]" />
+                  <span>{view === "admin" ? "Voltar ao painel" : "Painel admin"}
+                    <span className={hint}>{view === "admin" ? "Sair da administração de contas" : "Registros, limite de contas e usuários"}</span>
+                  </span>
+                </button>
+              )}
+              <button type="button" onClick={onLogout} className={item}>
+                <LogOut size={18} className="shrink-0 text-[var(--amber)]" />
+                <span>Sair<span className={hint}>Volta para a visualização pública somente leitura</span></span>
+              </button>
+            </>
+          ) : (
+            <p className="rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-sm font-semibold text-[var(--dim)]">
+              Você está na visualização pública, somente leitura. Importar, exportar e excluir pedem login — é só tocar numa ação acima.
+            </p>
+          )}
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 function Modal({ title, onClose, wide = false, children }: { title: string; onClose: () => void; wide?: boolean; children: ReactNode }) {
   return (
     <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/55 p-0 sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-label={title}>
-      <div className={`max-h-[92dvh] w-full ${wide ? "max-w-2xl" : "max-w-md"} overflow-y-auto rounded-t-3xl bg-[var(--surface)] p-5 pb-safe sm:rounded-3xl sm:pb-5`}>
-        <div className="mb-4 flex items-center gap-2">
-          <h2 className="flex-1 text-lg font-black tracking-tight">{title}</h2>
-          <button type="button" aria-label="Fechar" onClick={onClose} className="grid h-9 w-9 place-items-center rounded-full bg-[var(--surface-alt)]">
-            <X size={17} />
+      <div className={`max-h-[94dvh] w-full ${wide ? "max-w-2xl" : "max-w-md"} overflow-y-auto overscroll-contain rounded-t-3xl bg-[var(--surface)] px-4 pb-[calc(env(safe-area-inset-bottom)+1.25rem)] pt-2 sm:rounded-3xl sm:px-5 sm:pb-5`}>
+        <div className="sticky top-0 z-10 -mx-4 mb-4 flex items-center gap-2 bg-[var(--surface)] px-4 pb-2 pt-3 sm:-mx-5 sm:px-5">
+          <h2 className="min-w-0 flex-1 truncate text-lg font-black tracking-tight">{title}</h2>
+          <button type="button" aria-label="Fechar" onClick={onClose} className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-[var(--surface-alt)]">
+            <X size={18} />
           </button>
         </div>
         {children}
@@ -1378,7 +1428,7 @@ function TransactionForm({ month, categories, editing, onClose, onSaved }: {
           </button>
         </div>
 
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-2">
           <label className={labelCls}>
             {status === "pendente" ? "Vencimento" : "Data"}
             <input aria-label={status === "pendente" ? "Data de vencimento" : "Data do lançamento"} type="date"
@@ -1429,7 +1479,7 @@ function TransactionForm({ month, categories, editing, onClose, onSaved }: {
             className={inputCls} />
         </label>
 
-        <div className={isCardPayment(paymentMethod) ? "grid grid-cols-2 gap-3" : undefined}>
+        <div className={isCardPayment(paymentMethod) ? "grid grid-cols-1 gap-3 min-[420px]:grid-cols-2" : undefined}>
           <label className={labelCls}>
             Forma de pagamento
             <select aria-label="Forma de pagamento" value={paymentMethod}
@@ -2073,12 +2123,12 @@ function BulkDeleteDialog({ categories, onClose, onDone }: {
                 className="history-scroll mt-3 max-h-[22rem] divide-y divide-[var(--border)] overflow-y-auto overscroll-contain rounded-xl border border-[var(--border)]">
                 {candidates.map((t) => (
                   <li key={t.id}>
-                    <label className={`flex cursor-pointer items-center gap-3 px-3 py-2.5 text-sm ${selected.has(t.id) ? "" : "opacity-45"}`}>
+                    <label className={`flex min-h-12 cursor-pointer items-center gap-2 px-3 py-2.5 text-sm min-[420px]:gap-3 ${selected.has(t.id) ? "" : "opacity-45"}`}>
                       <input type="checkbox" checked={selected.has(t.id)}
                         onChange={() => toggle(t.id)}
                         aria-label={`Selecionar ${t.description || t.categoryName} de ${dateBR(t.date)}`}
                         className="h-5 w-5 shrink-0 accent-[#BC3F0E]" />
-                      <span className="num w-[5.5rem] shrink-0 text-xs font-semibold text-[var(--dim)]">{dateBR(t.date)}</span>
+                      <span className="num shrink-0 text-xs font-semibold text-[var(--dim)] min-[420px]:w-[5.5rem]">{dateBR(t.date)}</span>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate font-bold">{t.description || t.categoryName}</span>
                         <span className="block truncate text-xs text-[var(--dim)]">
@@ -2432,7 +2482,7 @@ function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => void }) {
           </p>
         </div>
         <button type="button" onClick={openAdd}
-          className="ml-auto inline-flex items-center gap-2 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-extrabold text-[var(--on-accent)]">
+          className="ml-auto inline-flex min-h-11 items-center gap-2 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-extrabold text-[var(--on-accent)]">
           <Plus size={16} /> {readOnly ? "Entrar para adicionar" : "Nova caixinha"}
         </button>
       </div>
@@ -2450,11 +2500,11 @@ function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => void }) {
       {data && (
         <>
           <div className="hero-panel mt-6 overflow-hidden rounded-[calc(var(--radius)+8px)] shadow-lg">
-            <div className="px-5 py-6 sm:px-8 sm:py-7">
+            <div className="px-4 py-6 sm:px-8 sm:py-7">
               <div className="flex flex-wrap items-start gap-x-8 gap-y-4">
                 <div>
                   <p className="text-xs font-extrabold uppercase tracking-[0.16em] opacity-75">Total bruto nas caixinhas · estimativa de hoje</p>
-                  <p className="num mt-1 text-[2.6rem] font-semibold leading-none sm:text-5xl">{fmt(data.totals.grossCents)}</p>
+                  <p className="num mt-1 break-words text-4xl font-semibold leading-none min-[420px]:text-[2.6rem] sm:text-5xl">{fmt(data.totals.grossCents)}</p>
                   <p className="mt-2 text-sm font-semibold opacity-90">
                     líquido estimado {fmt(data.totals.netCents)}
                     {data.totals.diffCents !== 0 && <> · diferença de {fmt(data.totals.diffCents)} (impostos ao resgatar)</>}
@@ -2463,12 +2513,12 @@ function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => void }) {
                     informado: {fmt(data.totalsInformed.grossCents)} bruto · {fmt(data.totalsInformed.netCents)} líquido
                   </p>
                 </div>
-                <div className="ml-auto flex flex-wrap gap-3">
-                  <div className="rounded-2xl bg-white/10 px-4 py-3 backdrop-blur-sm">
+                <div className="grid w-full grid-cols-1 gap-3 min-[420px]:grid-cols-2 lg:ml-auto lg:w-auto">
+                  <div className="min-w-0 rounded-2xl bg-white/10 px-4 py-3 backdrop-blur-sm">
                     <p className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wide opacity-80">
                       <Wallet size={13} /> Saldo acumulado do painel
                     </p>
-                    <p className="num mt-0.5 text-2xl font-semibold">{fmt(data.panelBalanceCents)}</p>
+                    <p className="num mt-0.5 break-words text-xl font-semibold sm:text-2xl">{fmt(data.panelBalanceCents)}</p>
                     <p className="text-[11px] font-semibold opacity-80">todos os meses, só realizados</p>
                   </div>
                 </div>
@@ -2504,7 +2554,7 @@ function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => void }) {
           ) : (
             <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {data.caixinhas.map((c) => (
-                <article key={c.id} className="card flex flex-col p-5">
+                <article key={c.id} className="card flex min-w-0 flex-col p-4 sm:p-5">
                   <div className="flex items-start gap-2">
                     <span className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-[var(--amber-soft)] text-[var(--amber)]">
                       <PiggyBank size={20} />
@@ -2517,16 +2567,16 @@ function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => void }) {
                     </div>
                     <div className="ml-auto flex shrink-0 gap-1">
                       <button type="button" onClick={() => openEdit(c)} aria-label={`Editar caixinha ${c.name}`}
-                        className="grid h-9 w-9 place-items-center rounded-full border border-[var(--border)] hover:border-[var(--amber)]">
+                        className="grid h-10 w-10 place-items-center rounded-full border border-[var(--border)] hover:border-[var(--amber)]">
                         <Pencil size={15} />
                       </button>
                       <button type="button" onClick={() => openDelete(c)} aria-label={`Excluir caixinha ${c.name}`}
-                        className="grid h-9 w-9 place-items-center rounded-full border border-[var(--border)] hover:border-[var(--expense)] hover:text-[var(--expense)]">
+                        className="grid h-10 w-10 place-items-center rounded-full border border-[var(--border)] hover:border-[var(--expense)] hover:text-[var(--expense)]">
                         <Trash2 size={15} />
                       </button>
                     </div>
                   </div>
-                  <p className="num mt-4 text-3xl font-semibold">{fmt(c.estimatedGrossCents)}</p>
+                  <p className="num mt-4 break-words text-[1.7rem] font-semibold leading-tight sm:text-3xl">{fmt(c.estimatedGrossCents)}</p>
                   <p className="text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
                     valor bruto estimado hoje
                   </p>
@@ -2675,7 +2725,7 @@ function CaixinhaForm({ editing, onClose, onSaved }: {
             onChange={(e) => setName(e.target.value)}
             placeholder="Ex.: Caixinha Turbo, Reserva, Viagem…" className={inputCls} />
         </label>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-2">
           <label className={labelCls}>
             Tipo
             <select aria-label="Tipo de caixinha" value={kind}
@@ -2698,7 +2748,7 @@ function CaixinhaForm({ editing, onClose, onSaved }: {
               placeholder="Ex.: 115" className={`${inputCls} num`} />
           </label>
         </div>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-2">
           <label className={labelCls}>
             Valor bruto (R$)
             <input aria-label="Valor bruto" value={gross} inputMode="decimal"
@@ -2860,7 +2910,7 @@ function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
 
   return (
     <div className="space-y-6">
-      <section aria-label="Registros e acessos" className="card p-5">
+      <section aria-label="Registros e acessos" className="card min-w-0 p-4 sm:p-5">
         <div className="flex items-center gap-2">
           <ShieldCheck size={18} className="text-[var(--amber)]" />
           <h2 className="text-lg font-black tracking-tight">Registros e acessos</h2>
@@ -2904,7 +2954,7 @@ function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
         )}
       </section>
 
-      <section aria-label="Usuários" className="card p-5">
+      <section aria-label="Usuários" className="card min-w-0 p-4 sm:p-5">
         <div className="flex items-center gap-2">
           <Users size={18} className="text-[var(--amber)]" />
           <h2 className="text-lg font-black tracking-tight">Usuários</h2>
