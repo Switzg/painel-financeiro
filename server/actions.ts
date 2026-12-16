@@ -629,25 +629,78 @@ async function validateCaixinhaLink(
 }
 
 
-/* ---------------- Melhorias: fatura, patrimônio, resumo, alertas ----------------
-   Fatura do cartão: ciclo entre fechamentos (dia configurado por conta);
-   soma as despesas no Cartão de Crédito com data dentro do ciclo.
+/* ---------------- Melhorias: faturas, patrimônio, resumo, alertas ----------------
+   Faturas dos cartões: cada cartão tem ciclo próprio entre fechamentos;
+   soma as despesas no Cartão de Crédito com data dentro do ciclo e
+   cujo rótulo (card_label) contém o texto de identificação do cartão.
+   Cartão sem texto pega os lançamentos no crédito que nenhum outro
+   cartão identificou. O valor a pagar é aproximado: fatura fechada +
+   parcelas pendentes de faturas anteriores informadas à mão.
    Patrimônio: saldo acumulado do painel + caixinhas estimadas de hoje.
    Resumo do mês e alertas são calculados dos mesmos dados do dashboard. */
 
-type CardConfigRow = {
-  userId: number; closingDay: number; dueDay: number;
-  limitCents: number | null; updatedAt: number;
+type CardRow = {
+  id: number; userId: number; name: string; matchText: string | null;
+  closingDay: number; dueDay: number; limitCents: number | null;
+  pendingPreviousCents: number; updatedAt: number;
 };
-function toCardConfigRow(r: Record<string, unknown>): CardConfigRow {
+function toCardRow(r: Record<string, unknown>): CardRow {
   return {
-    userId: num(r.user_id), closingDay: num(r.closing_day),
-    dueDay: num(r.due_day), limitCents: numOrNull(r.limit_cents),
+    id: num(r.id), userId: num(r.user_id), name: String(r.name),
+    matchText: r.match_text ? String(r.match_text) : null,
+    closingDay: num(r.closing_day), dueDay: num(r.due_day),
+    limitCents: numOrNull(r.limit_cents),
+    pendingPreviousCents: num(r.pending_previous_cents),
     updatedAt: num(r.updated_at),
   };
 }
-const ownCardConfig = (userId: number) =>
-  queryOne("SELECT * FROM card_configs WHERE user_id = ?", [userId], toCardConfigRow);
+const ownCards = (userId: number) =>
+  query("SELECT * FROM cards WHERE user_id = ? ORDER BY id ASC", [userId], toCardRow);
+
+/** Um cartão sem texto (pega os demais lançamentos) e textos de
+    identificação únicos por conta, comparando sem caixa/acentos. */
+async function assertCardMatchAvailable(
+  userId: number, matchText: string | null, exceptId: number | null,
+): Promise<void> {
+  const cards = await ownCards(userId);
+  const wanted = normalizeCardText(matchText ?? "");
+  for (const card of cards) {
+    if (exceptId !== null && card.id === exceptId) continue;
+    const existing = normalizeCardText(card.matchText ?? "");
+    if (!wanted && !existing) {
+      throw new Error(
+        `O cartão ${card.name} já pega os lançamentos sem identificação. ` +
+        "Dê um texto de identificação a este cartão (ex.: Nubank).",
+      );
+    }
+    if (wanted && wanted === existing) {
+      throw new Error(
+        `O cartão ${card.name} já usa esse texto de identificação.`,
+      );
+    }
+  }
+}
+
+/** Minúsculas, sem acentos e espaços normalizados, para comparar o
+    texto de identificação do cartão com o rótulo do lançamento. */
+function normalizeCardText(s: string): string {
+  return s.normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase().trim().replace(/\s+/g, " ");
+}
+
+/** De qual cartão é um lançamento no crédito: o primeiro cartão (na
+    ordem de cadastro) cujo texto aparece no rótulo do lançamento;
+    se nenhum identificar, o cartão sem texto (se houver). */
+function attributeCardId(cards: CardRow[], cardLabel: string | null): number | null {
+  const label = normalizeCardText(cardLabel ?? "");
+  if (label) {
+    for (const card of cards) {
+      const match = normalizeCardText(card.matchText ?? "");
+      if (match && label.includes(match)) return card.id;
+    }
+  }
+  return cards.find((c) => !normalizeCardText(c.matchText ?? ""))?.id ?? null;
+}
 
 /** Data AAAA-MM-DD com o dia limitado ao último dia do mês. */
 function clampedDate(year: number, month1: number, day: number): string {
@@ -666,10 +719,25 @@ function diffDaysKey(from: string, to: string): number {
   return Math.round((b - a) / 86_400_000);
 }
 
+/** Vencimento de uma fatura que fecha em closeY/closeM: o dia
+    configurado do mês do fechamento (ou do mês seguinte, se o dia de
+    vencimento não passar do fechamento). */
+function dueDateFor(closingDay: number, dueDay: number, closeY: number, closeM: number): string {
+  const cycleEnd = clampedDate(closeY, closeM, closingDay);
+  let dueY = closeY, dueM = closeM;
+  let dueDate = clampedDate(dueY, dueM, dueDay);
+  if (dueDate <= cycleEnd) {
+    dueM += 1;
+    if (dueM > 12) { dueM = 1; dueY += 1; }
+    dueDate = clampedDate(dueY, dueM, dueDay);
+  }
+  return dueDate;
+}
+
 /** Ciclo atual da fatura: fecha no dia configurado; compras do dia
-    seguinte ao fechamento anterior até o fechamento entram nela. O
-    vencimento é o dia configurado do mês do fechamento (ou do mês
-    seguinte, se o dia de vencimento não passar do fechamento). */
+    seguinte ao fechamento anterior até o fechamento entram nela.
+    Também devolve o ciclo anterior já fechado (a fatura a pagar) e
+    os vencimentos dos dois. */
 function cardCycle(closingDay: number, dueDay: number, todayKey: string) {
   const [y = 1970, m = 1] = todayKey.split("-").map(Number);
   let closeY = y, closeM = m;
@@ -681,15 +749,20 @@ function cardCycle(closingDay: number, dueDay: number, todayKey: string) {
   }
   let prevY = closeY, prevM = closeM - 1;
   if (prevM < 1) { prevM = 12; prevY -= 1; }
-  const cycleStart = addDaysKey(clampedDate(prevY, prevM, closingDay), 1);
-  let dueY = closeY, dueM = closeM;
-  let dueDate = clampedDate(dueY, dueM, dueDay);
-  if (dueDate <= cycleEnd) {
-    dueM += 1;
-    if (dueM > 12) { dueM = 1; dueY += 1; }
-    dueDate = clampedDate(dueY, dueM, dueDay);
-  }
-  return { cycleStart, cycleEnd, dueDate, daysToClose: diffDaysKey(todayKey, cycleEnd) };
+  const prevCycleEnd = clampedDate(prevY, prevM, closingDay);
+  const cycleStart = addDaysKey(prevCycleEnd, 1);
+  let prevPrevY = prevY, prevPrevM = prevM - 1;
+  if (prevPrevM < 1) { prevPrevM = 12; prevPrevY -= 1; }
+  const prevCycleStart = addDaysKey(clampedDate(prevPrevY, prevPrevM, closingDay), 1);
+  const dueDate = dueDateFor(closingDay, dueDay, closeY, closeM);
+  const prevDueDate = dueDateFor(closingDay, dueDay, prevY, prevM);
+  return {
+    cycleStart, cycleEnd, dueDate,
+    daysToClose: diffDaysKey(todayKey, cycleEnd),
+    daysToDue: diffDaysKey(todayKey, dueDate),
+    prevCycleStart, prevCycleEnd, prevDueDate,
+    daysToPrevDue: diffDaysKey(todayKey, prevDueDate),
+  };
 }
 
 /** Taxa mensal equivalente do CDI para um percentual da caixinha. */
@@ -1063,40 +1136,65 @@ export const actions: Record<string, Handler> = {
         investedCents: aporteCents - resgateCents,
       };
 
-      // Fatura do cartão de crédito no ciclo atual (config por conta).
-      const cardConfig = await ownCardConfig(user.id);
-      const cycle = cardConfig
-        ? cardCycle(cardConfig.closingDay, cardConfig.dueDay, todayKey)
-        : null;
-      let invoiceTotal = 0, invoiceCount = 0;
-      if (cycle) {
-        const inv = await queryOne(
-          `SELECT COALESCE(SUM(amount_cents), 0) AS total, count(*) AS n
-           FROM transactions
+      // Faturas dos cartões: ciclo atual (aberto) e anterior (fechado,
+      // a pagar) de cada cartão. Lançamento no crédito vai para o
+      // cartão cujo texto de identificação aparece no rótulo dele;
+      // cartão sem texto pega os que nenhum outro identificou.
+      const cardRows = await ownCards(user.id);
+      const cardCycles = cardRows.map((card) => ({
+        card, cycle: cardCycle(card.closingDay, card.dueDay, todayKey),
+      }));
+      type CreditRow = { date: string; amountCents: number; cardLabel: string | null };
+      let creditRows: CreditRow[] = [];
+      if (cardCycles.length > 0) {
+        const rangeStart = cardCycles.map((c) => c.cycle.prevCycleStart).sort()[0] ?? todayKey;
+        const rangeEnd = cardCycles.map((c) => c.cycle.cycleEnd).sort().at(-1) ?? todayKey;
+        creditRows = await query(
+          `SELECT date, amount_cents, card_label FROM transactions
            WHERE user_id = ? AND type = 'despesa'
              AND payment_method = 'Cartão de Crédito'
              AND date >= ? AND date <= ?`,
-          [user.id, cycle.cycleStart, cycle.cycleEnd],
-          (r) => ({ total: num(r.total), n: num(r.n) }),
+          [user.id, rangeStart, rangeEnd],
+          (r) => ({
+            date: String(r.date), amountCents: num(r.amount_cents),
+            cardLabel: r.card_label ? String(r.card_label) : null,
+          }),
         );
-        invoiceTotal = inv?.total ?? 0;
-        invoiceCount = inv?.n ?? 0;
       }
-      const cardInvoice = {
-        configured: cardConfig !== null,
-        closingDay: cardConfig?.closingDay ?? null,
-        dueDay: cardConfig?.dueDay ?? null,
-        limitCents: cardConfig?.limitCents ?? null,
-        cycleStart: cycle?.cycleStart ?? null,
-        cycleEnd: cycle?.cycleEnd ?? null,
-        dueDate: cycle?.dueDate ?? null,
-        daysToClose: cycle?.daysToClose ?? null,
-        nearClosing: cycle !== null && cycle.daysToClose <= 3,
-        totalCents: invoiceTotal,
-        count: invoiceCount,
-        usagePct: cardConfig?.limitCents
-          ? Math.round((invoiceTotal / cardConfig.limitCents) * 100) : null,
-      };
+      const cardInvoices = cardCycles.map(({ card, cycle }) => {
+        let cycleTotal = 0, cycleCount = 0, prevTotal = 0, prevCount = 0;
+        for (const r of creditRows) {
+          if (attributeCardId(cardRows, r.cardLabel) !== card.id) continue;
+          if (r.date >= cycle.cycleStart && r.date <= cycle.cycleEnd) {
+            cycleTotal += r.amountCents; cycleCount += 1;
+          } else if (r.date >= cycle.prevCycleStart && r.date <= cycle.prevCycleEnd) {
+            prevTotal += r.amountCents; prevCount += 1;
+          }
+        }
+        // Aproximado: parcelas de faturas anteriores que não estão nos
+        // lançamentos entram no valor a pagar (e no total devido).
+        const approxPayableCents = prevTotal + card.pendingPreviousCents;
+        const approxOwedCents = prevTotal + cycleTotal + card.pendingPreviousCents;
+        return {
+          id: card.id, name: card.name, matchText: card.matchText,
+          closingDay: card.closingDay, dueDay: card.dueDay,
+          limitCents: card.limitCents,
+          pendingPreviousCents: card.pendingPreviousCents,
+          cycleStart: cycle.cycleStart, cycleEnd: cycle.cycleEnd,
+          dueDate: cycle.dueDate, daysToClose: cycle.daysToClose,
+          daysToDue: cycle.daysToDue,
+          nearClosing: cycle.daysToClose <= 3,
+          cycleTotalCents: cycleTotal, cycleCount,
+          prevCycleStart: cycle.prevCycleStart, prevCycleEnd: cycle.prevCycleEnd,
+          prevDueDate: cycle.prevDueDate, daysToPrevDue: cycle.daysToPrevDue,
+          prevTotalCents: prevTotal, prevCount,
+          approxPayableCents,
+          nearDue: cycle.daysToPrevDue >= 0 && cycle.daysToPrevDue <= 5,
+          overdue: cycle.daysToPrevDue < 0,
+          usagePct: card.limitCents
+            ? Math.round((approxOwedCents / card.limitCents) * 100) : null,
+        };
+      });
 
       // Caixinhas estimadas (patrimônio e alerta de vencimento).
       const caixinhaRows = await query(
@@ -1147,6 +1245,9 @@ export const actions: Record<string, Handler> = {
       type AlertOut = {
         id: string; kind: string; severity: "info" | "warn" | "danger";
         title: string; detail: string;
+        /** Valor aproximado do alerta (fatura); o cliente formata e
+            respeita o olho de privacidade. */
+        amountCents?: number;
       };
       const alerts: AlertOut[] = [];
       for (const cat of cats) {
@@ -1209,15 +1310,37 @@ export const actions: Record<string, Handler> = {
           });
         }
       }
-      if (cardInvoice.nearClosing && cardInvoice.totalCents > 0) {
-        alerts.push({
-          id: `fatura-fechando-${cardInvoice.cycleEnd}`, kind: "fatura",
-          severity: "info",
-          title: "Fatura do cartão fechando",
-          detail: cardInvoice.daysToClose === 0
-            ? "A fatura fecha hoje."
-            : `A fatura fecha em ${cardInvoice.daysToClose} ${cardInvoice.daysToClose === 1 ? "dia" : "dias"}.`,
-        });
+      for (const inv of cardInvoices) {
+        if (inv.approxPayableCents > 0 && inv.overdue) {
+          alerts.push({
+            id: `fatura-vencida-${inv.id}-${inv.prevDueDate}`, kind: "fatura",
+            severity: "danger",
+            title: `Fatura ${inv.name} vencida`,
+            detail: `Venceu há ${-inv.daysToPrevDue} ${inv.daysToPrevDue === -1 ? "dia" : "dias"}. Valor aproximado a pagar:`,
+            amountCents: inv.approxPayableCents,
+          });
+        } else if (inv.approxPayableCents > 0 && inv.nearDue) {
+          alerts.push({
+            id: `fatura-vencendo-${inv.id}-${inv.prevDueDate}`, kind: "fatura",
+            severity: "warn",
+            title: `Fatura ${inv.name} perto do vencimento`,
+            detail: inv.daysToPrevDue === 0
+              ? "Vence hoje. Valor aproximado a pagar:"
+              : `Vence em ${inv.daysToPrevDue} ${inv.daysToPrevDue === 1 ? "dia" : "dias"}. Valor aproximado a pagar:`,
+            amountCents: inv.approxPayableCents,
+          });
+        }
+        if (inv.nearClosing && inv.cycleTotalCents > 0) {
+          alerts.push({
+            id: `fatura-fechando-${inv.id}-${inv.cycleEnd}`, kind: "fatura",
+            severity: "info",
+            title: `Fatura ${inv.name} fechando`,
+            detail: inv.daysToClose === 0
+              ? "Fecha hoje. Valor aproximado do ciclo:"
+              : `Fecha em ${inv.daysToClose} ${inv.daysToClose === 1 ? "dia" : "dias"}. Valor aproximado do ciclo:`,
+            amountCents: inv.cycleTotalCents + inv.pendingPreviousCents,
+          });
+        }
       }
 
       // Sugestões por descrição conhecida: categoria e forma de pagamento
@@ -1287,7 +1410,7 @@ export const actions: Record<string, Handler> = {
         totalCount,
         totalBalance,
         monthSummary,
-        cardInvoice,
+        cardInvoices,
         patrimony,
         alerts,
         descriptionSuggestions,
@@ -1977,34 +2100,88 @@ export const actions: Record<string, Handler> = {
     },
   ),
 
-  /* Configuração da fatura do cartão (fechamento, vencimento e limite),
-     por conta. Só o dono logado altera; a leitura pública mostra a
-     fatura calculada no dashboard, sem expor nada além disso. */
-  setCardConfig: defineAction(
+  /* Cartões de crédito (várias faturas): CRUD só do dono logado; a
+     leitura pública mostra as faturas calculadas no dashboard. Texto
+     de identificação vazio = cartão que pega os lançamentos no
+     crédito que nenhum outro identificou (só pode haver um assim, e
+     textos repetidos são recusados para não dividir a fatura). */
+  addCard: defineAction(
     z.object({
       token: tokenField,
+      name: z.string().trim().min(1, "Dê um nome ao cartão.").max(60),
+      matchText: z.string().trim().max(60).nullable().optional(),
       closingDay: z.number().int().min(1, "Dia de fechamento inválido.")
         .max(31, "Dia de fechamento inválido."),
       dueDay: z.number().int().min(1, "Dia de vencimento inválido.")
         .max(31, "Dia de vencimento inválido."),
       limitCents: z.number().int().positive("Informe um limite maior que zero.")
         .nullable().optional(),
+      pendingPreviousCents: z.number().int()
+        .min(0, "Parcelas pendentes não podem ser negativas.").default(0),
     }),
     async (args) => {
       const user = await requireUser(args.token);
+      const matchText = args.matchText?.trim() ? args.matchText.trim() : null;
+      await assertCardMatchAvailable(user.id, matchText, null);
       const now = Date.now();
-      await exec(
-        `INSERT INTO card_configs
-           (user_id, closing_day, due_day, limit_cents, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(user_id) DO UPDATE SET
-           closing_day = excluded.closing_day,
-           due_day = excluded.due_day,
-           limit_cents = excluded.limit_cents,
-           updated_at = excluded.updated_at`,
-        [user.id, args.closingDay, args.dueDay, args.limitCents ?? null, now, now],
+      const inserted = await queryOne(
+        `INSERT INTO cards
+           (user_id, name, match_text, closing_day, due_day, limit_cents,
+            pending_previous_cents, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        [user.id, args.name.trim(), matchText, args.closingDay, args.dueDay,
+          args.limitCents ?? null, args.pendingPreviousCents, now, now],
+        (r) => num(r.id),
       );
+      return { id: inserted ?? 0 };
+    },
+  ),
+
+  updateCard: defineAction(
+    z.object({
+      token: tokenField,
+      id: z.number().int().positive(),
+      name: z.string().trim().min(1, "Dê um nome ao cartão.").max(60),
+      matchText: z.string().trim().max(60).nullable().optional(),
+      closingDay: z.number().int().min(1, "Dia de fechamento inválido.")
+        .max(31, "Dia de fechamento inválido."),
+      dueDay: z.number().int().min(1, "Dia de vencimento inválido.")
+        .max(31, "Dia de vencimento inválido."),
+      limitCents: z.number().int().positive("Informe um limite maior que zero.")
+        .nullable().optional(),
+      pendingPreviousCents: z.number().int()
+        .min(0, "Parcelas pendentes não podem ser negativas.").default(0),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const matchText = args.matchText?.trim() ? args.matchText.trim() : null;
+      await assertCardMatchAvailable(user.id, matchText, args.id);
+      const rows = await query(
+        `UPDATE cards
+         SET name = ?, match_text = ?, closing_day = ?, due_day = ?,
+             limit_cents = ?, pending_previous_cents = ?, updated_at = ?
+         WHERE id = ? AND user_id = ? RETURNING id`,
+        [args.name.trim(), matchText, args.closingDay, args.dueDay,
+          args.limitCents ?? null, args.pendingPreviousCents,
+          Date.now(), args.id, user.id],
+        (r) => num(r.id),
+      );
+      if (rows.length === 0) throw new Error("Cartão não encontrado.");
       return { ok: true };
+    },
+  ),
+
+  deleteCard: defineAction(
+    z.object({ token: tokenField, id: z.number().int().positive() }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const rows = await query(
+        "DELETE FROM cards WHERE id = ? AND user_id = ? RETURNING id",
+        [args.id, user.id],
+        (r) => num(r.id),
+      );
+      if (rows.length === 0) throw new Error("Cartão não encontrado.");
+      return { deleted: rows.length };
     },
   ),
 
