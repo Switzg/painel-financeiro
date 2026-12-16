@@ -41,6 +41,23 @@ subtrai (resgate maior que o saldo é recusado). Só lançamento realizado
 ajusta o saldo — pendente ajusta ao baixar — e editar, excluir (também
 em massa) ou desvincular desfaz/recalcula o ajuste automaticamente.
 
+Melhorias recentes: **plano da meta** na caixinha de objetivo (quanto
+guardar por mês para bater a meta em 12/24/36 meses já contando o
+rendimento do CDI, e a data estimada mantendo o ritmo atual de aportes
+vinculados); **projeção das caixinhas** em 6/12/24 meses só com
+rendimento, sem aportes novos; **fatura do cartão** (dia de fechamento,
+vencimento e limite configuráveis por conta, total do ciclo atual somando
+as compras no crédito, uso do limite e aviso quando está perto de
+fechar); **olho de privacidade** que esconde todos os valores da tela
+(persistido no navegador); **categoria automática** (ao digitar uma
+descrição conhecida, categoria e forma de pagamento mais usadas são
+sugeridas/preenchidas, sem sobrescrever escolha manual); **patrimônio
+total** (saldo acumulado do painel + caixinhas estimadas, com evolução
+dos últimos 6 meses); **resumo do mês** (entrou/saiu, maior despesa,
+categoria que mais cresceu vs. mês anterior e total investido); e
+**alertas** dispensáveis (orçamento perto/estourado, vencimento de RDB
+Planejado próximo, contas a pagar vencidas/vencendo e fatura fechando).
+
 A interface é responsiva (celular e PC, sem rolagem horizontal): no
 cabeçalho ficam só os botões principais — **Novo lançamento**, as abas
 **Painel | Caixinhas** e **Entrar** para visitante. Importar, exportar,
