@@ -728,9 +728,11 @@ function PatrimonyCard({ data }: { data: Dashboard }) {
 }
 
 /* Faturas dos cartões de crédito: vários cartões, cada um com ciclo,
-   fechamento/vencimento próprios e valor aproximado a pagar (fatura
-   fechada + parcelas pendentes de faturas anteriores informadas à
-   mão). Cadastro/edição/exclusão só logado; visitante só vê. */
+   fechamento/vencimento próprios e valor aproximado a pagar da
+   fatura do próximo vencimento (a fechada aguardando vencimento ou
+   a atual aberta, se a anterior já venceu e é presumida paga) +
+   parcelas pendentes de faturas anteriores informadas à mão.
+   Cadastro/edição/exclusão só logado; visitante só vê. */
 function CardsCard({ data, onChanged, showNotice }: {
   data: Dashboard; onChanged: () => void; showNotice: (m: string) => void;
 }) {
@@ -800,18 +802,18 @@ function CardsCard({ data, onChanged, showNotice }: {
           </p>
           <p className="num break-words text-3xl font-semibold leading-none">{fmt(inv.approxPayableCents)}</p>
           <p className="mt-1.5 text-xs font-semibold text-[var(--dim)]">
-            fatura fechada {fmt(inv.prevTotalCents)}
+            {inv.payableClosed ? "fatura fechada" : "fatura atual"} {fmt(inv.payableTotalCents)}
             {inv.pendingPreviousCents > 0
               ? ` + parcelas anteriores ${fmt(inv.pendingPreviousCents)}` : ""}
-            {` · ${inv.prevCount} compra${inv.prevCount === 1 ? "" : "s"} no crédito`}
+            {` · ${inv.payableCount} compra${inv.payableCount === 1 ? "" : "s"} no crédito`}
           </p>
           <dl className="mt-3 space-y-1.5 border-t border-[var(--border)] pt-3 text-sm">
             <div className="flex items-baseline justify-between gap-2">
               <dt className="font-semibold text-[var(--dim)]">Vence</dt>
               <dd className="num text-right font-bold">
-                {dateKeyLabel(inv.prevDueDate)}
-                <span className={`block text-[11px] font-extrabold ${inv.overdue ? "text-[var(--expense)]" : inv.nearDue ? "text-[var(--warn)]" : "text-[var(--dim)]"}`}>
-                  {dueLabel(inv.prevDueDate)}
+                {dateKeyLabel(inv.payableDueDate)}
+                <span className={`block text-[11px] font-extrabold ${inv.nearDue ? "text-[var(--warn)]" : "text-[var(--dim)]"}`}>
+                  {dueLabel(inv.payableDueDate)}
                 </span>
               </dd>
             </div>
