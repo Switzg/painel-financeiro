@@ -14,7 +14,11 @@ e reimportar um arquivo atualizado não duplica: lançamentos que já existem
 (mesma data, descrição, valor e tipo) têm categoria, forma de pagamento e
 cartão atualizados, os idênticos são pulados e repetições legítimas (mesmo
 dia, descrição e valor) entram todas na primeira vez. O resumo final mostra
-importados, atualizados e pulados.
+importados, atualizados e pulados. Também há **exclusão em massa** (botão
+"Excluir em massa", visível logado): filtros por categoria, tipo, texto da
+descrição e período em todos os meses, prévia com caixas de seleção para
+desmarcar o que deve ficar e confirmação final com quantidade e total —
+só alcança os lançamentos da própria conta.
 
 A página inicial é o próprio painel em **visualização pública somente
 leitura**: sem login, qualquer pessoa com o link vê os lançamentos, o resumo
