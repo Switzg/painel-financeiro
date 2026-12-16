@@ -2,11 +2,11 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, type F
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDownRight, ArrowUpRight, CalendarClock, Check, ChevronLeft, ChevronRight,
-  CreditCard, Download, Gauge, Lock, LogOut, Pencil, Plus, Repeat, Search,
+  CreditCard, Download, Gauge, Lock, LogOut, Pencil, PiggyBank, Plus, Repeat, Search,
   ShieldCheck, SlidersHorizontal, Target, Trash2, TrendingDown, TrendingUp,
   Upload, UserPlus, Users, Wallet, X,
 } from "lucide-react";
-import { api, type ApiResponse, type ImportEntry, type PaymentMethod } from "./api";
+import { api, type ApiResponse, type CaixinhaKind, type CaixinhaOut, type ImportEntry, type PaymentMethod } from "./api";
 
 // Limites dos campos, espelhando a validação do servidor (api/index.ts).
 const FIELDS = {
@@ -28,6 +28,7 @@ const FIELDS = {
   adminUpdateRegistration: {
     maxUsers: { type: "number", min: 1, max: 1000, inputMode: "numeric" as const },
   },
+  addCaixinha: { name: { maxLength: 60 } },
 };
 
 type AuthUser = ApiResponse<typeof api, "getAuthState">["user"];
@@ -68,6 +69,17 @@ const isCardPayment = (m: PaymentMethod | "" | null | undefined) =>
   m === "Cartão de Crédito" || m === "Cartão de Débito" || m === "Cartão Corp (VR)" || m === "Transferência bancária";
 const paymentLabel = (tx: { paymentMethod: PaymentMethod | null; cardLabel: string | null }) =>
   tx.paymentMethod ? tx.paymentMethod + (tx.cardLabel ? ` · ${tx.cardLabel}` : "") : "";
+
+// Tipos de caixinha do Nubank, com o percentual do CDI sugerido ao criar
+// (editável no formulário — o rendimento real varia por caixinha).
+const CAIXINHA_KINDS: { kind: CaixinhaKind; suggestedCdi: number | null }[] = [
+  { kind: "Caixinha Turbo", suggestedCdi: 115 },
+  { kind: "RDB imediato (100% do CDI)", suggestedCdi: 100 },
+  { kind: "RDB Planejado", suggestedCdi: 103 },
+  { kind: "RDB Resgate Planejado", suggestedCdi: null },
+  { kind: "Caixinha de objetivo/meta", suggestedCdi: 100 },
+  { kind: "Outro", suggestedCdi: null },
+];
 
 // Histórico principal: nunca mais de 200 itens exibidos por vez.
 // Começa com 50, "mostrar mais" sobe de 50 em 50 até 200 e, passando
@@ -141,7 +153,7 @@ function pctChange(current: number, previous: number): number | null {
 function Panel() {
   const { token, user, logout, requireLogin } = useAuth();
   const readOnly = !user;
-  const [view, setView] = useState<"painel" | "admin">("painel");
+  const [view, setView] = useState<"painel" | "caixinhas" | "admin">("painel");
   const queryClient = useQueryClient();
   const [month, setMonth] = useState(currentMonth());
   const [formOpen, setFormOpen] = useState(false);
@@ -168,7 +180,7 @@ function Panel() {
   const dash = useQuery({
     queryKey: ["dashboard", user?.id ?? "publico", month],
     queryFn: () => api.getDashboard(token ? { token, month } : { month }),
-    enabled: view === "painel",
+    enabled: view !== "admin",
   });
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["dashboard"] });
   const showNotice = (msg: string) => {
@@ -317,7 +329,19 @@ function Panel() {
       </header>
 
       <main className="mx-auto max-w-[88rem] px-4 pb-28 pt-5 sm:px-6 sm:pb-12">
+        {/* Abas principais: painel do mês e caixinhas guardadas no banco. */}
+        <nav aria-label="Seções do painel" className="mb-5 flex w-max max-w-full rounded-full border border-[var(--border)] bg-[var(--surface)] p-1 text-sm font-bold">
+          <button type="button" onClick={() => setView("painel")} aria-pressed={view === "painel"}
+            className={`inline-flex items-center gap-2 rounded-full px-4 py-2 ${view === "painel" ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--dim)]"}`}>
+            <Wallet size={16} /> Painel
+          </button>
+          <button type="button" onClick={() => setView("caixinhas")} aria-pressed={view === "caixinhas"}
+            className={`inline-flex items-center gap-2 rounded-full px-4 py-2 ${view === "caixinhas" ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--dim)]"}`}>
+            <PiggyBank size={16} /> Caixinhas
+          </button>
+        </nav>
         {view === "admin" && user?.role === "admin" && <AdminPanel showNotice={showNotice} />}
+        {view === "caixinhas" && <CaixinhasPage showNotice={showNotice} />}
         {view === "painel" && dash.isPending && <p className="py-16 text-center text-sm text-[var(--dim)]">Carregando seu painel…</p>}
         {view === "painel" && dash.error && (
           <div className="card mt-8 p-5 text-center">
@@ -2227,6 +2251,369 @@ function LoginModal({ canRegister, onAuthed, onClose }: {
 }
 
 /* ---------------- Painel admin ---------------- */
+
+/* ---------------- Caixinhas ----------------
+   Dinheiro guardado nas caixinhas do banco (ex.: Nubank), lançado à mão
+   com valor bruto e líquido. A página compara o total bruto com o saldo
+   acumulado do painel para mostrar quanto falta lançar para bater 100%
+   com o banco. Visitante vê as do administrador, somente leitura. */
+
+function parseMoneyAllowZero(raw: string): number | null {
+  const s = raw.trim().replace(/[R$\s]/g, "");
+  if (!s) return null;
+  const normalized = s.includes(",") ? s.replace(/\./g, "").replace(",", ".") : s;
+  const value = Number(normalized);
+  if (!Number.isFinite(value) || value < 0) return null;
+  return Math.round(value * 100);
+}
+function parsePercent(raw: string): number | null | undefined {
+  const s = raw.trim().replace(/%\s*$/, "").replace(",", ".");
+  if (!s) return null;
+  const value = Number(s);
+  if (!Number.isFinite(value) || value < 0 || value > 1000) return undefined;
+  return value;
+}
+const fmtPercent = (v: number) =>
+  `${v.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}% do CDI`;
+function updatedLabel(iso: string) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return `atualizado em ${d.toLocaleDateString("pt-BR")} às ${d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`;
+}
+
+function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => void }) {
+  const { token, user, requireLogin } = useAuth();
+  const readOnly = !user;
+  const queryClient = useQueryClient();
+  const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState<CaixinhaOut | null>(null);
+  const [deleting, setDeleting] = useState<CaixinhaOut | null>(null);
+
+  const query = useQuery({
+    queryKey: ["caixinhas", user?.id ?? "publico"],
+    queryFn: () => api.listCaixinhas(token ? { token } : {}),
+  });
+  const invalidate = () => {
+    queryClient.invalidateQueries({ queryKey: ["caixinhas"] });
+    queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+  };
+  const openAdd = () => { if (readOnly) { requireLogin(); return; } setEditing(null); setFormOpen(true); };
+  const openEdit = (c: CaixinhaOut) => { if (readOnly) { requireLogin(); return; } setEditing(c); setFormOpen(true); };
+  const openDelete = (c: CaixinhaOut) => { if (readOnly) { requireLogin(); return; } setDeleting(c); };
+
+  const data = query.data;
+  const diff = data?.differenceCents ?? 0;
+  const netDiff = data ? data.totals.netCents - data.panelBalanceCents : 0;
+
+  return (
+    <section aria-label="Caixinhas">
+      <div className="flex flex-wrap items-center gap-3">
+        <div>
+          <h2 className="inline-flex items-center gap-2 text-xl font-black tracking-tight">
+            <PiggyBank size={22} className="text-[var(--amber)]" /> Caixinhas
+          </h2>
+          <p className="text-sm text-[var(--dim)]">
+            {readOnly
+              ? "Dinheiro guardado nas caixinhas do banco · visualização pública, somente leitura"
+              : "Lance o bruto e o líquido de cada caixinha como aparecem no banco."}
+          </p>
+        </div>
+        <button type="button" onClick={openAdd}
+          className="ml-auto inline-flex items-center gap-2 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-extrabold text-[var(--on-accent)]">
+          <Plus size={16} /> {readOnly ? "Entrar para adicionar" : "Nova caixinha"}
+        </button>
+      </div>
+
+      {query.isPending && <p className="py-16 text-center text-sm text-[var(--dim)]">Carregando suas caixinhas…</p>}
+      {query.error && (
+        <div className="card mt-6 p-5 text-center">
+          <p className="font-semibold">Não foi possível carregar as caixinhas.</p>
+          <button type="button" onClick={() => query.refetch()} className="mt-3 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-bold text-[var(--on-accent)]">
+            Tentar de novo
+          </button>
+        </div>
+      )}
+
+      {data && (
+        <>
+          <div className="hero-panel mt-6 overflow-hidden rounded-[calc(var(--radius)+8px)] shadow-lg">
+            <div className="px-5 py-6 sm:px-8 sm:py-7">
+              <div className="flex flex-wrap items-start gap-x-8 gap-y-4">
+                <div>
+                  <p className="text-xs font-extrabold uppercase tracking-[0.16em] opacity-75">Total bruto nas caixinhas</p>
+                  <p className="num mt-1 text-[2.6rem] font-semibold leading-none sm:text-5xl">{fmt(data.totals.grossCents)}</p>
+                  <p className="mt-2 text-sm font-semibold opacity-90">
+                    líquido {fmt(data.totals.netCents)}
+                    {data.totals.diffCents !== 0 && <> · diferença de {fmt(data.totals.diffCents)} (impostos ao resgatar)</>}
+                  </p>
+                </div>
+                <div className="ml-auto flex flex-wrap gap-3">
+                  <div className="rounded-2xl bg-white/10 px-4 py-3 backdrop-blur-sm">
+                    <p className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wide opacity-80">
+                      <Wallet size={13} /> Saldo acumulado do painel
+                    </p>
+                    <p className="num mt-0.5 text-2xl font-semibold">{fmt(data.panelBalanceCents)}</p>
+                    <p className="text-[11px] font-semibold opacity-80">todos os meses, só realizados</p>
+                  </div>
+                  <div className="rounded-2xl bg-white/10 px-4 py-3 backdrop-blur-sm">
+                    <p className="text-[11px] font-extrabold uppercase tracking-wide opacity-80">Diferença para o banco</p>
+                    <p className={`num mt-0.5 text-2xl font-semibold ${diff !== 0 ? "text-[#fdba74]" : ""}`}>
+                      {diff === 0 ? fmt(0) : `${diff > 0 ? "+" : "−"} ${fmt(Math.abs(diff))}`}
+                    </p>
+                    <p className="max-w-[16rem] text-[11px] font-semibold opacity-80">
+                      {data.caixinhas.length === 0
+                        ? "adicione suas caixinhas para comparar"
+                        : diff === 0
+                          ? "bateu 100% com o saldo do painel"
+                          : diff > 0
+                            ? `faltam ${fmt(diff)} em lançamentos para o painel bater com as caixinhas`
+                            : `o painel está ${fmt(-diff)} acima das caixinhas`}
+                    </p>
+                  </div>
+                </div>
+              </div>
+              {data.caixinhas.length > 0 && (
+                <p className="mt-4 border-t border-white/15 pt-3 text-xs font-semibold opacity-90">
+                  Comparando pelo líquido: {netDiff === 0
+                    ? "também bate 100% com o painel."
+                    : netDiff > 0
+                      ? `o líquido está ${fmt(netDiff)} acima do saldo do painel.`
+                      : `o líquido está ${fmt(-netDiff)} abaixo do saldo do painel.`}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {data.caixinhas.length === 0 ? (
+            <div className="card mt-6 border-dashed p-8 text-center">
+              <PiggyBank size={32} className="mx-auto text-[var(--amber)]" />
+              <p className="mt-3 font-bold">Nenhuma caixinha ainda.</p>
+              <p className="mx-auto mt-1 max-w-md text-sm text-[var(--dim)]">
+                {readOnly
+                  ? "Quando o dono do painel cadastrar as caixinhas, elas aparecem aqui."
+                  : "Adicione suas caixinhas do Nubank com o valor bruto e o líquido — aí dá para ver quanto falta lançar para o painel bater 100% com o banco."}
+              </p>
+              <button type="button" onClick={openAdd}
+                className="mt-4 inline-flex items-center gap-2 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-extrabold text-[var(--on-accent)]">
+                <Plus size={16} /> {readOnly ? "Entrar para adicionar" : "Adicionar a primeira"}
+              </button>
+            </div>
+          ) : (
+            <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {data.caixinhas.map((c) => (
+                <article key={c.id} className="card flex flex-col p-5">
+                  <div className="flex items-start gap-2">
+                    <span className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-[var(--amber-soft)] text-[var(--amber)]">
+                      <PiggyBank size={20} />
+                    </span>
+                    <div className="min-w-0">
+                      <h3 className="truncate font-black tracking-tight" title={c.name}>{c.name}</h3>
+                      <p className="text-xs font-semibold text-[var(--dim)]">
+                        {c.kind}{c.cdiPercent !== null ? ` · ${fmtPercent(c.cdiPercent)}` : ""}
+                      </p>
+                    </div>
+                    <div className="ml-auto flex shrink-0 gap-1">
+                      <button type="button" onClick={() => openEdit(c)} aria-label={`Editar caixinha ${c.name}`}
+                        className="grid h-9 w-9 place-items-center rounded-full border border-[var(--border)] hover:border-[var(--amber)]">
+                        <Pencil size={15} />
+                      </button>
+                      <button type="button" onClick={() => openDelete(c)} aria-label={`Excluir caixinha ${c.name}`}
+                        className="grid h-9 w-9 place-items-center rounded-full border border-[var(--border)] hover:border-[var(--expense)] hover:text-[var(--expense)]">
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+                  </div>
+                  <p className="num mt-4 text-3xl font-semibold">{fmt(c.grossCents)}</p>
+                  <p className="text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">valor bruto</p>
+                  <dl className="mt-4 space-y-1.5 border-t border-[var(--border)] pt-3 text-sm">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <dt className="font-semibold text-[var(--dim)]">Líquido</dt>
+                      <dd className="num font-bold">{fmt(c.netCents)}</dd>
+                    </div>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <dt className="font-semibold text-[var(--dim)]">Diferença</dt>
+                      <dd className="num font-semibold">{fmt(c.grossCents - c.netCents)}</dd>
+                    </div>
+                    {c.maturityMonth && (
+                      <div className="flex items-baseline justify-between gap-2">
+                        <dt className="font-semibold text-[var(--dim)]">Vencimento</dt>
+                        <dd className="font-bold">{monthLabel(c.maturityMonth)}</dd>
+                      </div>
+                    )}
+                  </dl>
+                  <p className="mt-3 text-[11px] font-semibold text-[var(--dim)]">{updatedLabel(c.updatedAt)}</p>
+                </article>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+
+      {formOpen && (
+        <CaixinhaForm editing={editing} onClose={() => setFormOpen(false)}
+          onSaved={(msg) => { setFormOpen(false); invalidate(); showNotice(msg); }} />
+      )}
+      {deleting && (
+        <CaixinhaDeleteConfirm caixinha={deleting} onClose={() => setDeleting(null)}
+          onDone={(msg) => { setDeleting(null); invalidate(); showNotice(msg); }} />
+      )}
+    </section>
+  );
+}
+
+function CaixinhaForm({ editing, onClose, onSaved }: {
+  editing: CaixinhaOut | null; onClose: () => void; onSaved: (msg: string) => void;
+}) {
+  const { token } = useAuth();
+  const [name, setName] = useState(editing?.name ?? "");
+  const [kind, setKind] = useState<CaixinhaKind>(editing?.kind ?? "Caixinha Turbo");
+  const [cdi, setCdi] = useState(
+    editing?.cdiPercent !== null && editing?.cdiPercent !== undefined
+      ? String(editing.cdiPercent).replace(".", ",")
+      : editing ? "" : "115",
+  );
+  const [gross, setGross] = useState(editing ? centsToInput(editing.grossCents) : "");
+  const [net, setNet] = useState(editing ? centsToInput(editing.netCents) : "");
+  const [maturity, setMaturity] = useState(editing?.maturityMonth ?? "");
+  const [error, setError] = useState("");
+
+  const grossCents = parseMoneyAllowZero(gross);
+  const netCents = parseMoneyAllowZero(net);
+
+  const save = useMutation({
+    mutationFn: async () => {
+      const cdiPercent = parsePercent(cdi);
+      if (cdiPercent === undefined) throw new Error("Percentual do CDI inválido, por exemplo 115 ou 103,5.");
+      if (grossCents === null) throw new Error("Informe o valor bruto, por exemplo 4.012,56.");
+      if (netCents === null) throw new Error("Informe o valor líquido, por exemplo 4.001,18.");
+      const payload = {
+        name: name.trim(), kind, cdiPercent, grossCents, netCents,
+        maturityMonth: maturity || null,
+      };
+      if (editing) {
+        await api.updateCaixinha({ token, id: editing.id, ...payload });
+        return "Caixinha atualizada.";
+      }
+      await api.addCaixinha({ token, ...payload });
+      return "Caixinha adicionada.";
+    },
+    onSuccess: (msg) => onSaved(msg),
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível salvar. Tente de novo."),
+  });
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) { setError("Dê um nome à caixinha."); return; }
+    setError("");
+    save.mutate();
+  };
+
+  const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--amber)]";
+  const labelCls = "block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]";
+
+  return (
+    <Modal title={editing ? "Editar caixinha" : "Nova caixinha"} onClose={onClose}>
+      <form onSubmit={submit} className="space-y-4">
+        <label className={labelCls}>
+          Nome
+          <input {...FIELDS.addCaixinha.name} aria-label="Nome da caixinha" value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Ex.: Caixinha Turbo, Reserva, Viagem…" className={inputCls} />
+        </label>
+        <div className="grid grid-cols-2 gap-3">
+          <label className={labelCls}>
+            Tipo
+            <select aria-label="Tipo de caixinha" value={kind}
+              onChange={(e) => {
+                const next = e.target.value as CaixinhaKind;
+                setKind(next);
+                const suggested = CAIXINHA_KINDS.find((k) => k.kind === next)?.suggestedCdi;
+                if (!cdi.trim() && suggested !== null && suggested !== undefined) {
+                  setCdi(String(suggested));
+                }
+              }}
+              className={inputCls}>
+              {CAIXINHA_KINDS.map((k) => <option key={k.kind} value={k.kind}>{k.kind}</option>)}
+            </select>
+          </label>
+          <label className={labelCls}>
+            % do CDI
+            <input aria-label="Percentual do CDI" value={cdi} inputMode="decimal"
+              onChange={(e) => setCdi(e.target.value)}
+              placeholder="Ex.: 115" className={`${inputCls} num`} />
+          </label>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <label className={labelCls}>
+            Valor bruto (R$)
+            <input aria-label="Valor bruto" value={gross} inputMode="decimal"
+              onChange={(e) => setGross(e.target.value)}
+              placeholder="Ex.: 4.012,56" className={`${inputCls} num`} />
+          </label>
+          <label className={labelCls}>
+            Valor líquido (R$)
+            <input aria-label="Valor líquido" value={net} inputMode="decimal"
+              onChange={(e) => setNet(e.target.value)}
+              placeholder="Ex.: 4.001,18" className={`${inputCls} num`} />
+          </label>
+        </div>
+        {grossCents !== null && netCents !== null && (
+          <p className="rounded-xl bg-[var(--surface-alt)] px-3.5 py-2.5 text-sm font-semibold" aria-live="polite">
+            Diferença bruto − líquido: <span className="num font-extrabold">{fmt(grossCents - netCents)}</span>
+            {netCents > grossCents && " — o líquido ficou maior que o bruto, confira os valores."}
+          </p>
+        )}
+        <label className={labelCls}>
+          Vencimento (opcional)
+          <input type="month" aria-label="Mês de vencimento" value={maturity}
+            onChange={(e) => setMaturity(e.target.value)} className={inputCls} />
+        </label>
+        {error && <p role="alert" className="rounded-xl bg-[var(--surface-alt)] px-3.5 py-2.5 text-sm font-semibold text-[var(--expense)]">{error}</p>}
+        <div className="flex gap-2 pt-1">
+          <button type="button" onClick={onClose}
+            className="flex-1 rounded-full border border-[var(--border)] px-4 py-2.5 text-sm font-bold">
+            Cancelar
+          </button>
+          <button type="submit" disabled={save.isPending}
+            className="flex-1 rounded-full bg-[var(--accent)] px-4 py-2.5 text-sm font-extrabold text-[var(--on-accent)] disabled:opacity-50">
+            {save.isPending ? "Salvando…" : editing ? "Salvar alterações" : "Adicionar caixinha"}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function CaixinhaDeleteConfirm({ caixinha, onClose, onDone }: {
+  caixinha: CaixinhaOut; onClose: () => void; onDone: (msg: string) => void;
+}) {
+  const { token } = useAuth();
+  const [error, setError] = useState("");
+  const remove = useMutation({
+    mutationFn: () => api.deleteCaixinha({ token, id: caixinha.id }),
+    onSuccess: () => onDone("Caixinha excluída."),
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível excluir. Tente de novo."),
+  });
+  return (
+    <Modal title="Excluir caixinha" onClose={onClose}>
+      <p className="text-sm">
+        Excluir <strong>{caixinha.name}</strong> ({fmt(caixinha.grossCents)} bruto) do painel?
+        Isso não mexe no dinheiro no banco, só remove o registro daqui.
+      </p>
+      {error && <p role="alert" className="mt-3 rounded-xl bg-[var(--surface-alt)] px-3.5 py-2.5 text-sm font-semibold text-[var(--expense)]">{error}</p>}
+      <div className="mt-5 flex gap-2">
+        <button type="button" onClick={onClose}
+          className="flex-1 rounded-full border border-[var(--border)] px-4 py-2.5 text-sm font-bold">
+          Cancelar
+        </button>
+        <button type="button" disabled={remove.isPending} onClick={() => remove.mutate()}
+          className="flex-1 rounded-full bg-[var(--expense)] px-4 py-2.5 text-sm font-extrabold text-white disabled:opacity-50">
+          {remove.isPending ? "Excluindo…" : "Excluir"}
+        </button>
+      </div>
+    </Modal>
+  );
+}
 
 function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
   const { token, user } = useAuth();

@@ -54,6 +54,23 @@ export type DashboardOut = {
   totalBalance: { receitas: number; despesas: number; saldo: number };
 };
 
+/** Tipos de caixinha do Nubank (mesma lista validada no servidor). */
+export type CaixinhaKind =
+  | "Caixinha Turbo"
+  | "RDB imediato (100% do CDI)"
+  | "RDB Planejado"
+  | "RDB Resgate Planejado"
+  | "Caixinha de objetivo/meta"
+  | "Outro";
+
+export type CaixinhaOut = {
+  id: number; name: string; kind: CaixinhaKind;
+  cdiPercent: number | null;
+  grossCents: number; netCents: number;
+  maturityMonth: string | null;
+  updatedAt: string;
+};
+
 export type ExportRowOut = {
   date: string; type: TxType; categoryName: string; description: string;
   amountCents: number; recurring: boolean; status: TxStatus;
@@ -163,6 +180,38 @@ export interface Actions {
   importTransactions: {
     args: { token: string; entries: ImportEntry[] };
     result: { imported: number; updated: number; skipped: number; categoriesCreated: number };
+  };
+  listCaixinhas: {
+    args: { token?: string };
+    result: {
+      readOnly: boolean;
+      ownerName: string;
+      caixinhas: CaixinhaOut[];
+      totals: { grossCents: number; netCents: number; diffCents: number };
+      panelBalanceCents: number;
+      /** Bruto das caixinhas menos saldo acumulado do painel. */
+      differenceCents: number;
+    };
+  };
+  addCaixinha: {
+    args: {
+      token: string; name: string; kind: CaixinhaKind;
+      cdiPercent?: number | null; grossCents: number; netCents: number;
+      maturityMonth?: string | null;
+    };
+    result: { id: number };
+  };
+  updateCaixinha: {
+    args: {
+      token: string; id: number; name: string; kind: CaixinhaKind;
+      cdiPercent?: number | null; grossCents: number; netCents: number;
+      maturityMonth?: string | null;
+    };
+    result: { ok: boolean };
+  };
+  deleteCaixinha: {
+    args: { token: string; id: number };
+    result: { deleted: number };
   };
 }
 
