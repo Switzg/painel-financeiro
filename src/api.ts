@@ -24,6 +24,8 @@ export type TxOut = {
   description: string; recurring: boolean; seriesId: string | null;
   status: TxStatus; installmentCurrent: number | null; installmentTotal: number | null;
   paymentMethod: PaymentMethod | null; cardLabel: string | null;
+  /** Caixinha vinculada (Investimentos: aporte/resgate ajusta o saldo). */
+  caixinhaId: number | null;
 };
 
 type MonthTotals = { month: string; receitas: number; despesas: number; saldo: number };
@@ -65,12 +67,35 @@ export type CaixinhaKind =
 export type CaixinhaOut = {
   id: number; name: string; kind: CaixinhaKind;
   cdiPercent: number | null;
+  /** Valores informados pelo dono na última atualização (base da projeção). */
   grossCents: number; netCents: number;
+  /** Estimativa de hoje com o rendimento diário do CDI (dias úteis). */
+  estimatedGrossCents: number; estimatedNetCents: number;
+  /** Ganho bruto aproximado por dia útil, em centavos. */
+  estimatedDailyGainCents: number;
+  /** Dias úteis decorridos desde a data base da projeção. */
+  businessDaysElapsed: number;
+  /** Data base da projeção (AAAA-MM-DD, última atualização informada). */
+  baseDate: string;
   /** Valor do objetivo/meta (caixinha de objetivo), quando informado. */
   goalCents: number | null;
   /** Vencimento exato AAAA-MM-DD (registros antigos podem ter só AAAA-MM). */
   maturityDate: string | null;
   updatedAt: string;
+};
+
+/** Taxa do CDI usada na estimativa de rendimento das caixinhas. */
+export type CdiInfoOut = {
+  /** Taxa diária em % (ex.: 0,050788). */
+  dailyRatePercent: number;
+  /** Taxa anual aproximada em % (base 252 dias úteis). */
+  annualRatePercent: number;
+  /** Data de referência no Banco Central (AAAA-MM-DD) ou null no fallback. */
+  sourceDate: string | null;
+  /** true quando a API do BCB falhou e entrou a taxa reserva. */
+  fallback: boolean;
+  /** Hoje em São Paulo (AAAA-MM-DD). */
+  today: string;
 };
 
 export type ExportRowOut = {
@@ -132,6 +157,8 @@ export interface Actions {
       categoryId: number; description: string; recurring: boolean;
       status: TxStatus; installments: number;
       paymentMethod?: PaymentMethod | null; cardLabel?: string | null;
+      /** Caixinha vinculada (só na categoria Investimentos). */
+      caixinhaId?: number | null;
     };
     result: { id: number; created: number };
   };
@@ -140,6 +167,8 @@ export interface Actions {
       token: string; id: number; type: TxType; amountCents: number; date: string;
       categoryId: number; description: string; recurring: boolean; status: TxStatus;
       paymentMethod?: PaymentMethod | null; cardLabel?: string | null;
+      /** Caixinha vinculada; null desvincula e desfaz o ajuste no saldo. */
+      caixinhaId?: number | null;
     };
     result: { ok: boolean };
   };
@@ -189,10 +218,12 @@ export interface Actions {
       readOnly: boolean;
       ownerName: string;
       caixinhas: CaixinhaOut[];
+      cdi: CdiInfoOut;
+      /** Totais estimados de hoje (com rendimento diário). */
       totals: { grossCents: number; netCents: number; diffCents: number };
+      /** Totais dos valores informados, sem projeção. */
+      totalsInformed: { grossCents: number; netCents: number; diffCents: number };
       panelBalanceCents: number;
-      /** Bruto das caixinhas menos saldo acumulado do painel. */
-      differenceCents: number;
     };
   };
   addCaixinha: {
