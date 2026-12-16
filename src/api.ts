@@ -41,6 +41,10 @@ export type CardInvoiceOut = {
   limitCents: number | null;
   /** Parcelas pendentes de faturas anteriores (manual, em centavos). */
   pendingPreviousCents: number;
+  /** Compras no dia do fechamento vão para a próxima fatura. */
+  closingDayNextInvoice: boolean;
+  /** Data do fechamento do ciclo atual (dia configurado). */
+  closingDate: string;
   cycleStart: string; cycleEnd: string;
   dueDate: string; daysToClose: number; daysToDue: number;
   nearClosing: boolean;
@@ -105,9 +109,25 @@ export type DashboardOut = {
       A a pagar é a do próximo vencimento; valor aproximado: essa
       fatura + parcelas pendentes de faturas anteriores à mão. */
   cardInvoices: CardInvoiceOut[];
-  /** Patrimônio: saldo do painel + caixinhas estimadas, com evolução. */
+  /** Calendário financeiro do mês: totais por dia e eventos de
+      fatura (fechamento/vencimento) que caem no mês. */
+  calendar: {
+    month: string;
+    days: {
+      date: string; incomeCents: number; expenseCents: number;
+      pendingIncomeCents: number; pendingExpenseCents: number; count: number;
+    }[];
+    events: {
+      date: string; kind: "fechamento" | "vencimento";
+      cardId: number; cardName: string; amountCents: number;
+    }[];
+  };
+  /** Patrimônio contado uma vez: total = saldo do painel (que já
+      inclui o investido); caixinhas são a parte guardada dele e
+      availableCents é o restante fora das caixinhas. */
   patrimony: {
-    panelBalanceCents: number; caixinhasCents: number; totalCents: number;
+    panelBalanceCents: number; caixinhasCents: number;
+    availableCents: number; totalCents: number;
     evolution: {
       month: string; panelBalanceCents: number;
       caixinhasCents: number; totalCents: number;
@@ -365,6 +385,7 @@ export interface Actions {
       token: string; name: string; matchText?: string | null;
       closingDay: number; dueDay: number;
       limitCents?: number | null; pendingPreviousCents?: number;
+      closingDayNextInvoice?: boolean;
     };
     result: { id: number };
   };
@@ -373,6 +394,7 @@ export interface Actions {
       token: string; id: number; name: string; matchText?: string | null;
       closingDay: number; dueDay: number;
       limitCents?: number | null; pendingPreviousCents?: number;
+      closingDayNextInvoice?: boolean;
     };
     result: { ok: boolean };
   };
