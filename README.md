@@ -49,10 +49,13 @@ rendimento, sem aportes novos; **faturas de vários cartões** (cada cartão com
 identificação nos lançamentos — ex.: "Nubank" —, dias de fechamento e
 vencimento e limite opcional; cartão sem texto pega os lançamentos no
 crédito que nenhum outro identificou. Cada fatura mostra o valor
-aproximado a pagar — fatura fechada mais as parcelas pendentes de
-faturas anteriores informadas à mão, para parcelamentos que não estão
-nos lançamentos —, a fatura atual, uso do limite e alertas de
-vencimento próximo/vencida e de fechamento, com o valor aproximado); **olho de privacidade** que esconde todos os valores da tela
+aproximado a pagar da fatura do próximo vencimento — a fechada,
+enquanto aguarda o vencimento, ou a atual aberta, se o vencimento da
+anterior já passou (presumida paga, nunca exibida como vencida) — mais
+as parcelas pendentes de faturas anteriores informadas à mão, para
+parcelamentos que não estão nos lançamentos —, a fatura atual, uso do
+limite e alertas de vencimento próximo e de fechamento, com o valor
+aproximado); **olho de privacidade** que esconde todos os valores da tela
 (persistido no navegador); **categoria automática** (ao digitar uma
 descrição conhecida, categoria e forma de pagamento mais usadas são
 sugeridas/preenchidas, sem sobrescrever escolha manual); **patrimônio
