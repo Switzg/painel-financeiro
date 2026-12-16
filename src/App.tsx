@@ -7,7 +7,7 @@ import {
   LayoutGrid, ShieldCheck, SlidersHorizontal, Target, Trash2, TrendingDown, TrendingUp,
   Upload, UserPlus, Users, Wallet, X,
 } from "lucide-react";
-import { api, type ApiResponse, type CaixinhaKind, type CaixinhaOut, type ImportEntry, type PaymentMethod } from "./api";
+import { api, type ApiResponse, type CaixinhaKind, type CaixinhaOut, type CardInvoiceOut, type ImportEntry, type PaymentMethod } from "./api";
 
 // Limites dos campos, espelhando a validação do servidor (api/index.ts).
 const FIELDS = {
@@ -349,7 +349,7 @@ function Panel() {
             <div className="mt-4 grid min-w-0 items-stretch gap-4 sm:gap-6 md:grid-cols-2 xl:grid-cols-3">
               <MonthSummaryCard data={data} month={month} />
               <PatrimonyCard data={data} />
-              <CardInvoiceCard data={data} onChanged={invalidate} showNotice={showNotice} />
+              <CardsCard data={data} onChanged={invalidate} showNotice={showNotice} />
             </div>
 
             {/* Centro: histórico contido. Direita: a pagar/receber + orçamento.
@@ -602,7 +602,12 @@ function AlertsStrip({ data }: { data: Dashboard }) {
           <Bell size={16} className="mt-0.5 shrink-0" />
           <p className="min-w-0 flex-1 text-sm">
             <span className="font-extrabold text-[var(--text)]">{a.title}</span>
-            <span className="block text-xs font-semibold">{a.detail}</span>
+            <span className="block text-xs font-semibold">
+              {a.detail}
+              {a.amountCents !== undefined && (
+                <> <span className="num font-extrabold">{fmt(a.amountCents)}</span></>
+              )}
+            </span>
           </p>
           <button type="button" onClick={() => dismiss(a.id)}
             aria-label={`Dispensar alerta: ${a.title}`}
@@ -722,104 +727,113 @@ function PatrimonyCard({ data }: { data: Dashboard }) {
   );
 }
 
-/* Fatura do cartão de crédito: total do ciclo atual, limite e aviso de
-   fechamento. Configuração (fechamento/vencimento/limite) só logado. */
-function CardInvoiceCard({ data, onChanged, showNotice }: {
+/* Faturas dos cartões de crédito: vários cartões, cada um com ciclo,
+   fechamento/vencimento próprios e valor aproximado a pagar (fatura
+   fechada + parcelas pendentes de faturas anteriores informadas à
+   mão). Cadastro/edição/exclusão só logado; visitante só vê. */
+function CardsCard({ data, onChanged, showNotice }: {
   data: Dashboard; onChanged: () => void; showNotice: (m: string) => void;
 }) {
   const { token, user, requireLogin } = useAuth();
-  const inv = data.cardInvoice;
-  const [editing, setEditing] = useState(false);
-  const [closingDay, setClosingDay] = useState(inv.closingDay ?? 1);
-  const [dueDay, setDueDay] = useState(inv.dueDay ?? 10);
-  const [limit, setLimit] = useState(
-    inv.limitCents !== null ? centsToInput(inv.limitCents) : "",
-  );
-  const [error, setError] = useState("");
+  const cards = data.cardInvoices;
+  const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState<CardInvoiceOut | null>(null);
+  const [deleting, setDeleting] = useState<CardInvoiceOut | null>(null);
 
-  const save = useMutation({
-    mutationFn: () => api.setCardConfig({
-      token, closingDay, dueDay,
-      limitCents: limit.trim() ? parseAmountToCents(limit) : null,
-    }),
-    onSuccess: () => { setEditing(false); setError(""); onChanged(); showNotice("Fatura do cartão configurada."); },
-    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível salvar."),
+  const remove = useMutation({
+    mutationFn: (id: number) => api.deleteCard({ token, id }),
+    onSuccess: () => { setDeleting(null); onChanged(); showNotice("Cartão excluído."); },
+    onError: (e) => showNotice(e instanceof Error ? e.message : "Não foi possível excluir."),
   });
 
-  const startEdit = () => {
+  const openForm = (card: CardInvoiceOut | null) => {
     if (!user) { requireLogin(); return; }
-    setClosingDay(inv.closingDay ?? 1);
-    setDueDay(inv.dueDay ?? 10);
-    setLimit(inv.limitCents !== null ? centsToInput(inv.limitCents) : "");
-    setError("");
-    setEditing(true);
+    setEditing(card);
+    setFormOpen(true);
   };
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    if (limit.trim() && parseAmountToCents(limit) === null) {
-      setError("Informe um limite válido, por exemplo 5.000,00 — ou deixe vazio.");
-      return;
-    }
-    save.mutate();
-  };
-  const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--amber)]";
-  const labelCls = "block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]";
 
   return (
-    <section aria-label="Fatura do cartão" className="card min-w-0 p-4 sm:p-5">
+    <section aria-label="Faturas dos cartões" className="card min-w-0 p-4 sm:p-5">
       <div className="flex items-center gap-2">
         <Receipt size={17} className="text-[var(--amber)]" />
-        <h2 className="text-base font-black tracking-tight">Fatura do cartão</h2>
-        <button type="button" onClick={startEdit} aria-expanded={editing}
+        <h2 className="text-base font-black tracking-tight">Faturas dos cartões</h2>
+        <button type="button" onClick={() => openForm(null)}
           className="ml-auto inline-flex min-h-9 items-center gap-1 rounded-full border border-[var(--border)] px-3 py-1.5 text-xs font-extrabold hover:border-[var(--amber)]">
-          <Pencil size={12} /> {inv.configured ? "Configurar" : "Configurar fatura"}
+          <Plus size={12} /> Adicionar cartão
         </button>
       </div>
 
-      {!inv.configured && !editing && (
+      {cards.length === 0 && (
         <p className="mt-2 text-sm text-[var(--dim)]">
-          Informe o dia de fechamento e o de vencimento do seu cartão para
-          acompanhar a fatura atual aqui
-          {user ? "." : " — é só entrar para configurar."}
+          Cadastre seus cartões (Nubank, Itaú…) com dia de fechamento e
+          vencimento para acompanhar cada fatura aqui, com alerta perto
+          do vencimento e valor aproximado a pagar
+          {user ? "." : " — é só entrar para cadastrar."}
         </p>
       )}
 
-      {inv.configured && (
-        <>
-          <p className="num mt-2 break-words text-3xl font-semibold leading-none">{fmt(inv.totalCents)}</p>
+      {cards.map((inv) => (
+        <article key={inv.id} aria-label={`Fatura ${inv.name}`}
+          className="mt-3 border-t border-[var(--border)] pt-3 first:border-t-0">
+          <div className="flex items-center gap-2">
+            <h3 className="min-w-0 truncate text-sm font-black tracking-tight">{inv.name}</h3>
+            <span className="shrink-0 rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-[10px] font-extrabold text-[var(--dim)]">
+              {inv.matchText ? `lançamentos “${inv.matchText}”` : "demais lançamentos"}
+            </span>
+            <span className="ml-auto flex shrink-0 gap-1">
+              <button type="button" onClick={() => openForm(inv)}
+                aria-label={`Editar cartão ${inv.name}`}
+                className="grid h-9 w-9 place-items-center rounded-full border border-[var(--border)] hover:border-[var(--amber)]">
+                <Pencil size={13} />
+              </button>
+              <button type="button"
+                onClick={() => { if (!user) { requireLogin(); return; } setDeleting(inv); }}
+                aria-label={`Excluir cartão ${inv.name}`}
+                className="grid h-9 w-9 place-items-center rounded-full border border-[var(--border)] hover:border-[var(--expense)]">
+                <Trash2 size={13} />
+              </button>
+            </span>
+          </div>
+
+          <p className="mt-1.5 text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">
+            A pagar (aproximado)
+          </p>
+          <p className="num break-words text-3xl font-semibold leading-none">{fmt(inv.approxPayableCents)}</p>
           <p className="mt-1.5 text-xs font-semibold text-[var(--dim)]">
-            {inv.count} compra{inv.count === 1 ? "" : "s"} no crédito neste ciclo
-            {inv.cycleStart && inv.cycleEnd
-              ? ` · ${dateKeyLabel(inv.cycleStart)} a ${dateKeyLabel(inv.cycleEnd)}` : ""}
+            fatura fechada {fmt(inv.prevTotalCents)}
+            {inv.pendingPreviousCents > 0
+              ? ` + parcelas anteriores ${fmt(inv.pendingPreviousCents)}` : ""}
+            {` · ${inv.prevCount} compra${inv.prevCount === 1 ? "" : "s"} no crédito`}
           </p>
           <dl className="mt-3 space-y-1.5 border-t border-[var(--border)] pt-3 text-sm">
             <div className="flex items-baseline justify-between gap-2">
-              <dt className="font-semibold text-[var(--dim)]">Fecha</dt>
-              <dd className="num font-bold">
-                {inv.cycleEnd ? dateKeyLabel(inv.cycleEnd) : "—"}
-                {inv.daysToClose !== null && (
-                  <span className={`block text-right text-[11px] font-extrabold ${inv.nearClosing ? "text-[var(--warn)]" : "text-[var(--dim)]"}`}>
-                    {inv.daysToClose === 0
-                      ? "fecha hoje"
-                      : `em ${inv.daysToClose} ${inv.daysToClose === 1 ? "dia" : "dias"}`}
-                  </span>
-                )}
+              <dt className="font-semibold text-[var(--dim)]">Vence</dt>
+              <dd className="num text-right font-bold">
+                {dateKeyLabel(inv.prevDueDate)}
+                <span className={`block text-[11px] font-extrabold ${inv.overdue ? "text-[var(--expense)]" : inv.nearDue ? "text-[var(--warn)]" : "text-[var(--dim)]"}`}>
+                  {dueLabel(inv.prevDueDate)}
+                </span>
               </dd>
             </div>
             <div className="flex items-baseline justify-between gap-2">
-              <dt className="font-semibold text-[var(--dim)]">Vence</dt>
-              <dd className="num font-bold">{inv.dueDate ? dateKeyLabel(inv.dueDate) : "—"}</dd>
+              <dt className="font-semibold text-[var(--dim)]">Fatura atual</dt>
+              <dd className="num text-right font-bold">
+                {fmt(inv.cycleTotalCents)}
+                <span className="block text-[11px] font-semibold text-[var(--dim)]">
+                  fecha {dateKeyLabel(inv.cycleEnd)}
+                  {inv.daysToClose === 0 ? " (hoje)" : ` (em ${inv.daysToClose} ${inv.daysToClose === 1 ? "dia" : "dias"})`}
+                  {` · vence ${dateKeyLabel(inv.dueDate)}`}
+                </span>
+              </dd>
             </div>
             {inv.limitCents !== null && (
               <div>
                 <div className="flex items-baseline justify-between gap-2">
                   <dt className="font-semibold text-[var(--dim)]">Limite usado</dt>
-                  <dd className="num font-bold">
-                    {inv.usagePct ?? 0}% de {fmt(inv.limitCents)}
-                  </dd>
+                  <dd className="num font-bold">{inv.usagePct ?? 0}% de {fmt(inv.limitCents)}</dd>
                 </div>
                 <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-[var(--surface-alt)]"
-                  role="img" aria-label={`Limite do cartão: ${inv.usagePct ?? 0}% usado`}>
+                  role="img" aria-label={`Limite do cartão ${inv.name}: ${inv.usagePct ?? 0}% usado`}>
                   <div className="h-full rounded-full transition-all"
                     style={{
                       width: `${Math.min(100, inv.usagePct ?? 0)}%`,
@@ -831,54 +845,160 @@ function CardInvoiceCard({ data, onChanged, showNotice }: {
               </div>
             )}
           </dl>
-          {inv.nearClosing && inv.totalCents > 0 && (
+          {inv.nearClosing && inv.cycleTotalCents > 0 && (
             <p className="mt-3 rounded-xl bg-[var(--amber-soft)] px-3 py-2 text-xs font-extrabold text-[var(--warn)]">
-              A fatura está perto de fechar — compras de agora já caem nela
-              {inv.daysToClose !== null && inv.daysToClose > 0
+              A fatura {inv.name} está perto de fechar — compras de agora já caem nela
+              {inv.daysToClose > 0
                 ? ` (fecha em ${inv.daysToClose} ${inv.daysToClose === 1 ? "dia" : "dias"})` : ""}.
             </p>
           )}
-        </>
-      )}
+        </article>
+      ))}
 
-      {editing && (
-        <form onSubmit={submit} className="mt-3 space-y-3 rounded-[var(--radius)] bg-[var(--surface-alt)] p-3.5">
-          <div className="grid grid-cols-2 gap-3">
-            <label className={labelCls}>
-              Dia de fechamento
-              <input aria-label="Dia de fechamento da fatura" type="number" min={1} max={31}
-                inputMode="numeric" value={closingDay}
-                onChange={(e) => setClosingDay(Math.min(31, Math.max(1, Number(e.target.value) || 1)))}
-                className={`${inputCls} num`} />
-            </label>
-            <label className={labelCls}>
-              Dia de vencimento
-              <input aria-label="Dia de vencimento da fatura" type="number" min={1} max={31}
-                inputMode="numeric" value={dueDay}
-                onChange={(e) => setDueDay(Math.min(31, Math.max(1, Number(e.target.value) || 1)))}
-                className={`${inputCls} num`} />
-            </label>
-          </div>
-          <label className={labelCls}>
-            Limite do cartão (R$, opcional)
-            <input aria-label="Limite do cartão" inputMode="decimal" value={limit}
-              onChange={(e) => setLimit(e.target.value)}
-              placeholder="Ex.: 5.000,00" className={`${inputCls} num`} />
-          </label>
-          {error && <p role="alert" className="text-xs font-bold text-[var(--expense)]">{error}</p>}
-          <div className="flex gap-2">
-            <button type="submit" disabled={save.isPending}
-              className="flex-1 rounded-full bg-[var(--accent)] py-2.5 text-sm font-extrabold text-[var(--on-accent)] disabled:opacity-60">
-              {save.isPending ? "Salvando…" : "Salvar fatura"}
+      {formOpen && (
+        <CardFormModal editing={editing} onClose={() => setFormOpen(false)}
+          onSaved={(msg) => { setFormOpen(false); onChanged(); showNotice(msg); }} />
+      )}
+      {deleting && (
+        <Modal title={`Excluir cartão ${deleting.name}?`} onClose={() => setDeleting(null)}>
+          <p className="text-sm text-[var(--dim)]">
+            A fatura deste cartão sai do painel. Os lançamentos no crédito
+            continuam no histórico normalmente.
+          </p>
+          <div className="mt-4 flex gap-2">
+            <button type="button" disabled={remove.isPending}
+              onClick={() => remove.mutate(deleting.id)}
+              className="flex-1 rounded-full bg-[var(--expense)] py-2.5 text-sm font-extrabold text-white disabled:opacity-60">
+              {remove.isPending ? "Excluindo…" : "Excluir cartão"}
             </button>
-            <button type="button" onClick={() => setEditing(false)}
+            <button type="button" onClick={() => setDeleting(null)}
               className="rounded-full border border-[var(--border)] px-4 py-2.5 text-sm font-bold">
               Cancelar
             </button>
           </div>
-        </form>
+        </Modal>
       )}
     </section>
+  );
+}
+
+function CardFormModal({ editing, onClose, onSaved }: {
+  editing: CardInvoiceOut | null; onClose: () => void; onSaved: (msg: string) => void;
+}) {
+  const { token } = useAuth();
+  const [name, setName] = useState(editing?.name ?? "");
+  const [matchText, setMatchText] = useState(editing?.matchText ?? "");
+  const [closingDay, setClosingDay] = useState(editing?.closingDay ?? 1);
+  const [dueDay, setDueDay] = useState(editing?.dueDay ?? 10);
+  const [limit, setLimit] = useState(
+    editing?.limitCents != null ? centsToInput(editing.limitCents) : "",
+  );
+  const [pendingPrevious, setPendingPrevious] = useState(
+    editing && editing.pendingPreviousCents > 0
+      ? centsToInput(editing.pendingPreviousCents) : "",
+  );
+  const [error, setError] = useState("");
+
+  const save = useMutation({
+    mutationFn: async () => {
+      const args = {
+        token, name: name.trim(),
+        matchText: matchText.trim() ? matchText.trim() : null,
+        closingDay, dueDay,
+        limitCents: limit.trim() ? parseAmountToCents(limit) : null,
+        pendingPreviousCents: pendingPrevious.trim()
+          ? (parseAmountToCents(pendingPrevious) ?? 0) : 0,
+      };
+      if (editing) await api.updateCard({ ...args, id: editing.id });
+      else await api.addCard(args);
+    },
+    onSuccess: () => onSaved(editing ? "Cartão atualizado." : "Cartão adicionado."),
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível salvar."),
+  });
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) { setError("Dê um nome ao cartão, por exemplo Nubank."); return; }
+    if (limit.trim() && parseAmountToCents(limit) === null) {
+      setError("Informe um limite válido, por exemplo 5.000,00 — ou deixe vazio.");
+      return;
+    }
+    if (pendingPrevious.trim() && parseAmountToCents(pendingPrevious) === null
+      && !/^0([.,]0{1,2})?$/.test(pendingPrevious.trim())) {
+      setError("Informe as parcelas pendentes com um valor válido, por exemplo 350,00 — ou deixe vazio.");
+      return;
+    }
+    setError("");
+    save.mutate();
+  };
+  const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--amber)]";
+  const labelCls = "block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]";
+
+  return (
+    <Modal title={editing ? `Editar cartão ${editing.name}` : "Adicionar cartão"} onClose={onClose}>
+      <form onSubmit={submit} className="space-y-3">
+        <label className={labelCls}>
+          Nome do cartão
+          <input aria-label="Nome do cartão" maxLength={60} value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Ex.: Nubank" className={inputCls} />
+        </label>
+        <label className={labelCls}>
+          Texto nos lançamentos (opcional)
+          <input aria-label="Texto de identificação nos lançamentos" maxLength={60}
+            value={matchText} onChange={(e) => setMatchText(e.target.value)}
+            placeholder="Ex.: Nubank" className={inputCls} />
+          <span className="mt-1 block text-[11px] font-semibold normal-case tracking-normal">
+            Lançamentos no crédito cujo cartão contém esse texto entram
+            nesta fatura. Deixe vazio para este cartão pegar os
+            lançamentos que nenhum outro cartão identificou.
+          </span>
+        </label>
+        <div className="grid grid-cols-2 gap-3">
+          <label className={labelCls}>
+            Dia de fechamento
+            <input aria-label="Dia de fechamento da fatura" type="number" min={1} max={31}
+              inputMode="numeric" value={closingDay}
+              onChange={(e) => setClosingDay(Math.min(31, Math.max(1, Number(e.target.value) || 1)))}
+              className={`${inputCls} num`} />
+          </label>
+          <label className={labelCls}>
+            Dia de vencimento
+            <input aria-label="Dia de vencimento da fatura" type="number" min={1} max={31}
+              inputMode="numeric" value={dueDay}
+              onChange={(e) => setDueDay(Math.min(31, Math.max(1, Number(e.target.value) || 1)))}
+              className={`${inputCls} num`} />
+          </label>
+        </div>
+        <label className={labelCls}>
+          Limite do cartão (R$, opcional)
+          <input aria-label="Limite do cartão" inputMode="decimal" value={limit}
+            onChange={(e) => setLimit(e.target.value)}
+            placeholder="Ex.: 5.000,00" className={`${inputCls} num`} />
+        </label>
+        <label className={labelCls}>
+          Parcelas pendentes de faturas anteriores (R$, opcional)
+          <input aria-label="Parcelas pendentes de faturas anteriores" inputMode="decimal"
+            value={pendingPrevious} onChange={(e) => setPendingPrevious(e.target.value)}
+            placeholder="Ex.: 350,00" className={`${inputCls} num`} />
+          <span className="mt-1 block text-[11px] font-semibold normal-case tracking-normal">
+            Parcelamentos antigos que não estão nos lançamentos: somam no
+            valor aproximado a pagar.
+          </span>
+        </label>
+        {error && <p role="alert" className="text-xs font-bold text-[var(--expense)]">{error}</p>}
+        <div className="flex gap-2">
+          <button type="submit" disabled={save.isPending}
+            className="flex-1 rounded-full bg-[var(--accent)] py-2.5 text-sm font-extrabold text-[var(--on-accent)] disabled:opacity-60">
+            {save.isPending ? "Salvando…" : editing ? "Salvar cartão" : "Adicionar cartão"}
+          </button>
+          <button type="button" onClick={onClose}
+            className="rounded-full border border-[var(--border)] px-4 py-2.5 text-sm font-bold">
+            Cancelar
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 
