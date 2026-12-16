@@ -30,6 +30,30 @@ export type TxOut = {
 
 type MonthTotals = { month: string; receitas: number; despesas: number; saldo: number };
 
+/** Fatura de um cartão de crédito: configuração + ciclo atual e
+    anterior calculados dos lançamentos no crédito. */
+export type CardInvoiceOut = {
+  id: number; name: string;
+  /** Texto que identifica o cartão no rótulo dos lançamentos;
+      null = pega os que nenhum outro cartão identificou. */
+  matchText: string | null;
+  closingDay: number; dueDay: number;
+  limitCents: number | null;
+  /** Parcelas pendentes de faturas anteriores (manual, em centavos). */
+  pendingPreviousCents: number;
+  cycleStart: string; cycleEnd: string;
+  dueDate: string; daysToClose: number; daysToDue: number;
+  nearClosing: boolean;
+  cycleTotalCents: number; cycleCount: number;
+  prevCycleStart: string; prevCycleEnd: string;
+  prevDueDate: string; daysToPrevDue: number;
+  prevTotalCents: number; prevCount: number;
+  /** Aproximado a pagar: fatura fechada + parcelas pendentes. */
+  approxPayableCents: number;
+  nearDue: boolean; overdue: boolean;
+  usagePct: number | null;
+};
+
 export type DashboardOut = {
   /** true quando é a visualização pública (sem login), só leitura. */
   readOnly: boolean;
@@ -69,16 +93,10 @@ export type DashboardOut = {
     } | null;
     aporteCents: number; resgateCents: number; investedCents: number;
   };
-  /** Fatura do cartão de crédito no ciclo atual (config por conta). */
-  cardInvoice: {
-    configured: boolean;
-    closingDay: number | null; dueDay: number | null;
-    limitCents: number | null;
-    cycleStart: string | null; cycleEnd: string | null;
-    dueDate: string | null; daysToClose: number | null;
-    nearClosing: boolean;
-    totalCents: number; count: number; usagePct: number | null;
-  };
+  /** Faturas dos cartões: ciclo atual (aberto) e anterior (fechado,
+      a pagar). Valor a pagar é aproximado: fatura fechada + parcelas
+      pendentes de faturas anteriores informadas à mão. */
+  cardInvoices: CardInvoiceOut[];
   /** Patrimônio: saldo do painel + caixinhas estimadas, com evolução. */
   patrimony: {
     panelBalanceCents: number; caixinhasCents: number; totalCents: number;
@@ -91,6 +109,8 @@ export type DashboardOut = {
   alerts: {
     id: string; kind: string; severity: "info" | "warn" | "danger";
     title: string; detail: string;
+    /** Valor aproximado (alertas de fatura); cliente formata/mascara. */
+    amountCents?: number;
   }[];
   /** Descrições conhecidas com categoria/forma mais usadas (sugestão
       automática no formulário de lançamento). */
@@ -286,12 +306,25 @@ export interface Actions {
       };
     };
   };
-  setCardConfig: {
+  addCard: {
     args: {
-      token: string; closingDay: number; dueDay: number;
-      limitCents?: number | null;
+      token: string; name: string; matchText?: string | null;
+      closingDay: number; dueDay: number;
+      limitCents?: number | null; pendingPreviousCents?: number;
+    };
+    result: { id: number };
+  };
+  updateCard: {
+    args: {
+      token: string; id: number; name: string; matchText?: string | null;
+      closingDay: number; dueDay: number;
+      limitCents?: number | null; pendingPreviousCents?: number;
     };
     result: { ok: boolean };
+  };
+  deleteCard: {
+    args: { token: string; id: number };
+    result: { deleted: number };
   };
   addCaixinha: {
     args: {
