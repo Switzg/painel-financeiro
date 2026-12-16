@@ -41,6 +41,13 @@ subtrai (resgate maior que o saldo é recusado). Só lançamento realizado
 ajusta o saldo — pendente ajusta ao baixar — e editar, excluir (também
 em massa) ou desvincular desfaz/recalcula o ajuste automaticamente.
 
+A interface é responsiva (celular e PC, sem rolagem horizontal): no
+cabeçalho ficam só os botões principais — **Novo lançamento**, as abas
+**Painel | Caixinhas** e **Entrar** para visitante. Importar, exportar,
+excluir em massa, painel admin e sair vivem no botão **Mais ações**,
+que abre um modal agrupado (Lançamentos / Conta). Na aba Caixinhas,
+**Nova caixinha** continua visível como ação principal da página.
+
 A página inicial é o próprio painel em **visualização pública somente
 leitura**: sem login, qualquer pessoa com o link vê os lançamentos, o resumo
 do mês, os gráficos, o orçamento e as contas a pagar/receber do
