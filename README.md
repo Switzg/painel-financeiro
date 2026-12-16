@@ -18,13 +18,20 @@ importados, atualizados e pulados. Também há **exclusão em massa** (botão
 "Excluir em massa", visível logado): filtros por categoria, tipo, texto da
 descrição e período em todos os meses, prévia com caixas de seleção para
 desmarcar o que deve ficar e confirmação final com quantidade e total —
-só alcança os lançamentos da própria conta.
+só alcança os lançamentos da própria conta. A aba **Caixinhas** guarda o
+dinheiro das caixinhas do banco (ex.: Nubank — Turbo, RDB imediato,
+RDB Planejado, RDB Resgate Planejado, objetivo/meta ou outro), com
+percentual do CDI editável, valor bruto e líquido lançados à mão e
+vencimento opcional; a página mostra os totais e a diferença para o
+saldo acumulado do painel, para saber quanto falta lançar para bater
+100% com o banco.
 
 A página inicial é o próprio painel em **visualização pública somente
 leitura**: sem login, qualquer pessoa com o link vê os lançamentos, o resumo
 do mês, os gráficos, o orçamento e as contas a pagar/receber do
 administrador. O login só é pedido para **lançar, editar, excluir e
-exportar**. **A primeira conta registrada vira a administradora**, o sistema
+exportar** (inclusive criar/editar/excluir caixinhas; a aba Caixinhas
+também é visível na leitura pública). **A primeira conta registrada vira a administradora**, o sistema
 é limitado a **01 conta** por padrão (registros fechados) e só o admin pode
 liberar novos registros, definir o limite de contas, promover/rebaixar e
 suspender/reativar usuários. Logado, cada conta enxerga e altera apenas os
