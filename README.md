@@ -55,12 +55,18 @@ anterior já passou (presumida paga, nunca exibida como vencida) — mais
 as parcelas pendentes de faturas anteriores informadas à mão, para
 parcelamentos que não estão nos lançamentos —, a fatura atual, uso do
 limite e alertas de vencimento próximo e de fechamento, com o valor
-aproximado); **olho de privacidade** que esconde todos os valores da tela
+aproximado; opção por cartão **"compras no dia do fechamento vão para a
+próxima fatura"** para banco que fecha de manhã — ligada, o ciclo vai
+do dia do fechamento do mês anterior até a véspera do fechamento
+(ex.: 19/11–18/12, vence 26/12); desligada, compra do dia do
+fechamento entra na fatura que fecha nesse dia); **olho de privacidade** que esconde todos os valores da tela
 (persistido no navegador); **categoria automática** (ao digitar uma
 descrição conhecida, categoria e forma de pagamento mais usadas são
 sugeridas/preenchidas, sem sobrescrever escolha manual); **patrimônio
-total** (saldo acumulado do painel + caixinhas estimadas, com evolução
-dos últimos 6 meses); **resumo do mês** (entrou/saiu, maior despesa,
+total contado uma vez** (o total é o saldo acumulado do painel, que já
+inclui o investido; as caixinhas aparecem como a parte guardada dele,
+com o restante fora delas e a evolução dos últimos 6 meses sem
+duplicar); **resumo do mês** (entrou/saiu, maior despesa,
 categoria que mais cresceu vs. mês anterior e total investido); e
 **alertas** dispensáveis (orçamento perto/estourado, vencimento de RDB
 Planejado próximo, contas a pagar vencidas/vencendo e faturas vencendo/fechando).
@@ -81,9 +87,16 @@ tipo receita/despesa, caixinha mencionada, data ("ontem", "amanhã",
 dd/mm) e status pendente — e abre o formulário normal já preenchido,
 com selos do que foi detectado e tudo editável antes de salvar.
 
-A interface é responsiva (celular e PC, sem rolagem horizontal): no
-cabeçalho ficam só os botões principais — **Novo lançamento**, as abas
-**Painel | Caixinhas | Ano em revista** e **Entrar** para visitante. Lançamento rápido, relatório, importar, exportar,
+A interface é responsiva (celular e PC) e organizada em seções para
+não poluir a tela inicial: **Painel** (resumo fixo do mês — saldo
+realizado, saldo total, projeção, entrou/saiu/a receber/a pagar —,
+alertas e o **calendário financeiro** do mês, com entrou/saiu por dia,
+fechamento e vencimento das faturas e os lançamentos do dia ao tocar
+nele), **Lançamentos** (histórico com filtros, a pagar/receber e
+orçamento por categoria), **Resumo** (indicadores, resumo do mês,
+patrimônio, faturas dos cartões, gráficos e categorias), **Caixinhas**
+e **Ano em revista**. No cabeçalho ficam só os botões principais —
+**Novo lançamento** e **Entrar** para visitante. Lançamento rápido, relatório, importar, exportar,
 excluir em massa, painel admin e sair vivem no botão **Mais ações**,
 que abre um modal agrupado (Lançamentos / Conta). Na aba Caixinhas,
 **Nova caixinha** continua visível como ação principal da página.
