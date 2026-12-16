@@ -260,7 +260,7 @@ function Panel() {
       
       <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg)]/92 backdrop-blur pt-safe">
         <div className="mx-auto flex max-w-[88rem] flex-wrap items-center gap-2 px-3 py-3 sm:px-6">
-          <div className="flex items-center gap-1" aria-label="Navegação de mês">
+          <div className="flex w-full items-center justify-center gap-1 sm:w-auto sm:justify-start" aria-label="Navegação de mês">
             <button type="button" aria-label="Mês anterior" onClick={() => changeMonth(shiftMonth(month, -1))}
               className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface)]">
               <ChevronLeft size={18} />
@@ -284,15 +284,15 @@ function Panel() {
               </button>
             )}
           </div>
-          <div className="ml-auto flex items-center gap-2">
+          <div className="flex w-full items-center gap-2 sm:ml-auto sm:w-auto">
             {!user && (
               <button type="button" onClick={requireLogin}
-                className="inline-flex min-h-11 items-center gap-2 rounded-full border border-[var(--amber)] bg-[var(--amber-soft)] px-4 py-2 text-sm font-extrabold">
+                className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-full border border-[var(--amber)] bg-[var(--amber-soft)] px-4 py-2 text-sm font-extrabold sm:flex-none">
                 <Lock size={16} /> Entrar
               </button>
             )}
             <button type="button" onClick={() => setActionsOpen(true)} aria-haspopup="dialog"
-              className="inline-flex min-h-11 items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-bold hover:border-[var(--amber)]">
+              className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-bold hover:border-[var(--amber)] sm:flex-none">
               <LayoutGrid size={16} /> Mais ações
             </button>
             <button type="button" onClick={openAdd}
