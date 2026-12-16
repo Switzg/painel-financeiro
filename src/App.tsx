@@ -76,7 +76,6 @@ const CAIXINHA_KINDS: { kind: CaixinhaKind; suggestedCdi: number | null }[] = [
   { kind: "Caixinha Turbo", suggestedCdi: 115 },
   { kind: "RDB imediato (100% do CDI)", suggestedCdi: 100 },
   { kind: "RDB Planejado", suggestedCdi: 103 },
-  { kind: "RDB Resgate Planejado", suggestedCdi: null },
   { kind: "Caixinha de objetivo/meta", suggestedCdi: 100 },
   { kind: "Outro", suggestedCdi: null },
 ];
@@ -2275,6 +2274,61 @@ function parsePercent(raw: string): number | null | undefined {
 }
 const fmtPercent = (v: number) =>
   `${v.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}% do CDI`;
+const fmtGoalPercent = (grossCents: number, goalCents: number) =>
+  `${(goalCents > 0 ? (grossCents / goalCents) * 100 : 0)
+    .toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`;
+
+/** Barra de progresso da caixinha de objetivo/meta: quanto já tem do
+    valor da meta (pelo bruto) e quanto ainda falta. */
+function CaixinhaGoalProgress({ grossCents, goalCents }: {
+  grossCents: number; goalCents: number;
+}) {
+  const pct = goalCents > 0 ? (grossCents / goalCents) * 100 : 0;
+  const missingCents = goalCents - grossCents;
+  return (
+    <div className="mt-4 border-t border-[var(--border)] pt-3">
+      <div className="flex items-baseline justify-between gap-2">
+        <p className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
+          <Target size={13} className="text-[var(--amber)]" /> Objetivo/meta
+        </p>
+        <p className="num text-sm font-extrabold text-[var(--amber)]">
+          {fmtGoalPercent(grossCents, goalCents)}
+        </p>
+      </div>
+      <div className="mt-2 h-2.5 overflow-hidden rounded-full bg-[var(--surface-alt)]"
+        role="progressbar" aria-valuemin={0} aria-valuemax={100}
+        aria-valuenow={Math.round(Math.min(100, Math.max(0, pct)))}
+        aria-label={`Progresso do objetivo: ${fmtGoalPercent(grossCents, goalCents)}`}>
+        <div className="h-full rounded-full bg-[var(--amber)] transition-[width]"
+          style={{ width: `${Math.min(100, Math.max(0, pct))}%` }} />
+      </div>
+      <p className="mt-2 text-sm font-semibold">
+        <span className="num font-bold">{fmt(grossCents)}</span> de{" "}
+        <span className="num font-bold">{fmt(goalCents)}</span>
+        {missingCents > 0
+          ? <> · faltam <span className="num font-bold">{fmt(missingCents)}</span></>
+          : <> · meta atingida{missingCents < 0 && <> (sobram <span className="num font-bold">{fmt(-missingCents)}</span>)</>}</>}
+      </p>
+    </div>
+  );
+}
+/** Vencimento da caixinha: data exata (dd/mm/aaaa + dias restantes) ou,
+    em registros antigos só com mês, o nome do mês. */
+function maturityLabel(value: string): { main: string; detail: string | null } {
+  const parts = value.split("-").map(Number);
+  if (parts.length === 2) return { main: monthLabel(value), detail: null };
+  const [y = 1970, m = 1, d = 1] = parts;
+  const main = `${String(d).padStart(2, "0")}/${String(m).padStart(2, "0")}/${y}`;
+  const today = new Date();
+  const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  const days = Math.round((new Date(y, m - 1, d).getTime() - startOfToday.getTime()) / 86_400_000);
+  const detail = days === 0
+    ? "vence hoje"
+    : days > 0
+      ? `faltam ${days} ${days === 1 ? "dia" : "dias"}`
+      : `venceu há ${-days} ${days === -1 ? "dia" : "dias"}`;
+  return { main, detail };
+}
 function updatedLabel(iso: string) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
@@ -2434,13 +2488,23 @@ function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => void }) {
                       <dt className="font-semibold text-[var(--dim)]">Diferença</dt>
                       <dd className="num font-semibold">{fmt(c.grossCents - c.netCents)}</dd>
                     </div>
-                    {c.maturityMonth && (
+                    {c.maturityDate && (
                       <div className="flex items-baseline justify-between gap-2">
                         <dt className="font-semibold text-[var(--dim)]">Vencimento</dt>
-                        <dd className="font-bold">{monthLabel(c.maturityMonth)}</dd>
+                        <dd className="text-right font-bold">
+                          <span className="num">{maturityLabel(c.maturityDate).main}</span>
+                          {maturityLabel(c.maturityDate).detail && (
+                            <span className="block text-[11px] font-semibold text-[var(--dim)]">
+                              {maturityLabel(c.maturityDate).detail}
+                            </span>
+                          )}
+                        </dd>
                       </div>
                     )}
                   </dl>
+                  {c.goalCents !== null && c.goalCents > 0 && (
+                    <CaixinhaGoalProgress grossCents={c.grossCents} goalCents={c.goalCents} />
+                  )}
                   <p className="mt-3 text-[11px] font-semibold text-[var(--dim)]">{updatedLabel(c.updatedAt)}</p>
                 </article>
               ))}
@@ -2474,11 +2538,23 @@ function CaixinhaForm({ editing, onClose, onSaved }: {
   );
   const [gross, setGross] = useState(editing ? centsToInput(editing.grossCents) : "");
   const [net, setNet] = useState(editing ? centsToInput(editing.netCents) : "");
-  const [maturity, setMaturity] = useState(editing?.maturityMonth ?? "");
+  const [goal, setGoal] = useState(
+    editing?.goalCents !== null && editing?.goalCents !== undefined
+      ? centsToInput(editing.goalCents) : "",
+  );
+  const [maturity, setMaturity] = useState(
+    editing?.maturityDate
+      ? editing.maturityDate.length === 7
+        ? `${editing.maturityDate}-01` // registro antigo só com mês
+        : editing.maturityDate
+      : "",
+  );
   const [error, setError] = useState("");
 
   const grossCents = parseMoneyAllowZero(gross);
   const netCents = parseMoneyAllowZero(net);
+  const isGoalKind = kind === "Caixinha de objetivo/meta";
+  const goalCents = goal.trim() ? parseMoneyAllowZero(goal) : null;
 
   const save = useMutation({
     mutationFn: async () => {
@@ -2486,9 +2562,15 @@ function CaixinhaForm({ editing, onClose, onSaved }: {
       if (cdiPercent === undefined) throw new Error("Percentual do CDI inválido, por exemplo 115 ou 103,5.");
       if (grossCents === null) throw new Error("Informe o valor bruto, por exemplo 4.012,56.");
       if (netCents === null) throw new Error("Informe o valor líquido, por exemplo 4.001,18.");
+      if (isGoalKind && goal.trim() && (goalCents === null || goalCents <= 0)) {
+        throw new Error("Informe um valor de objetivo maior que zero, por exemplo 50.000,00.");
+      }
       const payload = {
         name: name.trim(), kind, cdiPercent, grossCents, netCents,
-        maturityMonth: maturity || null,
+        // O objetivo só vale para a caixinha de objetivo/meta; nos outros
+        // tipos o campo nem aparece e o valor vai limpo.
+        goalCents: isGoalKind ? goalCents : null,
+        maturityDate: maturity || null,
       };
       if (editing) {
         await api.updateCaixinha({ token, id: editing.id, ...payload });
@@ -2563,11 +2645,35 @@ function CaixinhaForm({ editing, onClose, onSaved }: {
             {netCents > grossCents && " — o líquido ficou maior que o bruto, confira os valores."}
           </p>
         )}
-        <label className={labelCls}>
-          Vencimento (opcional)
-          <input type="month" aria-label="Mês de vencimento" value={maturity}
-            onChange={(e) => setMaturity(e.target.value)} className={inputCls} />
-        </label>
+        {isGoalKind && (
+          <div>
+            <label className={labelCls}>
+              Valor do objetivo/meta (R$)
+              <input aria-label="Valor do objetivo/meta" value={goal} inputMode="decimal"
+                onChange={(e) => setGoal(e.target.value)}
+                placeholder="Ex.: 50.000,00" className={`${inputCls} num`} />
+            </label>
+            {grossCents !== null && goalCents !== null && goalCents > 0 && (
+              <p className="mt-2 rounded-xl bg-[var(--surface-alt)] px-3.5 py-2.5 text-sm font-semibold" aria-live="polite">
+                Você já tem <span className="num font-extrabold">{fmtGoalPercent(grossCents, goalCents)}</span> do objetivo
+                {goalCents > grossCents
+                  ? <> · faltam <span className="num font-extrabold">{fmt(goalCents - grossCents)}</span></>
+                  : " · meta atingida"}
+              </p>
+            )}
+          </div>
+        )}
+        <div>
+          <label className={labelCls}>
+            Data de vencimento (opcional)
+            <input type="date" aria-label="Data de vencimento" value={maturity}
+              onChange={(e) => setMaturity(e.target.value)} className={inputCls} />
+          </label>
+          <p className="mt-1.5 text-xs font-semibold text-[var(--dim)]">
+            Nem toda caixinha tem vencimento — deixe vazio se não tiver.
+            No RDB Planejado, coloque o dia exato.
+          </p>
+        </div>
         {error && <p role="alert" className="rounded-xl bg-[var(--surface-alt)] px-3.5 py-2.5 text-sm font-semibold text-[var(--expense)]">{error}</p>}
         <div className="flex gap-2 pt-1">
           <button type="button" onClick={onClose}

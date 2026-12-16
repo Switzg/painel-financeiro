@@ -59,7 +59,6 @@ export type CaixinhaKind =
   | "Caixinha Turbo"
   | "RDB imediato (100% do CDI)"
   | "RDB Planejado"
-  | "RDB Resgate Planejado"
   | "Caixinha de objetivo/meta"
   | "Outro";
 
@@ -67,7 +66,10 @@ export type CaixinhaOut = {
   id: number; name: string; kind: CaixinhaKind;
   cdiPercent: number | null;
   grossCents: number; netCents: number;
-  maturityMonth: string | null;
+  /** Valor do objetivo/meta (caixinha de objetivo), quando informado. */
+  goalCents: number | null;
+  /** Vencimento exato AAAA-MM-DD (registros antigos podem ter só AAAA-MM). */
+  maturityDate: string | null;
   updatedAt: string;
 };
 
@@ -197,7 +199,8 @@ export interface Actions {
     args: {
       token: string; name: string; kind: CaixinhaKind;
       cdiPercent?: number | null; grossCents: number; netCents: number;
-      maturityMonth?: string | null;
+      goalCents?: number | null;
+      maturityDate?: string | null;
     };
     result: { id: number };
   };
@@ -205,7 +208,8 @@ export interface Actions {
     args: {
       token: string; id: number; name: string; kind: CaixinhaKind;
       cdiPercent?: number | null; grossCents: number; netCents: number;
-      maturityMonth?: string | null;
+      goalCents?: number | null;
+      maturityDate?: string | null;
     };
     result: { ok: boolean };
   };
