@@ -628,6 +628,105 @@ async function validateCaixinhaLink(
   return cx.id;
 }
 
+
+/* ---------------- Melhorias: fatura, patrimônio, resumo, alertas ----------------
+   Fatura do cartão: ciclo entre fechamentos (dia configurado por conta);
+   soma as despesas no Cartão de Crédito com data dentro do ciclo.
+   Patrimônio: saldo acumulado do painel + caixinhas estimadas de hoje.
+   Resumo do mês e alertas são calculados dos mesmos dados do dashboard. */
+
+type CardConfigRow = {
+  userId: number; closingDay: number; dueDay: number;
+  limitCents: number | null; updatedAt: number;
+};
+function toCardConfigRow(r: Record<string, unknown>): CardConfigRow {
+  return {
+    userId: num(r.user_id), closingDay: num(r.closing_day),
+    dueDay: num(r.due_day), limitCents: numOrNull(r.limit_cents),
+    updatedAt: num(r.updated_at),
+  };
+}
+const ownCardConfig = (userId: number) =>
+  queryOne("SELECT * FROM card_configs WHERE user_id = ?", [userId], toCardConfigRow);
+
+/** Data AAAA-MM-DD com o dia limitado ao último dia do mês. */
+function clampedDate(year: number, month1: number, day: number): string {
+  const last = new Date(Date.UTC(year, month1, 0)).getUTCDate();
+  const d = Math.min(day, last);
+  return `${year}-${String(month1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
+function addDaysKey(key: string, delta: number): string {
+  const [y = 1970, m = 1, d = 1] = key.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d) + delta * 86_400_000);
+  return dt.toISOString().slice(0, 10);
+}
+function diffDaysKey(from: string, to: string): number {
+  const a = Date.parse(`${from}T00:00:00Z`);
+  const b = Date.parse(`${to}T00:00:00Z`);
+  return Math.round((b - a) / 86_400_000);
+}
+
+/** Ciclo atual da fatura: fecha no dia configurado; compras do dia
+    seguinte ao fechamento anterior até o fechamento entram nela. O
+    vencimento é o dia configurado do mês do fechamento (ou do mês
+    seguinte, se o dia de vencimento não passar do fechamento). */
+function cardCycle(closingDay: number, dueDay: number, todayKey: string) {
+  const [y = 1970, m = 1] = todayKey.split("-").map(Number);
+  let closeY = y, closeM = m;
+  let cycleEnd = clampedDate(closeY, closeM, closingDay);
+  if (todayKey > cycleEnd) {
+    closeM += 1;
+    if (closeM > 12) { closeM = 1; closeY += 1; }
+    cycleEnd = clampedDate(closeY, closeM, closingDay);
+  }
+  let prevY = closeY, prevM = closeM - 1;
+  if (prevM < 1) { prevM = 12; prevY -= 1; }
+  const cycleStart = addDaysKey(clampedDate(prevY, prevM, closingDay), 1);
+  let dueY = closeY, dueM = closeM;
+  let dueDate = clampedDate(dueY, dueM, dueDay);
+  if (dueDate <= cycleEnd) {
+    dueM += 1;
+    if (dueM > 12) { dueM = 1; dueY += 1; }
+    dueDate = clampedDate(dueY, dueM, dueDay);
+  }
+  return { cycleStart, cycleEnd, dueDate, daysToClose: diffDaysKey(todayKey, cycleEnd) };
+}
+
+/** Taxa mensal equivalente do CDI para um percentual da caixinha. */
+function monthlyCdiRate(cdi: CdiInfo, cdiPercent: number | null): number {
+  if (cdiPercent === null || cdiPercent <= 0) return 0;
+  return Math.pow(1 + cdi.dailyRate * (cdiPercent / 100), 252 / 12) - 1;
+}
+
+/** Aporte mensal (fim de cada mês) para sair de pv e chegar em goal em
+    n meses rendendo i ao mês. Zero se o rendimento sozinho já chega. */
+function monthlyAporteNeeded(pv: number, goal: number, i: number, n: number): number {
+  if (pv >= goal) return 0;
+  const fvPv = pv * Math.pow(1 + i, n);
+  if (fvPv >= goal) return 0;
+  if (i <= 0) return Math.ceil((goal - pv) / n);
+  return Math.ceil(((goal - fvPv) * i) / (Math.pow(1 + i, n) - 1));
+}
+
+/** Meses para atingir a meta com aporte mensal fixo (null = nunca). */
+function monthsToGoal(pv: number, goal: number, i: number, pmt: number): number | null {
+  if (pv >= goal) return 0;
+  if (pmt <= 0 && i <= 0) return null;
+  if (i <= 0) return Math.ceil((goal - pv) / pmt);
+  const numerator = goal * i + pmt;
+  const denominator = pv * i + pmt;
+  if (denominator <= 0) return null;
+  const n = Math.log(numerator / denominator) / Math.log(1 + i);
+  if (!Number.isFinite(n) || n < 0) return null;
+  return Math.ceil(n);
+}
+
+function addMonthsKey(key: string, delta: number): string {
+  const [y = 1970, m = 1, d = 1] = key.split("-").map(Number);
+  const total = (y * 12 + (m - 1)) + delta;
+  return clampedDate(Math.floor(total / 12), (total % 12) + 1, d);
+}
+
 /* ---------------- Ações ---------------- */
 
 type Handler = (args: never) => Promise<unknown>;
@@ -909,6 +1008,248 @@ export const actions: Record<string, Handler> = {
         saldo: totalReceitas - totalDespesas,
       };
 
+      /* ----- Resumo do mês, fatura, patrimônio, alertas e sugestões ----- */
+      const todayKey = saoPauloDateKey(Date.now());
+      const prevRows = allRows.filter(
+        (r) => r.date >= prevRange.start && r.date <= prevRange.end,
+      );
+      const catTotalsOf = (list: TxRow[]) => {
+        const map = new Map<number, number>();
+        for (const r of list) map.set(r.categoryId, (map.get(r.categoryId) ?? 0) + r.amountCents);
+        return map;
+      };
+      const prevCatTotals = catTotalsOf(prevRows);
+      const biggestExpenseRow = rows
+        .filter((r) => r.type === "despesa")
+        .sort((a, b) => b.amountCents - a.amountCents)[0];
+      let topGrowth: {
+        categoryId: number; name: string; color: string;
+        currentCents: number; previousCents: number;
+        deltaCents: number; deltaPct: number | null;
+      } | null = null;
+      for (const [categoryId, t] of totals) {
+        const cat = catById.get(categoryId);
+        if (!cat || cat.type !== "despesa") continue;
+        const prev = prevCatTotals.get(categoryId) ?? 0;
+        const delta = t.totalCents - prev;
+        if (delta <= 0) continue;
+        if (!topGrowth || delta > topGrowth.deltaCents) {
+          topGrowth = {
+            categoryId, name: cat.name, color: cat.color,
+            currentCents: t.totalCents, previousCents: prev, deltaCents: delta,
+            deltaPct: prev > 0 ? Math.round((delta / prev) * 100) : null,
+          };
+        }
+      }
+      const investimentosIds = new Set(
+        cats.filter((c) => isInvestimentos(c)).map((c) => c.id),
+      );
+      let aporteCents = 0, resgateCents = 0;
+      for (const r of rows) {
+        if (r.status !== "pago" || !investimentosIds.has(r.categoryId)) continue;
+        if (r.type === "despesa") aporteCents += r.amountCents;
+        else resgateCents += r.amountCents;
+      }
+      const monthSummary = {
+        receitas: summary.receitas, despesas: summary.despesas, saldo: summary.saldo,
+        biggestExpense: biggestExpenseRow ? {
+          description: biggestExpenseRow.description
+            || catById.get(biggestExpenseRow.categoryId)?.name || "Despesa",
+          categoryName: catById.get(biggestExpenseRow.categoryId)?.name ?? "Sem categoria",
+          amountCents: biggestExpenseRow.amountCents, date: biggestExpenseRow.date,
+        } : null,
+        topGrowthCategory: topGrowth,
+        aporteCents, resgateCents,
+        investedCents: aporteCents - resgateCents,
+      };
+
+      // Fatura do cartão de crédito no ciclo atual (config por conta).
+      const cardConfig = await ownCardConfig(user.id);
+      const cycle = cardConfig
+        ? cardCycle(cardConfig.closingDay, cardConfig.dueDay, todayKey)
+        : null;
+      let invoiceTotal = 0, invoiceCount = 0;
+      if (cycle) {
+        const inv = await queryOne(
+          `SELECT COALESCE(SUM(amount_cents), 0) AS total, count(*) AS n
+           FROM transactions
+           WHERE user_id = ? AND type = 'despesa'
+             AND payment_method = 'Cartão de Crédito'
+             AND date >= ? AND date <= ?`,
+          [user.id, cycle.cycleStart, cycle.cycleEnd],
+          (r) => ({ total: num(r.total), n: num(r.n) }),
+        );
+        invoiceTotal = inv?.total ?? 0;
+        invoiceCount = inv?.n ?? 0;
+      }
+      const cardInvoice = {
+        configured: cardConfig !== null,
+        closingDay: cardConfig?.closingDay ?? null,
+        dueDay: cardConfig?.dueDay ?? null,
+        limitCents: cardConfig?.limitCents ?? null,
+        cycleStart: cycle?.cycleStart ?? null,
+        cycleEnd: cycle?.cycleEnd ?? null,
+        dueDate: cycle?.dueDate ?? null,
+        daysToClose: cycle?.daysToClose ?? null,
+        nearClosing: cycle !== null && cycle.daysToClose <= 3,
+        totalCents: invoiceTotal,
+        count: invoiceCount,
+        usagePct: cardConfig?.limitCents
+          ? Math.round((invoiceTotal / cardConfig.limitCents) * 100) : null,
+      };
+
+      // Caixinhas estimadas (patrimônio e alerta de vencimento).
+      const caixinhaRows = await query(
+        "SELECT * FROM caixinhas WHERE user_id = ? ORDER BY id ASC",
+        [user.id], toCaixinhaRow,
+      );
+      const cdi = await fetchCdi();
+      const caixinhasEstimated = caixinhaRows.reduce(
+        (sum, r) => sum + projectCaixinha(r, cdi, todayKey).estimatedGrossCents, 0,
+      );
+      // Evolução simples do patrimônio: saldo acumulado do painel no fim
+      // de cada um dos últimos 6 meses (até o mês aberto) + caixinhas
+      // estimadas de hoje (valor atual, sem histórico de caixinha).
+      const monthlyRows = await query(
+        `SELECT substr(date, 1, 7) AS month, type,
+                COALESCE(SUM(amount_cents), 0) AS total
+         FROM transactions
+         WHERE user_id = ? AND status = 'pago'
+         GROUP BY month, type ORDER BY month ASC`,
+        [user.id],
+        (r) => ({ month: String(r.month), type: String(r.type), total: num(r.total) }),
+      );
+      const netByMonth = new Map<string, number>();
+      for (const r of monthlyRows) {
+        netByMonth.set(r.month, (netByMonth.get(r.month) ?? 0)
+          + (r.type === "receita" ? r.total : -r.total));
+      }
+      const patrimonyEvolution = Array.from({ length: 6 }, (_, i) => {
+        const m = shiftMonth(args.month, i - 5);
+        let cumulative = 0;
+        for (const [mm, net] of netByMonth) if (mm <= m) cumulative += net;
+        return {
+          month: m,
+          panelBalanceCents: cumulative,
+          caixinhasCents: caixinhasEstimated,
+          totalCents: cumulative + caixinhasEstimated,
+        };
+      });
+      const patrimony = {
+        panelBalanceCents: totalBalance.saldo,
+        caixinhasCents: caixinhasEstimated,
+        totalCents: totalBalance.saldo + caixinhasEstimated,
+        evolution: patrimonyEvolution,
+      };
+
+      // Alertas: orçamento perto/estourado no mês aberto, vencimento de
+      // RDB Planejado próximo e contas a pagar vencidas/vencendo.
+      type AlertOut = {
+        id: string; kind: string; severity: "info" | "warn" | "danger";
+        title: string; detail: string;
+      };
+      const alerts: AlertOut[] = [];
+      for (const cat of cats) {
+        if (cat.type !== "despesa") continue;
+        const budget = budgetByCat.get(cat.id);
+        if (!budget) continue;
+        const spent = totals.get(cat.id)?.totalCents ?? 0;
+        const pct = Math.round((spent / budget) * 100);
+        if (spent > budget) {
+          alerts.push({
+            id: `orcamento-estourado-${cat.id}-${args.month}`, kind: "orcamento",
+            severity: "danger",
+            title: `Orçamento de ${cat.name} estourado`,
+            detail: `${pct}% da meta do mês já foi usado.`,
+          });
+        } else if (pct >= 80) {
+          alerts.push({
+            id: `orcamento-perto-${cat.id}-${args.month}`, kind: "orcamento",
+            severity: "warn",
+            title: `Orçamento de ${cat.name} perto do limite`,
+            detail: `${pct}% da meta do mês já foi usado.`,
+          });
+        }
+      }
+      for (const cx of caixinhaRows) {
+        if (!cx.maturityDate || cx.maturityDate.length !== 10) continue;
+        const days = diffDaysKey(todayKey, cx.maturityDate);
+        if (days < 0) {
+          alerts.push({
+            id: `rdb-vencido-${cx.id}-${cx.maturityDate}`, kind: "vencimento",
+            severity: "danger",
+            title: `Caixinha ${cx.name} venceu`,
+            detail: `Venceu há ${-days} ${days === -1 ? "dia" : "dias"} — confira o resgate no banco.`,
+          });
+        } else if (days <= 90) {
+          alerts.push({
+            id: `rdb-vencendo-${cx.id}-${cx.maturityDate}`, kind: "vencimento",
+            severity: days <= 30 ? "warn" : "info",
+            title: `Caixinha ${cx.name} vence em breve`,
+            detail: days === 0 ? "Vence hoje." : `Faltam ${days} ${days === 1 ? "dia" : "dias"} para o vencimento.`,
+          });
+        }
+      }
+      for (const t of upcomingRows) {
+        if (t.type !== "despesa") continue;
+        const days = diffDaysKey(todayKey, t.date);
+        if (days < 0) {
+          alerts.push({
+            id: `pagar-vencida-${t.id}-${t.date}`, kind: "a-pagar",
+            severity: "danger",
+            title: `Conta vencida: ${t.description || catById.get(t.categoryId)?.name || "despesa"}`,
+            detail: `Venceu há ${-days} ${days === -1 ? "dia" : "dias"}.`,
+          });
+        } else if (days <= 7) {
+          alerts.push({
+            id: `pagar-vencendo-${t.id}-${t.date}`, kind: "a-pagar",
+            severity: "warn",
+            title: `Conta a pagar: ${t.description || catById.get(t.categoryId)?.name || "despesa"}`,
+            detail: days === 0 ? "Vence hoje." : `Vence em ${days} ${days === 1 ? "dia" : "dias"}.`,
+          });
+        }
+      }
+      if (cardInvoice.nearClosing && cardInvoice.totalCents > 0) {
+        alerts.push({
+          id: `fatura-fechando-${cardInvoice.cycleEnd}`, kind: "fatura",
+          severity: "info",
+          title: "Fatura do cartão fechando",
+          detail: cardInvoice.daysToClose === 0
+            ? "A fatura fecha hoje."
+            : `A fatura fecha em ${cardInvoice.daysToClose} ${cardInvoice.daysToClose === 1 ? "dia" : "dias"}.`,
+        });
+      }
+
+      // Sugestões por descrição conhecida: categoria e forma de pagamento
+      // mais usados para cada descrição do histórico da conta.
+      const suggestionRows = await query(
+        `SELECT description, type, category_id, payment_method, card_label,
+                count(*) AS n
+         FROM transactions
+         WHERE user_id = ? AND trim(description) <> ''
+         GROUP BY lower(trim(description)), type, category_id,
+                  payment_method, card_label
+         ORDER BY n DESC LIMIT 400`,
+        [user.id],
+        (r) => ({
+          description: String(r.description), type: String(r.type),
+          categoryId: num(r.category_id),
+          paymentMethod: (PAYMENT_METHODS as readonly string[])
+            .includes(String(r.payment_method))
+            ? (r.payment_method as PaymentMethod) : null,
+          cardLabel: r.card_label ? String(r.card_label) : null,
+          count: num(r.n),
+        }),
+      );
+      const bestSuggestion = new Map<string, (typeof suggestionRows)[number]>();
+      for (const r of suggestionRows) {
+        const key = `${r.type}:${r.description.trim().toLowerCase()}`;
+        if (!bestSuggestion.has(key)) bestSuggestion.set(key, r);
+      }
+      const descriptionSuggestions = [...bestSuggestion.values()]
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 200);
+
       return {
         readOnly,
         ownerName: user.name,
@@ -945,6 +1286,11 @@ export const actions: Record<string, Handler> = {
         },
         totalCount,
         totalBalance,
+        monthSummary,
+        cardInvoice,
+        patrimony,
+        alerts,
+        descriptionSuggestions,
       };
     },
   ),
@@ -1520,8 +1866,58 @@ export const actions: Record<string, Handler> = {
       );
       const cdi = await fetchCdi();
       const today = saoPauloDateKey(Date.now());
+      // Ritmo de aportes: média mensal dos aportes vinculados pagos nos
+      // últimos 6 meses (despesa de Investimentos com caixinha_id).
+      const paceRows = await query(
+        `SELECT caixinha_id, COALESCE(SUM(amount_cents), 0) AS total,
+                count(*) AS n, MIN(date) AS first_date
+         FROM transactions
+         WHERE user_id = ? AND type = 'despesa' AND status = 'pago'
+           AND caixinha_id IS NOT NULL AND date >= ?
+         GROUP BY caixinha_id`,
+        [user.id, addMonthsKey(today, -6)],
+        (r) => ({
+          caixinhaId: num(r.caixinha_id), total: num(r.total),
+          n: num(r.n), firstDate: r.first_date ? String(r.first_date) : null,
+        }),
+      );
+      const paceByCaixinha = new Map(paceRows.map((r) => [r.caixinhaId, r]));
       const caixinhas = rows.map((r) => {
         const p = projectCaixinha(r, cdi, today);
+        const i = monthlyCdiRate(cdi, r.cdiPercent);
+        // Projeção só com rendimento (sem aportes novos): 6/12/24 meses.
+        const projection = {
+          months6Cents: Math.round(p.estimatedGrossCents * Math.pow(1 + i, 6)),
+          months12Cents: Math.round(p.estimatedGrossCents * Math.pow(1 + i, 12)),
+          months24Cents: Math.round(p.estimatedGrossCents * Math.pow(1 + i, 24)),
+        };
+        // Plano da meta: aporte mensal para 12/24/36 meses contando o
+        // rendimento, e data estimada mantendo o ritmo atual de aportes.
+        let goalPlan: {
+          monthlyAporte12Cents: number; monthlyAporte24Cents: number;
+          monthlyAporte36Cents: number; paceMonthlyCents: number | null;
+          estimatedMonths: number | null; estimatedGoalDate: string | null;
+        } | null = null;
+        if (r.goalCents !== null && r.goalCents > 0) {
+          const pace = paceByCaixinha.get(r.id);
+          const paceMonthlyCents = pace && pace.total > 0
+            ? Math.round(pace.total / 6) : null;
+          const estimatedMonths = paceMonthlyCents !== null
+            ? monthsToGoal(p.estimatedGrossCents, r.goalCents, i, paceMonthlyCents)
+            : null;
+          goalPlan = {
+            monthlyAporte12Cents: monthlyAporteNeeded(
+              p.estimatedGrossCents, r.goalCents, i, 12),
+            monthlyAporte24Cents: monthlyAporteNeeded(
+              p.estimatedGrossCents, r.goalCents, i, 24),
+            monthlyAporte36Cents: monthlyAporteNeeded(
+              p.estimatedGrossCents, r.goalCents, i, 36),
+            paceMonthlyCents,
+            estimatedMonths,
+            estimatedGoalDate: estimatedMonths !== null
+              ? addMonthsKey(today, estimatedMonths) : null,
+          };
+        }
         return {
           id: r.id, name: r.name, kind: r.kind, cdiPercent: r.cdiPercent,
           // Valores informados pelo dono (base da projeção e do formulário).
@@ -1535,6 +1931,8 @@ export const actions: Record<string, Handler> = {
           goalCents: r.goalCents,
           maturityDate: r.maturityDate,
           updatedAt: new Date(r.updatedAt).toISOString(),
+          projection,
+          goalPlan,
         };
       });
       const grossCents = caixinhas.reduce((s, c) => s + c.estimatedGrossCents, 0);
@@ -1569,7 +1967,44 @@ export const actions: Record<string, Handler> = {
           diffCents: informedGrossCents - informedNetCents,
         },
         panelBalanceCents,
+        // Projeção do total só com rendimento (sem aportes novos).
+        projectionTotals: {
+          months6Cents: caixinhas.reduce((sum, c) => sum + c.projection.months6Cents, 0),
+          months12Cents: caixinhas.reduce((sum, c) => sum + c.projection.months12Cents, 0),
+          months24Cents: caixinhas.reduce((sum, c) => sum + c.projection.months24Cents, 0),
+        },
       };
+    },
+  ),
+
+  /* Configuração da fatura do cartão (fechamento, vencimento e limite),
+     por conta. Só o dono logado altera; a leitura pública mostra a
+     fatura calculada no dashboard, sem expor nada além disso. */
+  setCardConfig: defineAction(
+    z.object({
+      token: tokenField,
+      closingDay: z.number().int().min(1, "Dia de fechamento inválido.")
+        .max(31, "Dia de fechamento inválido."),
+      dueDay: z.number().int().min(1, "Dia de vencimento inválido.")
+        .max(31, "Dia de vencimento inválido."),
+      limitCents: z.number().int().positive("Informe um limite maior que zero.")
+        .nullable().optional(),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const now = Date.now();
+      await exec(
+        `INSERT INTO card_configs
+           (user_id, closing_day, due_day, limit_cents, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           closing_day = excluded.closing_day,
+           due_day = excluded.due_day,
+           limit_cents = excluded.limit_cents,
+           updated_at = excluded.updated_at`,
+        [user.id, args.closingDay, args.dueDay, args.limitCents ?? null, now, now],
+      );
+      return { ok: true };
     },
   ),
 

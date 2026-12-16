@@ -101,6 +101,16 @@ const SCHEMA_STATEMENTS = [
     updated_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_caixinhas_user ON caixinhas(user_id, id)`,
+  // Configuração da fatura do cartão de crédito por conta: dia de
+  // fechamento, dia de vencimento e limite (opcional).
+  `CREATE TABLE IF NOT EXISTS card_configs (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id),
+    closing_day INTEGER NOT NULL,
+    due_day INTEGER NOT NULL,
+    limit_cents INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
 ];
 
 // Colunas acrescentadas depois da primeira versão: em bancos que já
