@@ -1,13 +1,14 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  ArrowDownRight, ArrowUpRight, Bell, CalendarClock, Check, ChevronLeft, ChevronRight,
-  CreditCard, Download, Eye, EyeOff, Gauge, Landmark, Lock, LogOut, Pencil, PiggyBank,
-  Plus, Receipt, Repeat, Search, Sparkles,
+  ArrowDownRight, ArrowUpRight, Bell, CalendarClock, CalendarRange, Check, ChevronLeft, ChevronRight,
+  CreditCard, Download, Eye, EyeOff, FileText, Gauge, Landmark, Lock, LogOut, Pencil, PiggyBank,
+  Plus, Printer, Receipt, Repeat, Search, Sparkles, Trophy, Zap,
   LayoutGrid, ShieldCheck, SlidersHorizontal, Target, Trash2, TrendingDown, TrendingUp,
   Upload, UserPlus, Users, Wallet, X,
 } from "lucide-react";
-import { api, type ApiResponse, type CaixinhaKind, type CaixinhaOut, type CardInvoiceOut, type ImportEntry, type PaymentMethod } from "./api";
+import { api, type ApiResponse, type CaixinhaKind, type CaixinhaOut, type CardInvoiceOut, type ImportEntry, type PaymentMethod, type YearReviewOut } from "./api";
+import { parseQuickEntry, type QuickEntryResult } from "./quickEntry";
 
 // Limites dos campos, espelhando a validação do servidor (api/index.ts).
 const FIELDS = {
@@ -165,7 +166,7 @@ function Panel() {
   const { token, user, logout, requireLogin } = useAuth();
   usePrivacy(); // re-renderiza a árvore quando o olho alterna (fmt lê a flag)
   const readOnly = !user;
-  const [view, setView] = useState<"painel" | "caixinhas" | "admin">("painel");
+  const [view, setView] = useState<"painel" | "caixinhas" | "ano" | "admin">("painel");
   const queryClient = useQueryClient();
   const [month, setMonth] = useState(currentMonth());
   const [formOpen, setFormOpen] = useState(false);
@@ -174,6 +175,9 @@ function Panel() {
   const [exportOpen, setExportOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [formInitial, setFormInitial] = useState<QuickEntryResult | null>(null);
   const [actionsOpen, setActionsOpen] = useState(false);
   const [notice, setNotice] = useState("");
   const [search, setSearch] = useState("");
@@ -260,7 +264,8 @@ function Panel() {
 
   // Escrita exige login: visitante que tenta lançar/editar/excluir/
   // baixar/exportar cai na tela de entrada, sem perder o painel de vista.
-  const openAdd = () => { if (readOnly) { requireLogin(); return; } setEditing(null); setFormOpen(true); };
+  const openAdd = () => { if (readOnly) { requireLogin(); return; } setEditing(null); setFormInitial(null); setFormOpen(true); };
+  const openQuick = () => { if (readOnly) { requireLogin(); return; } setQuickOpen(true); };
   const openEdit = (tx: Tx) => { if (readOnly) { requireLogin(); return; } setEditing(tx); setFormOpen(true); };
   const openDelete = (tx: Tx) => { if (readOnly) { requireLogin(); return; } setDeleting(tx); };
   const openExport = () => { if (readOnly) { requireLogin(); return; } setExportOpen(true); };
@@ -328,9 +333,14 @@ function Panel() {
             className={`inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-full px-4 py-2 sm:flex-none ${view === "caixinhas" ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--dim)]"}`}>
             <PiggyBank size={16} /> Caixinhas
           </button>
+          <button type="button" onClick={() => setView("ano")} aria-pressed={view === "ano"}
+            className={`inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-full px-4 py-2 sm:flex-none ${view === "ano" ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--dim)]"}`}>
+            <CalendarRange size={16} /> Ano em revista
+          </button>
         </nav>
         {view === "admin" && user?.role === "admin" && <AdminPanel showNotice={showNotice} />}
         {view === "caixinhas" && <CaixinhasPage showNotice={showNotice} />}
+        {view === "ano" && <YearReviewPage onPickMonth={(m) => { changeMonth(m); setView("painel"); }} />}
         {view === "painel" && dash.isPending && <p className="py-16 text-center text-sm text-[var(--dim)]">Carregando seu painel…</p>}
         {view === "painel" && dash.error && (
           <div className="card mt-8 p-5 text-center">
@@ -523,6 +533,7 @@ function Panel() {
       {formOpen && data && (
         <TransactionForm
           month={month} categories={data.categories} editing={editing}
+          initial={editing ? null : formInitial}
           suggestions={data.descriptionSuggestions}
           onClose={() => setFormOpen(false)}
           onSaved={(msg) => { setFormOpen(false); invalidate(); showNotice(msg); }}
@@ -543,12 +554,29 @@ function Panel() {
         <ActionsModal
           user={user} view={view}
           onClose={() => setActionsOpen(false)}
+          onQuick={() => { setActionsOpen(false); openQuick(); }}
+          onReport={() => { setActionsOpen(false); setReportOpen(true); }}
           onImport={() => { setActionsOpen(false); openImport(); }}
           onBulkDelete={() => { setActionsOpen(false); openBulkDelete(); }}
           onExport={() => { setActionsOpen(false); openExport(); }}
           onAdmin={() => { setActionsOpen(false); setView(view === "admin" ? "painel" : "admin"); }}
           onLogout={() => { setActionsOpen(false); logout(); }}
         />
+      )}
+      {quickOpen && data && (
+        <QuickEntryDialog
+          categories={data.categories} suggestions={data.descriptionSuggestions}
+          onClose={() => setQuickOpen(false)}
+          onReview={(parsed) => {
+            setQuickOpen(false);
+            setEditing(null);
+            setFormInitial(parsed);
+            setFormOpen(true);
+          }}
+        />
+      )}
+      {reportOpen && (
+        <ReportDialog month={month} onClose={() => setReportOpen(false)} />
       )}
       {bulkDeleteOpen && data && (
         <BulkDeleteDialog categories={data.categories} onClose={() => setBulkDeleteOpen(false)}
@@ -1706,8 +1734,9 @@ function CategoriesPanel({ categories, onChanged, showNotice }: {
    visíveis (Novo lançamento, abas e Entrar); o resto vive aqui, agrupado.
    Permissões iguais às de antes — visitante que tenta escrever cai no
    login pelas mesmas funções openImport/openBulkDelete/openExport. */
-function ActionsModal({ user, view, onClose, onImport, onBulkDelete, onExport, onAdmin, onLogout }: {
-  user: AuthUser; view: "painel" | "caixinhas" | "admin"; onClose: () => void;
+function ActionsModal({ user, view, onClose, onQuick, onReport, onImport, onBulkDelete, onExport, onAdmin, onLogout }: {
+  user: AuthUser; view: "painel" | "caixinhas" | "ano" | "admin"; onClose: () => void;
+  onQuick: () => void; onReport: () => void;
   onImport: () => void; onBulkDelete: () => void; onExport: () => void;
   onAdmin: () => void; onLogout: () => void;
 }) {
@@ -1719,6 +1748,14 @@ function ActionsModal({ user, view, onClose, onImport, onBulkDelete, onExport, o
       <div className="space-y-5">
         <div className="space-y-2">
           <p className={group}>Lançamentos</p>
+          <button type="button" onClick={onQuick} className={item}>
+            <Zap size={18} className="shrink-0 text-[var(--amber)]" />
+            <span>Lançamento rápido por texto<span className={hint}>Digite “99 food 45,90 pix” e o painel preenche o formulário</span></span>
+          </button>
+          <button type="button" onClick={onReport} className={item}>
+            <FileText size={18} className="shrink-0 text-[var(--amber)]" />
+            <span>Relatório para imprimir (PDF)<span className={hint}>Resumo do mês ou do ano, categorias, caixinhas e faturas</span></span>
+          </button>
           <button type="button" onClick={onImport} className={item}>
             <Upload size={18} className="shrink-0 text-[var(--amber)]" />
             <span>Importar lançamentos<span className={hint}>Arquivo JSON com seu histórico; reimportar atualiza sem duplicar</span></span>
@@ -1781,31 +1818,42 @@ function Modal({ title, onClose, wide = false, children }: { title: string; onCl
   );
 }
 
-function TransactionForm({ month, categories, editing, suggestions, onClose, onSaved }: {
+function TransactionForm({ month, categories, editing, initial = null, suggestions, onClose, onSaved }: {
   month: string; categories: Category[]; editing: Tx | null;
+  /** Pré-preenchimento do lançamento rápido por texto (editável). */
+  initial?: QuickEntryResult | null;
   suggestions: Dashboard["descriptionSuggestions"];
   onClose: () => void; onSaved: (msg: string) => void;
 }) {
   const { token } = useAuth();
-  const [type, setType] = useState<TxType>(editing?.type ?? "despesa");
-  const [amount, setAmount] = useState(editing ? centsToInput(editing.amountCents) : "");
-  const [date, setDate] = useState(editing?.date ?? (month === currentMonth() ? todayStr() : `${month}-01`));
-  const [categoryId, setCategoryId] = useState<number | null>(editing?.categoryId ?? null);
-  const [description, setDescription] = useState(editing?.description ?? "");
+  const [type, setType] = useState<TxType>(editing?.type ?? initial?.type ?? "despesa");
+  const [amount, setAmount] = useState(
+    editing ? centsToInput(editing.amountCents)
+      : initial?.amountCents ? centsToInput(initial.amountCents) : "");
+  const [date, setDate] = useState(editing?.date ?? initial?.date
+    ?? (month === currentMonth() ? todayStr() : `${month}-01`));
+  const [categoryId, setCategoryId] = useState<number | null>(
+    editing?.categoryId ?? initial?.categoryId ?? null);
+  const [description, setDescription] = useState(editing?.description ?? initial?.description ?? "");
   const [recurring, setRecurring] = useState(editing?.recurring ?? false);
-  const [status, setStatus] = useState<TxStatus>(editing?.status ?? "pago");
+  const [status, setStatus] = useState<TxStatus>(editing?.status ?? initial?.status ?? "pago");
   const [parcelado, setParcelado] = useState(false);
   const [installments, setInstallments] = useState(2);
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod | "">(editing?.paymentMethod ?? "");
-  const [cardLabel, setCardLabel] = useState(editing?.cardLabel ?? "");
-  const [caixinhaId, setCaixinhaId] = useState<number | null>(editing?.caixinhaId ?? null);
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod | "">(
+    editing?.paymentMethod ?? initial?.paymentMethod ?? "");
+  const [cardLabel, setCardLabel] = useState(editing?.cardLabel ?? initial?.cardLabel ?? "");
+  const [caixinhaId, setCaixinhaId] = useState<number | null>(
+    editing?.caixinhaId ?? initial?.caixinhaId ?? null);
   const [error, setError] = useState("");
   // Sugestão automática: ao digitar uma descrição conhecida, categoria e
   // forma de pagamento mais usadas são preenchidas — sem sobrescrever o
   // que a pessoa já escolheu na mão neste formulário.
-  const [categoryTouched, setCategoryTouched] = useState(editing !== null);
-  const [paymentTouched, setPaymentTouched] = useState(editing !== null);
-  const [suggestionHint, setSuggestionHint] = useState("");
+  const [categoryTouched, setCategoryTouched] = useState(editing !== null || initial !== null);
+  const [paymentTouched, setPaymentTouched] = useState(editing !== null || initial !== null);
+  const [suggestionHint, setSuggestionHint] = useState(
+    initial && initial.detected.length
+      ? `Detectado do texto: ${initial.detected.join(" · ")}. Confira e ajuste se precisar.`
+      : "");
   const normalizeDesc = (v: string) =>
     v.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
   const applySuggestion = (rawDescription: string, forType: TxType) => {
@@ -2954,6 +3002,552 @@ function dateKeyLabel(key: string) {
 }
 const fmtRate = (v: number, digits: number) =>
   `${v.toLocaleString("pt-BR", { minimumFractionDigits: digits, maximumFractionDigits: digits })}%`;
+
+/* ---------- Ano em revista, relatório imprimível e lançamento rápido ---------- */
+
+function YearReviewPage({ onPickMonth }: { onPickMonth: (month: string) => void }) {
+  const { token, user } = useAuth();
+  usePrivacy();
+  const [year, setYear] = useState(() => new Date().getFullYear());
+  const query = useQuery({
+    queryKey: ["year-review", user?.id ?? "publico", year],
+    queryFn: () => api.getYearReview(token ? { token, year } : { year }),
+  });
+  const data: YearReviewOut | undefined = query.data;
+  const maxBar = Math.max(1, ...(data?.months.flatMap((m) => [m.receitas, m.despesas]) ?? [1]));
+  const stat = (label: string, cents: number, cls = "") => (
+    <div className="min-w-0 rounded-2xl bg-[var(--surface-alt)] px-4 py-3">
+      <p className="text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">{label}</p>
+      <p className={`num mt-0.5 break-words text-xl font-semibold sm:text-2xl ${cls}`}>{fmt(cents)}</p>
+    </div>
+  );
+  const ranking = (
+    title: string,
+    items: YearReviewOut["topExpenseCategories"],
+    cls: string,
+  ) => (
+    <section aria-label={title} className="card min-w-0 p-4 sm:p-5">
+      <h3 className="text-base font-black tracking-tight">{title}</h3>
+      {items.length === 0 ? (
+        <p className="py-4 text-sm text-[var(--dim)]">Nada por aqui neste ano.</p>
+      ) : (
+        <ul className="mt-3 space-y-2.5">
+          {items.map((c) => (
+            <li key={c.categoryId}>
+              <span className="flex items-baseline gap-2 text-sm">
+                <span className="h-2.5 w-2.5 shrink-0 translate-y-px rounded-full" style={{ background: c.color }} aria-hidden />
+                <span className="min-w-0 flex-1 truncate font-bold">{c.name}</span>
+                <span className="num text-xs text-[var(--dim)]">{c.sharePct}% · {c.count}x</span>
+                <span className={`num font-semibold ${cls}`}>{fmt(c.totalCents)}</span>
+              </span>
+              <span className="ml-[18px] mt-1 block h-1.5 overflow-hidden rounded-full bg-[var(--surface-alt)]">
+                <span className="block h-full rounded-full"
+                  style={{ width: `${items[0] ? (c.totalCents / items[0].totalCents) * 100 : 0}%`, background: c.color }} />
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+
+  return (
+    <section aria-label="Ano em revista">
+      <div className="flex flex-wrap items-center gap-3">
+        <div>
+          <h2 className="inline-flex items-center gap-2 text-xl font-black tracking-tight">
+            <CalendarRange size={22} className="text-[var(--amber)]" /> Ano em revista
+          </h2>
+          <p className="text-sm text-[var(--dim)]">
+            {data?.readOnly
+              ? `Fechamento do ano de ${data.ownerName} · visualização pública, somente leitura`
+              : "O fechamento do seu ano: ganho, gasto, investido e os destaques."}
+          </p>
+        </div>
+        <label className="ml-auto inline-flex items-center gap-2 text-sm font-extrabold">
+          Ano
+          <select aria-label="Ano da revista" value={year}
+            onChange={(e) => setYear(Number(e.target.value))}
+            className="min-h-11 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-2 outline-none">
+            {(data?.availableYears ?? [year]).map((y) => (
+              <option key={y} value={y}>{y}</option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      {query.isPending && <p className="py-16 text-center text-sm text-[var(--dim)]">Montando a revista do ano…</p>}
+      {query.error && (
+        <div className="card mt-6 p-5 text-center">
+          <p className="font-semibold">Não foi possível carregar o ano em revista.</p>
+          <button type="button" onClick={() => query.refetch()} className="mt-3 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-bold text-[var(--on-accent)]">
+            Tentar de novo
+          </button>
+        </div>
+      )}
+
+      {data && (
+        <>
+          <div className="hero-panel mt-6 overflow-hidden rounded-[calc(var(--radius)+8px)] shadow-lg">
+            <div className="px-4 py-6 sm:px-8 sm:py-7">
+              <p className="text-xs font-extrabold uppercase tracking-[0.16em] opacity-75">
+                Saldo realizado de {data.year}
+              </p>
+              <p className="num mt-1 break-words text-4xl font-semibold leading-none min-[420px]:text-[2.6rem] sm:text-5xl">
+                {fmt(data.totals.saldo)}
+              </p>
+              <p className="mt-2 text-sm font-semibold opacity-90">
+                {data.totals.count} lançamentos em {data.activeMonths}{" "}
+                {data.activeMonths === 1 ? "mês com movimento" : "meses com movimento"}
+                {(data.totals.pendingReceitas > 0 || data.totals.pendingDespesas > 0) && (
+                  <> · pendente: a receber {fmt(data.totals.pendingReceitas)} · a pagar {fmt(data.totals.pendingDespesas)}</>
+                )}
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+            {stat("Entrou no ano", data.totals.receitas, "text-[var(--income)]")}
+            {stat("Saiu no ano", data.totals.despesas, "text-[var(--expense)]")}
+            {stat("Investido líquido", data.totals.investedCents)}
+            {stat("Média de saldo/mês", data.averages.saldo,
+              data.averages.saldo < 0 ? "text-[var(--expense)]" : "text-[var(--income)]")}
+          </div>
+          <p className="mt-2 text-xs font-semibold text-[var(--dim)]">
+            Médias por mês com movimento: entrou {fmt(data.averages.receitas)} ·
+            saiu {fmt(data.averages.despesas)} · investido {fmt(data.averages.investedCents)}.
+            Aportes {fmt(data.totals.aporteCents)} e resgates {fmt(data.totals.resgateCents)} no ano.
+          </p>
+
+          <div className="mt-4 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+            <section aria-label="Melhor e pior mês" className="card min-w-0 p-4 sm:p-5">
+              <h3 className="inline-flex items-center gap-2 text-base font-black tracking-tight">
+                <Trophy size={17} className="text-[var(--amber)]" /> Melhor e pior mês
+              </h3>
+              {data.bestMonth && data.worstMonth ? (
+                <div className="mt-3 space-y-3 text-sm">
+                  <p>
+                    <span className="font-extrabold capitalize">{monthLabel(data.bestMonth.month)}</span>
+                    <span className="num block font-semibold text-[var(--income)]">{fmt(data.bestMonth.saldo)}</span>
+                    <span className="text-xs font-semibold text-[var(--dim)]">maior saldo do ano</span>
+                  </p>
+                  <p>
+                    <span className="font-extrabold capitalize">{monthLabel(data.worstMonth.month)}</span>
+                    <span className={`num block font-semibold ${data.worstMonth.saldo < 0 ? "text-[var(--expense)]" : "text-[var(--income)]"}`}>
+                      {fmt(data.worstMonth.saldo)}
+                    </span>
+                    <span className="text-xs font-semibold text-[var(--dim)]">menor saldo do ano</span>
+                  </p>
+                </div>
+              ) : <p className="py-4 text-sm text-[var(--dim)]">Sem movimento neste ano.</p>}
+            </section>
+
+            <section aria-label="Categorias campeãs" className="card min-w-0 p-4 sm:p-5">
+              <h3 className="inline-flex items-center gap-2 text-base font-black tracking-tight">
+                <Sparkles size={17} className="text-[var(--amber)]" /> Categorias campeãs
+              </h3>
+              <div className="mt-3 space-y-3 text-sm">
+                {data.championExpenseCategory && (
+                  <p>
+                    <span className="font-extrabold">{data.championExpenseCategory.name}</span>
+                    <span className="num block font-semibold text-[var(--expense)]">
+                      {fmt(data.championExpenseCategory.totalCents)}
+                    </span>
+                    <span className="text-xs font-semibold text-[var(--dim)]">
+                      {data.championExpenseCategory.sharePct}% de tudo que saiu
+                    </span>
+                  </p>
+                )}
+                {data.championIncomeCategory && (
+                  <p>
+                    <span className="font-extrabold">{data.championIncomeCategory.name}</span>
+                    <span className="num block font-semibold text-[var(--income)]">
+                      {fmt(data.championIncomeCategory.totalCents)}
+                    </span>
+                    <span className="text-xs font-semibold text-[var(--dim)]">
+                      {data.championIncomeCategory.sharePct}% de tudo que entrou
+                    </span>
+                  </p>
+                )}
+                {!data.championExpenseCategory && !data.championIncomeCategory && (
+                  <p className="text-[var(--dim)]">Sem movimento neste ano.</p>
+                )}
+              </div>
+            </section>
+
+            <section aria-label="Maior despesa do ano" className="card min-w-0 p-4 sm:p-5 md:col-span-2 xl:col-span-2">
+              <h3 className="inline-flex items-center gap-2 text-base font-black tracking-tight">
+                <Receipt size={17} className="text-[var(--amber)]" /> Maior despesa do ano
+              </h3>
+              {data.biggestExpense ? (
+                <p className="mt-3 text-sm">
+                  <span className="font-extrabold">{data.biggestExpense.description}</span>
+                  <span className="num block text-2xl font-semibold text-[var(--expense)]">
+                    {fmt(data.biggestExpense.amountCents)}
+                  </span>
+                  <span className="text-xs font-semibold text-[var(--dim)]">
+                    {data.biggestExpense.categoryName} · {dateLabel(data.biggestExpense.date)}
+                    {data.biggestExpense.status === "pendente" ? " · pendente" : ""}
+                  </span>
+                </p>
+              ) : <p className="py-4 text-sm text-[var(--dim)]">Nenhuma despesa neste ano.</p>}
+            </section>
+          </div>
+
+          <section aria-label="Mês a mês do ano" className="card mt-4 min-w-0 p-4 sm:p-5">
+            <h3 className="text-base font-black tracking-tight">Mês a mês</h3>
+            <div className="mt-1 flex gap-4 text-xs font-bold text-[var(--dim)]">
+              <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-sm bg-[var(--income)]" /> Entrou</span>
+              <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-sm bg-[var(--expense)]" /> Saiu</span>
+            </div>
+            <div className="mt-4 grid grid-cols-12 items-end gap-1 sm:gap-2">
+              {data.months.map((m) => {
+                const [, mm = 1] = m.month.split("-").map(Number);
+                return (
+                  <button key={m.month} type="button" onClick={() => onPickMonth(m.month)}
+                    aria-label={`${monthLabel(m.month)}: entrou ${fmt(m.receitas)}, saiu ${fmt(m.despesas)}, saldo ${fmt(m.saldo)}`}
+                    className="flex min-w-0 flex-col items-center gap-1.5 rounded-lg px-0.5 pb-1 pt-2 hover:bg-[var(--surface-alt)]">
+                    <span className="flex h-32 items-end gap-0.5 sm:gap-1">
+                      <span className="w-2 rounded-t bg-[var(--income)] sm:w-3"
+                        style={{ height: `${Math.max(2, (m.receitas / maxBar) * 128)}px` }} />
+                      <span className="w-2 rounded-t bg-[var(--expense)] sm:w-3"
+                        style={{ height: `${Math.max(2, (m.despesas / maxBar) * 128)}px` }} />
+                    </span>
+                    <span className="text-[11px] font-extrabold capitalize text-[var(--dim)]">
+                      {MESES_CURTOS[mm - 1]}
+                    </span>
+                    <span className={`num hidden text-[10px] min-[560px]:block ${m.saldo < 0 ? "text-[var(--expense)]" : "text-[var(--income)]"}`}>
+                      {m.count === 0 ? "—" : fmtShort(m.saldo)}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <p className="mt-2 text-[11px] text-[var(--dim)]">
+              Toque num mês para abrir no painel. Valores realizados (pagos/recebidos).
+            </p>
+          </section>
+
+          <div className="mt-4 grid gap-4 md:grid-cols-2">
+            {ranking("Para onde foi o dinheiro", data.topExpenseCategories, "text-[var(--expense)]")}
+            {ranking("De onde veio o dinheiro", data.topIncomeCategories, "text-[var(--income)]")}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+/* Relatório formatado para imprimir / salvar em PDF pelo navegador.
+   Junta resumo do período, categorias, caixinhas estimadas e faturas
+   atuais. A prévia aparece no modal; ao imprimir, o CSS de impressão
+   (theme.css) mostra só o relatório, em fundo claro. Valores respeitam
+   o olho de privacidade, como no resto da tela. */
+function ReportDialog({ month, onClose }: { month: string; onClose: () => void }) {
+  const { token, user } = useAuth();
+  usePrivacy();
+  const [period, setPeriod] = useState<"mes" | "ano">("mes");
+  const [year, setYear] = useState(() => Number(month.slice(0, 4)) || new Date().getFullYear());
+  const dash = useQuery({
+    queryKey: ["dashboard", user?.id ?? "publico", month],
+    queryFn: () => api.getDashboard(token ? { token, month } : { month }),
+  });
+  const review = useQuery({
+    queryKey: ["year-review", user?.id ?? "publico", year],
+    queryFn: () => api.getYearReview(token ? { token, year } : { year }),
+    enabled: period === "ano",
+  });
+  const caixinhas = useQuery({
+    queryKey: ["caixinhas", user?.id ?? "publico"],
+    queryFn: () => api.listCaixinhas(token ? { token } : {}),
+  });
+  const loading = dash.isPending || caixinhas.isPending || (period === "ano" && review.isPending);
+  const failed = dash.error || caixinhas.error || (period === "ano" && review.error);
+  const periodLabel = period === "mes" ? monthLabel(month) : `Ano de ${year}`;
+  const summary = period === "mes"
+    ? (dash.data ? {
+        receitas: dash.data.summary.receitas, despesas: dash.data.summary.despesas,
+        saldo: dash.data.summary.saldo,
+        invested: dash.data.monthSummary.investedCents,
+      } : null)
+    : (review.data ? {
+        receitas: review.data.totals.receitas, despesas: review.data.totals.despesas,
+        saldo: review.data.totals.saldo, invested: review.data.totals.investedCents,
+      } : null);
+  const expenseCats = period === "mes"
+    ? (dash.data?.categoryTotals.filter((c) => c.type === "despesa") ?? [])
+      .map((c) => ({ name: c.name, totalCents: c.totalCents, count: c.count }))
+    : (review.data?.topExpenseCategories ?? []);
+  const incomeCats = period === "mes"
+    ? (dash.data?.categoryTotals.filter((c) => c.type === "receita") ?? [])
+      .map((c) => ({ name: c.name, totalCents: c.totalCents, count: c.count }))
+    : (review.data?.topIncomeCategories ?? []);
+  const optionCls = (active: boolean) =>
+    `flex-1 rounded-xl border px-3 py-3 text-left text-sm ${active ? "border-[var(--amber)] bg-[var(--surface-alt)]" : "border-[var(--border)]"}`;
+
+  const table = (title: string, rows: { name: string; totalCents: number; count: number }[]) => (
+    <div className="print-block">
+      <h4>{title}</h4>
+      {rows.length === 0 ? <p className="print-dim">Sem lançamentos no período.</p> : (
+        <table>
+          <thead><tr><th>Categoria</th><th>Lançamentos</th><th className="print-right">Total</th></tr></thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.name}>
+                <td>{r.name}</td><td>{r.count}</td>
+                <td className="print-right print-num">{fmt(r.totalCents)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+
+  return (
+    <Modal title="Relatório para imprimir (PDF)" onClose={onClose} wide>
+      <div className="print:hidden">
+        <p className="text-sm text-[var(--dim)]">
+          Resumo formatado do período, com categorias, caixinhas e faturas.
+          Na impressão, escolha "Salvar como PDF" para guardar o arquivo.
+        </p>
+        <p className="mt-4 text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">Período</p>
+        <div className="mt-1.5 flex gap-2">
+          <button type="button" aria-pressed={period === "mes"} onClick={() => setPeriod("mes")} className={optionCls(period === "mes")}>
+            <span className="font-black">{monthLabel(month)}</span>
+            <span className="block text-xs text-[var(--dim)]">Só o mês aberto no painel</span>
+          </button>
+          <button type="button" aria-pressed={period === "ano"} onClick={() => setPeriod("ano")} className={optionCls(period === "ano")}>
+            <span className="font-black">Ano inteiro</span>
+            <span className="block text-xs text-[var(--dim)]">Fechamento do ano escolhido</span>
+          </button>
+        </div>
+        {period === "ano" && (
+          <label className="mt-3 inline-flex items-center gap-2 text-sm font-extrabold">
+            Ano
+            <select aria-label="Ano do relatório" value={year}
+              onChange={(e) => setYear(Number(e.target.value))}
+              className="min-h-11 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-2 outline-none">
+              {(review.data?.availableYears ?? [year]).map((y) => (
+                <option key={y} value={y}>{y}</option>
+              ))}
+            </select>
+          </label>
+        )}
+      </div>
+
+      {loading && <p className="py-10 text-center text-sm text-[var(--dim)] print:hidden">Montando o relatório…</p>}
+      {failed && !loading && (
+        <p role="alert" className="mt-4 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)] print:hidden">
+          Não foi possível montar o relatório. Feche e tente de novo.
+        </p>
+      )}
+
+      {!loading && !failed && summary && dash.data && caixinhas.data && (
+        <>
+          <article id="print-report" className="print-report mt-5">
+            <header>
+              <h3>Painel Financeiro — {periodLabel}</h3>
+              <p className="print-dim">
+                Finanças de {dash.data.ownerName} · gerado em {dateLabel(todayStr())}
+              </p>
+            </header>
+            <div className="print-summary">
+              <div><span>Entrou</span><strong className="print-num">{fmt(summary.receitas)}</strong></div>
+              <div><span>Saiu</span><strong className="print-num">{fmt(summary.despesas)}</strong></div>
+              <div><span>Saldo realizado</span><strong className="print-num">{fmt(summary.saldo)}</strong></div>
+              <div><span>Investido líquido</span><strong className="print-num">{fmt(summary.invested)}</strong></div>
+            </div>
+            {period === "ano" && review.data && (
+              <div className="print-block">
+                <h4>Mês a mês</h4>
+                <table>
+                  <thead>
+                    <tr><th>Mês</th><th className="print-right">Entrou</th>
+                      <th className="print-right">Saiu</th><th className="print-right">Saldo</th></tr>
+                  </thead>
+                  <tbody>
+                    {review.data.months.map((m) => (
+                      <tr key={m.month}>
+                        <td className="capitalize">{monthLabel(m.month)}</td>
+                        <td className="print-right print-num">{fmt(m.receitas)}</td>
+                        <td className="print-right print-num">{fmt(m.despesas)}</td>
+                        <td className="print-right print-num">{fmt(m.saldo)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {table("Despesas por categoria", expenseCats)}
+            {table("Receitas por categoria", incomeCats)}
+            <div className="print-block">
+              <h4>Caixinhas (estimativa de hoje)</h4>
+              {caixinhas.data.caixinhas.length === 0
+                ? <p className="print-dim">Nenhuma caixinha cadastrada.</p>
+                : (
+                  <table>
+                    <thead>
+                      <tr><th>Caixinha</th><th>Tipo</th>
+                        <th className="print-right">Bruto estimado</th>
+                        <th className="print-right">Líquido estimado</th></tr>
+                    </thead>
+                    <tbody>
+                      {caixinhas.data.caixinhas.map((c) => (
+                        <tr key={c.id}>
+                          <td>{c.name}</td><td>{c.kind}</td>
+                          <td className="print-right print-num">{fmt(c.estimatedGrossCents)}</td>
+                          <td className="print-right print-num">{fmt(c.estimatedNetCents)}</td>
+                        </tr>
+                      ))}
+                      <tr>
+                        <td><strong>Total</strong></td><td />
+                        <td className="print-right print-num"><strong>{fmt(caixinhas.data.totals.grossCents)}</strong></td>
+                        <td className="print-right print-num"><strong>{fmt(caixinhas.data.totals.netCents)}</strong></td>
+                      </tr>
+                    </tbody>
+                  </table>
+                )}
+            </div>
+            <div className="print-block">
+              <h4>Faturas dos cartões (valores aproximados)</h4>
+              {dash.data.cardInvoices.length === 0
+                ? <p className="print-dim">Nenhum cartão cadastrado.</p>
+                : (
+                  <table>
+                    <thead>
+                      <tr><th>Cartão</th><th>Fecha</th><th>Vence</th>
+                        <th className="print-right">A pagar (aprox.)</th></tr>
+                    </thead>
+                    <tbody>
+                      {dash.data.cardInvoices.map((inv) => (
+                        <tr key={inv.id}>
+                          <td>{inv.name}</td>
+                          <td>{dateLabel(inv.payableCycleEnd)}</td>
+                          <td>{dateLabel(inv.payableDueDate)}</td>
+                          <td className="print-right print-num">{fmt(inv.approxPayableCents)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+            </div>
+            <footer>
+              <p className="print-dim">
+                Saldo acumulado do painel: {fmt(dash.data.totalBalance.saldo)} ·
+                patrimônio (painel + caixinhas): {fmt(dash.data.patrimony.totalCents)}.
+                Valores de caixinha são estimativas pelo CDI; faturas são aproximadas.
+              </p>
+            </footer>
+          </article>
+          <button type="button" onClick={() => window.print()}
+            className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-full bg-[var(--accent)] py-3.5 text-sm font-black text-[var(--on-accent)] print:hidden">
+            <Printer size={16} /> Imprimir / salvar em PDF
+          </button>
+        </>
+      )}
+    </Modal>
+  );
+}
+
+/* Lançamento rápido por texto: digita a frase, o painel detecta valor,
+   descrição, categoria, forma de pagamento, qual cartão/banco e até a
+   caixinha — e abre o formulário normal já preenchido para revisar. */
+function QuickEntryDialog({ categories, suggestions, onClose, onReview }: {
+  categories: Category[];
+  suggestions: Dashboard["descriptionSuggestions"];
+  onClose: () => void;
+  onReview: (parsed: QuickEntryResult) => void;
+}) {
+  const { token } = useAuth();
+  const [text, setText] = useState("");
+  const caixinhasQuery = useQuery({
+    queryKey: ["caixinhas", "rapido"],
+    queryFn: () => api.listCaixinhas({ token }),
+  });
+  const caixinhas = caixinhasQuery.data?.caixinhas ?? [];
+  const parsed = useMemo(
+    () => (text.trim()
+      ? parseQuickEntry(text, { categories, suggestions, caixinhas, today: todayStr() })
+      : null),
+    [text, categories, suggestions, caixinhas],
+  );
+  const categoryName = parsed?.categoryId
+    ? categories.find((c) => c.id === parsed.categoryId)?.name : null;
+  const examples = [
+    "99 food 45,90 pix",
+    "mercado 230 cartão nubank",
+    "salário 3500 transferência itaú",
+    "aporte 500 caixinha sonho",
+  ];
+  return (
+    <Modal title="Lançamento rápido por texto" onClose={onClose}>
+      <p className="text-sm text-[var(--dim)]">
+        Digite como você falaria: o painel detecta valor, categoria, forma de
+        pagamento, qual cartão ou banco e a caixinha — e abre o formulário
+        preenchido para você conferir e ajustar antes de salvar.
+      </p>
+      <label className="mt-4 block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
+        O que foi?
+        <input aria-label="Lançamento em texto livre" value={text} autoFocus
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && parsed?.amountCents) { e.preventDefault(); onReview(parsed); }
+          }}
+          placeholder="Ex.: mercado 230 cartão nubank"
+          className="mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-3 text-base font-semibold outline-none focus:border-[var(--amber)]" />
+      </label>
+      <div className="mt-2 flex flex-wrap gap-1.5">
+        {examples.map((ex) => (
+          <button key={ex} type="button" onClick={() => setText(ex)}
+            className="rounded-full border border-[var(--border)] px-2.5 py-1.5 text-xs font-bold text-[var(--dim)] hover:border-[var(--amber)] hover:text-[var(--text)]">
+            {ex}
+          </button>
+        ))}
+      </div>
+
+      {parsed && (
+        <div className="mt-4 rounded-2xl bg-[var(--surface-alt)] p-4" aria-live="polite">
+          <p className="text-sm">
+            <span className={`font-black ${parsed.type === "receita" ? "text-[var(--income)]" : "text-[var(--expense)]"}`}>
+              {parsed.type === "receita" ? "Receita" : "Despesa"}
+            </span>
+            {" · "}
+            <span className="font-extrabold">{parsed.description || "sem descrição"}</span>
+            {" · "}
+            <span className="num font-semibold">
+              {parsed.amountCents !== null ? fmt(parsed.amountCents) : "valor não detectado"}
+            </span>
+          </p>
+          <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
+            {categoryName ? `Categoria ${categoryName}` : "Categoria a escolher no formulário"}
+            {parsed.paymentMethod ? ` · ${parsed.paymentMethod}${parsed.cardLabel ? ` (${parsed.cardLabel})` : ""}` : ""}
+            {parsed.date ? ` · ${dateLabel(parsed.date)}` : " · hoje"}
+            {parsed.status === "pendente" ? " · pendente" : ""}
+          </p>
+          {parsed.detected.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {parsed.detected.map((d) => (
+                <span key={d} className="inline-flex items-center gap-1 rounded-full bg-[var(--surface)] px-2 py-1 text-[11px] font-extrabold text-[var(--amber)]">
+                  <Sparkles size={11} /> {d}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      <button type="button" disabled={!parsed}
+        onClick={() => { if (parsed) onReview(parsed); }}
+        className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-full bg-[var(--accent)] py-3.5 text-sm font-black text-[var(--on-accent)] disabled:opacity-60">
+        <Zap size={16} /> Revisar no formulário
+      </button>
+      <p className="mt-2 text-center text-[11px] text-[var(--dim)]">
+        Nada é salvo aqui — a revisão final é no formulário, com tudo editável.
+      </p>
+    </Modal>
+  );
+}
 
 function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => void }) {
   const { token, user, requireLogin } = useAuth();

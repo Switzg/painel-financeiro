@@ -129,6 +129,51 @@ export type DashboardOut = {
   }[];
 };
 
+
+/** Ano em revista: fechamento do ano (totais, mês a mês, campeãs). */
+export type YearReviewOut = {
+  readOnly: boolean;
+  ownerName: string;
+  year: number;
+  availableYears: number[];
+  totals: {
+    receitas: number; despesas: number; saldo: number;
+    aporteCents: number; resgateCents: number; investedCents: number;
+    count: number; pendingReceitas: number; pendingDespesas: number;
+  };
+  months: {
+    month: string; receitas: number; despesas: number; saldo: number;
+    aporteCents: number; resgateCents: number; investedCents: number;
+    count: number;
+  }[];
+  activeMonths: number;
+  bestMonth: { month: string; saldo: number } | null;
+  worstMonth: { month: string; saldo: number } | null;
+  championExpenseCategory: {
+    categoryId: number; name: string; color: string;
+    totalCents: number; count: number; sharePct: number;
+  } | null;
+  championIncomeCategory: {
+    categoryId: number; name: string; color: string;
+    totalCents: number; count: number; sharePct: number;
+  } | null;
+  topExpenseCategories: {
+    categoryId: number; name: string; color: string;
+    totalCents: number; count: number; sharePct: number;
+  }[];
+  topIncomeCategories: {
+    categoryId: number; name: string; color: string;
+    totalCents: number; count: number; sharePct: number;
+  }[];
+  biggestExpense: {
+    description: string; categoryName: string;
+    amountCents: number; date: string; status: TxStatus;
+  } | null;
+  averages: {
+    receitas: number; despesas: number; saldo: number; investedCents: number;
+  };
+};
+
 /** Tipos de caixinha do Nubank (mesma lista validada no servidor). */
 export type CaixinhaKind =
   | "Caixinha Turbo"
@@ -235,6 +280,7 @@ export interface Actions {
     result: { ok: boolean };
   };
   getDashboard: { args: { token?: string; month: string }; result: DashboardOut };
+  getYearReview: { args: { token?: string; year: number }; result: YearReviewOut };
   addTransaction: {
     args: {
       token: string; type: TxType; amountCents: number; date: string;
