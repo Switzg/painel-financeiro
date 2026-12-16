@@ -545,7 +545,19 @@ function SummaryHero({ data, month, onAdd, readOnly = false }: { data: Dashboard
             </p>
             <p className="mt-2"><DeltaChip current={saldo} previous={previous.saldo} /></p>
           </div>
-          <div className="ml-auto rounded-2xl bg-white/10 px-4 py-3 backdrop-blur-sm">
+          <div className="ml-auto flex flex-wrap gap-3">
+          <div className="rounded-2xl bg-white/10 px-4 py-3 backdrop-blur-sm">
+            <p className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wide opacity-80">
+              <Wallet size={13} /> Saldo total · todos os meses
+            </p>
+            <p className={`num mt-0.5 text-2xl font-semibold ${data.totalBalance.saldo < 0 ? "text-[#fdba74]" : ""}`}>
+              {fmt(data.totalBalance.saldo)}
+            </p>
+            <p className="text-[11px] font-semibold opacity-80">
+              entrou {fmt(data.totalBalance.receitas)} · saiu {fmt(data.totalBalance.despesas)}
+            </p>
+          </div>
+          <div className="rounded-2xl bg-white/10 px-4 py-3 backdrop-blur-sm">
             <p className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wide opacity-80">
               <Gauge size={13} /> Projeção de fechamento
             </p>
@@ -557,6 +569,7 @@ function SummaryHero({ data, month, onAdd, readOnly = false }: { data: Dashboard
                 ? `contando ${fmt(pending.aReceber)} a receber e ${fmt(pending.aPagar)} a pagar`
                 : "sem pendências neste mês"}
             </p>
+          </div>
           </div>
         </div>
 
