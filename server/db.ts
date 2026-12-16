@@ -68,6 +68,9 @@ const SCHEMA_STATEMENTS = [
     installment_total INTEGER,
     payment_method TEXT,
     card_label TEXT,
+    -- Caixinha vinculada (lançamento de Investimentos: aporte/resgate
+    -- ajusta o saldo dela automaticamente). NULL = sem vínculo.
+    caixinha_id INTEGER,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
@@ -107,6 +110,8 @@ const SCHEMA_STATEMENTS = [
 const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: "transactions", column: "payment_method", definition: "TEXT" },
   { table: "transactions", column: "card_label", definition: "TEXT" },
+  // Vínculo lançamento <-> caixinha (aporte/resgate de Investimentos).
+  { table: "transactions", column: "caixinha_id", definition: "INTEGER" },
   // Objetivo/meta da caixinha (ex.: juntar R$ 50.000,00).
   { table: "caixinhas", column: "goal_cents", definition: "INTEGER" },
 ];
@@ -135,6 +140,11 @@ export function ensureSchema(): Promise<void> {
         await db().execute(sql);
       }
       await addMissingColumns();
+      // Índice da coluna nova só depois da migração: num banco antigo a
+      // coluna ainda não existe quando os CREATE TABLE rodam.
+      await db().execute(
+        "CREATE INDEX IF NOT EXISTS idx_tx_caixinha ON transactions(caixinha_id)",
+      );
     })().catch((err) => {
       // Permite tentar de novo na próxima requisição se algo falhar.
       schemaReady = null;

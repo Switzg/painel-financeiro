@@ -89,6 +89,10 @@ const DEFAULT_CATEGORIES: { type: "receita" | "despesa"; name: string; color: st
   { type: "despesa", name: "Pets", color: "#A16207" },
   { type: "despesa", name: "Presentes", color: "#C026D3" },
   { type: "despesa", name: "Cuidados pessoais", color: "#0D9488" },
+  // Aporte em investimento sai do bolso (despesa); o resgate entra como
+  // receita na categoria Investimentos acima. Vinculando uma caixinha ao
+  // lançamento, o saldo dela é ajustado automaticamente.
+  { type: "despesa", name: "Investimentos", color: "#0284C7" },
   { type: "despesa", name: "Outros", color: "#64748B" },
 ];
 
@@ -108,6 +112,7 @@ type TxRow = {
   seriesId: string | null; status: "pago" | "pendente";
   installmentCurrent: number | null; installmentTotal: number | null;
   paymentMethod: PaymentMethod | null; cardLabel: string | null;
+  caixinhaId: number | null;
 };
 
 type CaixinhaRow = {
@@ -152,6 +157,7 @@ function toTxRow(r: Record<string, unknown>): TxRow {
       ? (r.payment_method as PaymentMethod) : null,
     cardLabel: r.card_label === null || r.card_label === undefined || String(r.card_label) === ""
       ? null : String(r.card_label),
+    caixinhaId: numOrNull(r.caixinha_id),
   };
 }
 
@@ -173,6 +179,124 @@ function toCaixinhaRow(r: Record<string, unknown>): CaixinhaRow {
     maturityDate: r.maturity_month === null || r.maturity_month === undefined
       ? null : String(r.maturity_month),
     createdAt: num(r.created_at), updatedAt: num(r.updated_at),
+  };
+}
+
+/* ---------------- Rendimento diário estimado das caixinhas ----------------
+   As caixinhas rendem todo dia útil. A partir do último valor informado
+   pelo dono (bruto/líquido + data da atualização), o painel projeta uma
+   ESTIMATIVA para hoje: bruto × (1 + CDI diário × % do CDI) ^ dias úteis
+   decorridos (seg–sex; feriados ignorados). O líquido estimado soma o
+   rendimento novo já descontado um IR estimado de 22,5% sobre ele.
+   Editar os valores recalibra a projeção (updated_at vira a nova base).
+   A taxa diária do CDI vem da API oficial do Banco Central (SGS série
+   12, em % ao dia); se a API falhar, usa 13,65% a.a. convertido para o
+   dia (base 252) — a página nunca quebra por causa disso. */
+
+const CDI_API_URL =
+  process.env.CDI_API_URL ??
+  "https://api.bcb.gov.br/dados/serie/bcdata.sgs.12/dados/ultimos/1?formato=json";
+const CDI_FALLBACK_ANNUAL = 0.1365; // 13,65% a.a.
+const CDI_CACHE_MS = 6 * 60 * 60 * 1000;
+const CDI_FALLBACK_CACHE_MS = 30 * 60 * 1000;
+
+type CdiInfo = {
+  /** Taxa diária como fração (ex.: 0,00050788). */
+  dailyRate: number;
+  /** Data de referência da taxa no BCB (AAAA-MM-DD) ou null no fallback. */
+  sourceDate: string | null;
+  fallback: boolean;
+};
+let cdiCache: { info: CdiInfo; fetchedAt: number } | null = null;
+
+async function fetchCdi(): Promise<CdiInfo> {
+  const now = Date.now();
+  if (cdiCache) {
+    const ttl = cdiCache.info.fallback ? CDI_FALLBACK_CACHE_MS : CDI_CACHE_MS;
+    if (now - cdiCache.fetchedAt < ttl) return cdiCache.info;
+  }
+  let info: CdiInfo;
+  try {
+    const res = await fetch(CDI_API_URL, {
+      signal: AbortSignal.timeout(5000),
+      headers: { accept: "application/json" },
+    });
+    if (!res.ok) throw new Error(`BCB respondeu ${res.status}`);
+    const data = (await res.json()) as { data?: string; valor?: string }[];
+    const last = Array.isArray(data) ? data[data.length - 1] : undefined;
+    const percentPerDay = Number(String(last?.valor ?? "").replace(",", "."));
+    if (!Number.isFinite(percentPerDay) || percentPerDay <= 0 || percentPerDay >= 1) {
+      throw new Error("Taxa do CDI fora do esperado.");
+    }
+    const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(String(last?.data ?? ""));
+    info = {
+      dailyRate: percentPerDay / 100,
+      sourceDate: m ? `${m[3]}-${m[2]}-${m[1]}` : null,
+      fallback: false,
+    };
+  } catch {
+    info = {
+      dailyRate: Math.pow(1 + CDI_FALLBACK_ANNUAL, 1 / 252) - 1,
+      sourceDate: null,
+      fallback: true,
+    };
+  }
+  cdiCache = { info, fetchedAt: now };
+  return info;
+}
+
+/** Data (AAAA-MM-DD) de um instante no fuso de São Paulo. */
+function saoPauloDateKey(ts: number): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Sao_Paulo",
+    year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(new Date(ts));
+}
+
+/** Dias úteis (seg–sex) depois da data base, até hoje inclusive. */
+function businessDaysElapsed(baseKey: string, todayKey: string): number {
+  if (todayKey <= baseKey) return 0;
+  const [by = 1970, bm = 1, bd = 1] = baseKey.split("-").map(Number);
+  const [ty = 1970, tm = 1, td = 1] = todayKey.split("-").map(Number);
+  let cursor = Date.UTC(by, bm - 1, bd);
+  const end = Date.UTC(ty, tm - 1, td);
+  let days = 0;
+  // Teto de segurança (~10 anos) para base muito antiga não travar.
+  for (let i = 0; i < 3650 && cursor < end; i++) {
+    cursor += 86_400_000;
+    const dow = new Date(cursor).getUTCDay();
+    if (dow >= 1 && dow <= 5) days++;
+  }
+  return days;
+}
+
+function projectCaixinha(r: CaixinhaRow, cdi: CdiInfo, todayKey: string) {
+  const baseDate = saoPauloDateKey(r.updatedAt);
+  const elapsed = businessDaysElapsed(baseDate, todayKey);
+  const pct = r.cdiPercent;
+  if (pct === null || pct <= 0 || elapsed === 0) {
+    return {
+      baseDate, businessDaysElapsed: elapsed,
+      estimatedGrossCents: r.grossCents,
+      estimatedNetCents: r.netCents,
+      estimatedDailyGainCents:
+        pct !== null && pct > 0
+          ? Math.round(r.grossCents * cdi.dailyRate * (pct / 100))
+          : 0,
+    };
+  }
+  const factor = Math.pow(1 + cdi.dailyRate * (pct / 100), elapsed);
+  const estimatedGrossCents = Math.round(r.grossCents * factor);
+  const newEarnings = estimatedGrossCents - r.grossCents;
+  return {
+    baseDate, businessDaysElapsed: elapsed,
+    estimatedGrossCents,
+    // Líquido: o informado mais o rendimento novo já líquido de um IR
+    // estimado de 22,5% (alíquota inicial da tabela regressiva).
+    estimatedNetCents: r.netCents + Math.round(newEarnings * (1 - 0.225)),
+    estimatedDailyGainCents: Math.round(
+      estimatedGrossCents * cdi.dailyRate * (pct / 100),
+    ),
   };
 }
 
@@ -380,6 +504,7 @@ function toTx(r: TxRow, catById: Map<number, CatRow>) {
     description: r.description, recurring: r.recurring, seriesId: r.seriesId,
     status: r.status, installmentCurrent: r.installmentCurrent, installmentTotal: r.installmentTotal,
     paymentMethod: r.paymentMethod, cardLabel: r.cardLabel,
+    caixinhaId: r.caixinhaId,
   };
 }
 function summarize(rows: TxRow[]) {
@@ -408,6 +533,100 @@ const ownCategory = (userId: number, categoryId: number) =>
   queryOne("SELECT * FROM categories WHERE id = ? AND user_id = ?", [categoryId, userId], toCatRow);
 const ownTransaction = (userId: number, id: number) =>
   queryOne("SELECT * FROM transactions WHERE id = ? AND user_id = ?", [id, userId], toTxRow);
+const ownCaixinha = (userId: number, id: number) =>
+  queryOne("SELECT * FROM caixinhas WHERE id = ? AND user_id = ?", [id, userId], toCaixinhaRow);
+
+const isInvestimentos = (cat: CatRow) =>
+  cat.name.trim().toLowerCase() === "investimentos";
+
+/* Lançamento de Investimentos vinculado a uma caixinha ajusta o saldo
+   dela automaticamente: despesa é aporte (soma no bruto e no líquido —
+   depósito novo ainda não rendeu) e receita é resgate (subtrai dos
+   dois). Só lançamento realizado ("pago") mexe no saldo; pendente só
+   ajusta quando é baixado. Editar, excluir (inclusive em massa) e
+   mudar o status recalculam o efeito e aplicam a diferença, então o
+   saldo da caixinha sempre reflete os lançamentos vinculados. Ajustar
+   o saldo também renova o updated_at, que é a base da projeção de
+   rendimento diário. */
+type CaixinhaEffect = { caixinhaId: number; deltaCents: number };
+function caixinhaEffectOf(tx: {
+  type: "receita" | "despesa"; amountCents: number;
+  status: "pago" | "pendente"; caixinhaId: number | null;
+}): CaixinhaEffect | null {
+  if (tx.caixinhaId === null || tx.status !== "pago") return null;
+  return {
+    caixinhaId: tx.caixinhaId,
+    deltaCents: tx.type === "despesa" ? tx.amountCents : -tx.amountCents,
+  };
+}
+function addEffect(
+  deltas: Map<number, number>, effect: CaixinhaEffect | null, sign: 1 | -1,
+) {
+  if (!effect) return;
+  deltas.set(
+    effect.caixinhaId,
+    (deltas.get(effect.caixinhaId) ?? 0) + sign * effect.deltaCents,
+  );
+}
+
+type CaixinhaBalancePlan = { id: number; grossCents: number; netCents: number }[];
+/** Valida os ajustes de saldo antes de gravar qualquer coisa.
+    strict: resgate/alteração maior que o saldo é recusado em pt-BR.
+    Sem strict (exclusões): o saldo só desce até zero, nunca trava a
+    exclusão. O líquido também tem piso zero (resgate pode passar do
+    líquido sem passar do bruto). Caixinha de outra conta/inexistente:
+    strict recusa; sem strict, ignora (ex.: já foi excluída). */
+async function planCaixinhaDeltas(
+  userId: number, deltas: Map<number, number>, strict: boolean,
+): Promise<CaixinhaBalancePlan> {
+  const plan: CaixinhaBalancePlan = [];
+  for (const [caixinhaId, delta] of deltas) {
+    if (delta === 0) continue;
+    const cx = await ownCaixinha(userId, caixinhaId);
+    if (!cx) {
+      if (strict) throw new Error("Caixinha não encontrada.");
+      continue;
+    }
+    const grossCents = cx.grossCents + delta;
+    if (grossCents < 0) {
+      if (strict) {
+        throw new Error(
+          `O resgate é maior que o saldo da caixinha "${cx.name}". ` +
+          "Confira o valor ou atualize o saldo da caixinha antes.",
+        );
+      }
+      plan.push({ id: cx.id, grossCents: 0, netCents: 0 });
+      continue;
+    }
+    plan.push({
+      id: cx.id, grossCents,
+      netCents: Math.max(0, cx.netCents + delta),
+    });
+  }
+  return plan;
+}
+async function commitCaixinhaPlan(userId: number, plan: CaixinhaBalancePlan) {
+  const now = Date.now();
+  for (const item of plan) {
+    await exec(
+      `UPDATE caixinhas SET gross_cents = ?, net_cents = ?, updated_at = ?
+       WHERE id = ? AND user_id = ?`,
+      [item.grossCents, item.netCents, now, item.id, userId],
+    );
+  }
+}
+/** Confere o vínculo pedido: caixinha só em Investimentos e da conta. */
+async function validateCaixinhaLink(
+  userId: number, cat: CatRow, caixinhaId: number | null,
+): Promise<number | null> {
+  if (caixinhaId === null) return null;
+  if (!isInvestimentos(cat)) {
+    throw new Error("Só dá para vincular uma caixinha a lançamentos da categoria Investimentos.");
+  }
+  const cx = await ownCaixinha(userId, caixinhaId);
+  if (!cx) throw new Error("Caixinha não encontrada.");
+  return cx.id;
+}
 
 /* ---------------- Ações ---------------- */
 
@@ -743,12 +962,14 @@ export const actions: Record<string, Handler> = {
       installments: z.number().int().min(1).max(48).default(1),
       paymentMethod: paymentMethodEnum.nullable().optional(),
       cardLabel: z.string().trim().max(60).nullable().optional(),
+      caixinhaId: z.number().int().positive().nullable().optional(),
     }),
     async (args) => {
       const user = await requireUser(args.token);
       await ensureDefaults(user.id);
       const cat = await ownCategory(user.id, args.categoryId);
       if (!cat || cat.type !== args.type) throw new Error("Categoria inválida para este tipo de lançamento.");
+      const caixinhaId = await validateCaixinhaLink(user.id, cat, args.caixinhaId ?? null);
 
       const parcelado = args.installments > 1;
       const seriesId = args.recurring || parcelado
@@ -782,24 +1003,34 @@ export const actions: Record<string, Handler> = {
         }));
       }
 
-      // Parcelas e recorrências herdam a mesma forma de pagamento.
+      // Parcelas e recorrências herdam a mesma forma de pagamento e o
+      // vínculo com a caixinha; só as ocorrências já pagas (a primeira)
+      // ajustam o saldo dela agora — as pendentes ajustam ao baixar.
       const payment = normalizePayment(args.paymentMethod, args.cardLabel);
+      const deltas = new Map<number, number>();
+      for (const v of values) {
+        addEffect(deltas, caixinhaEffectOf({
+          type: args.type, amountCents: v.amountCents, status: v.status, caixinhaId,
+        }), 1);
+      }
+      const caixinhaPlan = await planCaixinhaDeltas(user.id, deltas, true);
       let firstId = 0;
       for (const v of values) {
         const row = await queryOne(
           `INSERT INTO transactions
              (user_id, type, amount_cents, date, category_id, description, recurring,
               series_id, status, installment_current, installment_total,
-              payment_method, card_label, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+              payment_method, card_label, caixinha_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
           [user.id, args.type, v.amountCents, v.date, args.categoryId, args.description,
             v.recurring ? 1 : 0, seriesId, v.status,
             v.installmentCurrent, v.installmentTotal,
-            payment.paymentMethod, payment.cardLabel, now, now],
+            payment.paymentMethod, payment.cardLabel, caixinhaId, now, now],
           (r) => num(r.id),
         );
         if (!firstId) firstId = row ?? 0;
       }
+      await commitCaixinhaPlan(user.id, caixinhaPlan);
       return { id: firstId, created: values.length };
     },
   ),
@@ -817,6 +1048,7 @@ export const actions: Record<string, Handler> = {
       status: statusEnum.default("pago"),
       paymentMethod: paymentMethodEnum.nullable().optional(),
       cardLabel: z.string().trim().max(60).nullable().optional(),
+      caixinhaId: z.number().int().positive().nullable().optional(),
     }),
     async (args) => {
       const user = await requireUser(args.token);
@@ -825,15 +1057,32 @@ export const actions: Record<string, Handler> = {
       const cat = await ownCategory(user.id, args.categoryId);
       if (!cat || cat.type !== args.type) throw new Error("Categoria inválida para este tipo de lançamento.");
       const payment = normalizePayment(args.paymentMethod, args.cardLabel);
+      // Sem caixinhaId no pedido, mantém o vínculo atual se a categoria
+      // continuar Investimentos; mudando de categoria, desvincula.
+      // null explícito desvincula. Nos dois casos o efeito antigo é
+      // desfeito e o novo aplicado (diferença de valor/tipo/status).
+      const requested = args.caixinhaId === undefined
+        ? (isInvestimentos(cat) ? tx.caixinhaId : null)
+        : args.caixinhaId;
+      const caixinhaId = await validateCaixinhaLink(user.id, cat, requested);
+      const deltas = new Map<number, number>();
+      addEffect(deltas, caixinhaEffectOf(tx), -1);
+      addEffect(deltas, caixinhaEffectOf({
+        type: args.type, amountCents: args.amountCents,
+        status: args.status, caixinhaId,
+      }), 1);
+      const caixinhaPlan = await planCaixinhaDeltas(user.id, deltas, true);
       await exec(
         `UPDATE transactions
          SET type = ?, amount_cents = ?, date = ?, category_id = ?, description = ?,
-             recurring = ?, status = ?, payment_method = ?, card_label = ?, updated_at = ?
+             recurring = ?, status = ?, payment_method = ?, card_label = ?,
+             caixinha_id = ?, updated_at = ?
          WHERE id = ? AND user_id = ?`,
         [args.type, args.amountCents, args.date, args.categoryId, args.description,
           args.recurring ? 1 : 0, args.status, payment.paymentMethod, payment.cardLabel,
-          Date.now(), args.id, user.id],
+          caixinhaId, Date.now(), args.id, user.id],
       );
+      await commitCaixinhaPlan(user.id, caixinhaPlan);
       return { ok: true };
     },
   ),
@@ -842,13 +1091,20 @@ export const actions: Record<string, Handler> = {
     z.object({ token: tokenField, id: z.number().int().positive(), status: statusEnum }),
     async (args) => {
       const user = await requireUser(args.token);
-      const rows = await query(
+      const tx = await ownTransaction(user.id, args.id);
+      if (!tx) throw new Error("Lançamento não encontrado.");
+      // Baixar um aporte/resgate pendente ajusta a caixinha; voltar
+      // para pendente desfaz o ajuste.
+      const deltas = new Map<number, number>();
+      addEffect(deltas, caixinhaEffectOf(tx), -1);
+      addEffect(deltas, caixinhaEffectOf({ ...tx, status: args.status }), 1);
+      const caixinhaPlan = await planCaixinhaDeltas(user.id, deltas, true);
+      await exec(
         `UPDATE transactions SET status = ?, updated_at = ?
-         WHERE id = ? AND user_id = ? RETURNING id`,
+         WHERE id = ? AND user_id = ?`,
         [args.status, Date.now(), args.id, user.id],
-        (r) => num(r.id),
       );
-      if (rows.length === 0) throw new Error("Lançamento não encontrado.");
+      await commitCaixinhaPlan(user.id, caixinhaPlan);
       return { ok: true };
     },
   ),
@@ -862,24 +1118,26 @@ export const actions: Record<string, Handler> = {
       const user = await requireUser(args.token);
       const tx = await ownTransaction(user.id, args.id);
       if (!tx) throw new Error("Lançamento não encontrado.");
-      let deleted = 0;
-      if (args.mode === "futuros" && tx.seriesId) {
-        const rows = await query(
-          `DELETE FROM transactions
-           WHERE user_id = ? AND series_id = ? AND date >= ? RETURNING id`,
-          [user.id, tx.seriesId, tx.date],
-          (r) => num(r.id),
-        );
-        deleted = rows.length;
-      } else {
-        const rows = await query(
-          "DELETE FROM transactions WHERE id = ? AND user_id = ? RETURNING id",
-          [args.id, user.id],
-          (r) => num(r.id),
-        );
-        deleted = rows.length;
-      }
-      return { deleted };
+      const targets = args.mode === "futuros" && tx.seriesId
+        ? await query(
+            `SELECT * FROM transactions
+             WHERE user_id = ? AND series_id = ? AND date >= ?`,
+            [user.id, tx.seriesId, tx.date], toTxRow,
+          )
+        : [tx];
+      // Excluir desfaz o ajuste na caixinha (piso zero, nunca trava).
+      const deltas = new Map<number, number>();
+      for (const t of targets) addEffect(deltas, caixinhaEffectOf(t), -1);
+      const caixinhaPlan = await planCaixinhaDeltas(user.id, deltas, false);
+      const placeholders = targets.map(() => "?").join(", ");
+      const rows = await query(
+        `DELETE FROM transactions
+         WHERE user_id = ? AND id IN (${placeholders}) RETURNING id`,
+        [user.id, ...targets.map((t) => t.id)],
+        (r) => num(r.id),
+      );
+      await commitCaixinhaPlan(user.id, caixinhaPlan);
+      return { deleted: rows.length };
     },
   ),
 
@@ -954,12 +1212,23 @@ export const actions: Record<string, Handler> = {
       const user = await requireUser(args.token);
       const ids = [...new Set(args.ids)];
       const placeholders = ids.map(() => "?").join(", ");
+      // Excluir em massa também desfaz os ajustes nas caixinhas
+      // vinculadas (piso zero, nunca trava a exclusão).
+      const targets = await query(
+        `SELECT * FROM transactions
+         WHERE user_id = ? AND id IN (${placeholders})`,
+        [user.id, ...ids], toTxRow,
+      );
+      const deltas = new Map<number, number>();
+      for (const t of targets) addEffect(deltas, caixinhaEffectOf(t), -1);
+      const caixinhaPlan = await planCaixinhaDeltas(user.id, deltas, false);
       const rows = await query(
         `DELETE FROM transactions
          WHERE user_id = ? AND id IN (${placeholders}) RETURNING id`,
         [user.id, ...ids],
         (r) => num(r.id),
       );
+      await commitCaixinhaPlan(user.id, caixinhaPlan);
       return { deleted: rows.length };
     },
   ),
@@ -1082,7 +1351,10 @@ export const actions: Record<string, Handler> = {
      (data + descrição + valor), o total final é o maior entre o que
      já existe e o que vem no arquivo — importar o mesmo arquivo de
      novo não cria nada, mas repetições legítimas do arquivo (mesmo
-     dia, mesma descrição, mesmo valor) entram todas na 1ª vez. */
+     dia, mesma descrição, mesmo valor) entram todas na 1ª vez. A
+     importação nunca cria vínculo com caixinha (o arquivo não traz esse
+     dado) e, ao atualizar um lançamento já vinculado, mantém vínculo e
+     ajuste de saldo como estão — mesmo se a categoria mudar no arquivo. */
   importTransactions: defineAction(
     z.object({
       token: tokenField,
@@ -1226,11 +1498,13 @@ export const actions: Record<string, Handler> = {
   ),
 
   /* ---------- Caixinhas ----------
-     Valores lançados à mão (bruto e líquido, como aparecem no banco).
-     Leitura segue a visualização pública: sem login, mostra as do
-     administrador; criar, editar e excluir exigem sessão e só alcançam
-     as caixinhas da própria conta. A listagem traz os totais e o saldo
-     acumulado do painel para a comparação "quanto falta para bater". */
+     Valores lançados à mão (bruto e líquido, como aparecem no banco),
+     com rendimento diário ESTIMADO pelo CDI desde a última atualização
+     (ver projectCaixinha). Leitura segue a visualização pública: sem
+     login, mostra as do administrador; criar, editar e excluir exigem
+     sessão e só alcançam as caixinhas da própria conta. Os totais usam
+     os valores estimados de hoje. Lançamento de Investimentos vinculado
+     a uma caixinha ajusta o saldo dela (aporte soma, resgate subtrai). */
 
   listCaixinhas: defineAction(
     z.object({ token: z.string().max(200).optional() }),
@@ -1244,8 +1518,29 @@ export const actions: Record<string, Handler> = {
         "SELECT * FROM caixinhas WHERE user_id = ? ORDER BY id ASC",
         [user.id], toCaixinhaRow,
       );
-      const grossCents = rows.reduce((s, r) => s + r.grossCents, 0);
-      const netCents = rows.reduce((s, r) => s + r.netCents, 0);
+      const cdi = await fetchCdi();
+      const today = saoPauloDateKey(Date.now());
+      const caixinhas = rows.map((r) => {
+        const p = projectCaixinha(r, cdi, today);
+        return {
+          id: r.id, name: r.name, kind: r.kind, cdiPercent: r.cdiPercent,
+          // Valores informados pelo dono (base da projeção e do formulário).
+          grossCents: r.grossCents, netCents: r.netCents,
+          // Estimativa de hoje com o rendimento diário do CDI.
+          estimatedGrossCents: p.estimatedGrossCents,
+          estimatedNetCents: p.estimatedNetCents,
+          estimatedDailyGainCents: p.estimatedDailyGainCents,
+          businessDaysElapsed: p.businessDaysElapsed,
+          baseDate: p.baseDate,
+          goalCents: r.goalCents,
+          maturityDate: r.maturityDate,
+          updatedAt: new Date(r.updatedAt).toISOString(),
+        };
+      });
+      const grossCents = caixinhas.reduce((s, c) => s + c.estimatedGrossCents, 0);
+      const netCents = caixinhas.reduce((s, c) => s + c.estimatedNetCents, 0);
+      const informedGrossCents = rows.reduce((s, r) => s + r.grossCents, 0);
+      const informedNetCents = rows.reduce((s, r) => s + r.netCents, 0);
       const balanceRows = await query(
         `SELECT type, COALESCE(SUM(amount_cents), 0) AS total FROM transactions
          WHERE user_id = ? AND status = 'pago' GROUP BY type`,
@@ -1258,18 +1553,22 @@ export const actions: Record<string, Handler> = {
       return {
         readOnly: !sessionUser,
         ownerName: user.name,
-        caixinhas: rows.map((r) => ({
-          id: r.id, name: r.name, kind: r.kind, cdiPercent: r.cdiPercent,
-          grossCents: r.grossCents, netCents: r.netCents,
-          goalCents: r.goalCents,
-          maturityDate: r.maturityDate,
-          updatedAt: new Date(r.updatedAt).toISOString(),
-        })),
+        caixinhas,
+        cdi: {
+          dailyRatePercent: cdi.dailyRate * 100,
+          annualRatePercent: (Math.pow(1 + cdi.dailyRate, 252) - 1) * 100,
+          sourceDate: cdi.sourceDate,
+          fallback: cdi.fallback,
+          today,
+        },
+        // Totais estimados de hoje (com rendimento) e os informados.
         totals: { grossCents, netCents, diffCents: grossCents - netCents },
+        totalsInformed: {
+          grossCents: informedGrossCents,
+          netCents: informedNetCents,
+          diffCents: informedGrossCents - informedNetCents,
+        },
         panelBalanceCents,
-        // Positivo: há mais nas caixinhas que no painel (faltam lançamentos
-        // para bater). Negativo: o painel está acima das caixinhas.
-        differenceCents: grossCents - panelBalanceCents,
       };
     },
   ),
@@ -1350,6 +1649,12 @@ export const actions: Record<string, Handler> = {
         (r) => num(r.id),
       );
       if (rows.length === 0) throw new Error("Caixinha não encontrada.");
+      // Lançamentos vinculados ficam, só perdem o vínculo (sem caixinha,
+      // não há saldo para ajustar ao editar/excluir depois).
+      await exec(
+        "UPDATE transactions SET caixinha_id = NULL WHERE caixinha_id = ? AND user_id = ?",
+        [args.id, user.id],
+      );
       return { deleted: rows.length };
     },
   ),
