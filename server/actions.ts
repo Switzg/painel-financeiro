@@ -827,6 +827,87 @@ export const actions: Record<string, Handler> = {
     },
   ),
 
+  /* Exclusão em massa (exige login): lista candidatos por filtros em
+     todos os meses para a interface mostrar a prévia com caixas de
+     seleção, e exclui pelos IDs escolhidos. Só alcança lançamentos da
+     própria conta; a visualização pública não tem acesso a nenhuma
+     das duas ações. */
+  listBulkDeleteCandidates: defineAction(
+    z.object({
+      token: tokenField,
+      categoryId: z.number().int().positive().nullable().optional(),
+      type: z.enum(["todos", "receita", "despesa"]).default("todos"),
+      descriptionContains: z.string().trim().max(140).default(""),
+      startMonth: z.string().regex(monthRe, "Mês inicial inválido.").nullable().optional(),
+      endMonth: z.string().regex(monthRe, "Mês final inválido.").nullable().optional(),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      if (args.startMonth && args.endMonth && args.startMonth > args.endMonth) {
+        throw new Error("O mês inicial não pode ser depois do mês final.");
+      }
+      const cats = await query(
+        "SELECT * FROM categories WHERE user_id = ?", [user.id], toCatRow,
+      );
+      const catById = new Map(cats.map((c) => [c.id, c]));
+      const conditions = ["user_id = ?"];
+      const params: (string | number | null)[] = [user.id];
+      if (args.categoryId) {
+        conditions.push("category_id = ?");
+        params.push(args.categoryId);
+      }
+      if (args.type !== "todos") {
+        conditions.push("type = ?");
+        params.push(args.type);
+      }
+      if (args.startMonth) {
+        conditions.push("date >= ?");
+        params.push(monthRange(args.startMonth).start);
+      }
+      if (args.endMonth) {
+        conditions.push("date <= ?");
+        params.push(monthRange(args.endMonth).end);
+      }
+      const rows = await query(
+        `SELECT * FROM transactions WHERE ${conditions.join(" AND ")}
+         ORDER BY date ASC, id ASC`,
+        params, toTxRow,
+      );
+      // "Contém" filtrado aqui para respeitar acentos e maiúsculas.
+      const needle = args.descriptionContains.trim().toLowerCase();
+      const matched = needle
+        ? rows.filter((r) => r.description.toLowerCase().includes(needle))
+        : rows;
+      const LIMIT = 1000;
+      return {
+        rows: matched.slice(0, LIMIT).map((r) => toTx(r, catById)),
+        totalMatched: matched.length,
+        truncated: matched.length > LIMIT,
+      };
+    },
+  ),
+
+  deleteTransactionsBulk: defineAction(
+    z.object({
+      token: tokenField,
+      ids: z.array(z.number().int().positive())
+        .min(1, "Selecione pelo menos um lançamento para excluir.")
+        .max(1000, "Exclua no máximo 1.000 lançamentos por vez."),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const ids = [...new Set(args.ids)];
+      const placeholders = ids.map(() => "?").join(", ");
+      const rows = await query(
+        `DELETE FROM transactions
+         WHERE user_id = ? AND id IN (${placeholders}) RETURNING id`,
+        [user.id, ...ids],
+        (r) => num(r.id),
+      );
+      return { deleted: rows.length };
+    },
+  ),
+
   setBudget: defineAction(
     z.object({
       token: tokenField,
