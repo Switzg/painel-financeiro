@@ -1449,6 +1449,137 @@ export const actions: Record<string, Handler> = {
     },
   ),
 
+  /* Ano em revista: fechamento do ano escolhido (total ganho, gasto,
+     investido, saldo, melhor/pior mês, categorias campeãs, maior
+     despesa, médias mensais e o mês a mês). Leitura segue a
+     visualização pública: sem login, mostra o ano do administrador. */
+  getYearReview: defineAction(
+    z.object({
+      token: z.string().max(200).optional(),
+      year: z.number().int().min(1970, "Ano inválido.").max(2100, "Ano inválido."),
+    }),
+    async (args) => {
+      const sessionUser = await userFromToken(args.token);
+      const user = sessionUser ?? (await publicOwner());
+      if (!user) {
+        throw new Error("O painel ainda não foi configurado. Crie a conta do administrador para começar.");
+      }
+      const cats = await query(
+        "SELECT * FROM categories WHERE user_id = ? ORDER BY sort ASC, id ASC",
+        [user.id], toCatRow,
+      );
+      const catById = new Map(cats.map((c) => [c.id, c]));
+      const investimentosIds = new Set(
+        cats.filter((c) => isInvestimentos(c)).map((c) => c.id),
+      );
+      const yearRows = await query(
+        `SELECT * FROM transactions
+         WHERE user_id = ? AND date >= ? AND date <= ?
+         ORDER BY date ASC, id ASC`,
+        [user.id, `${args.year}-01-01`, `${args.year}-12-31`], toTxRow,
+      );
+      const yearList = await query(
+        `SELECT DISTINCT substr(date, 1, 4) AS y FROM transactions
+         WHERE user_id = ? ORDER BY y DESC`,
+        [user.id],
+        (r) => num(r.y),
+      );
+      const availableYears = [...new Set([args.year, ...yearList])]
+        .filter((y) => y >= 1970 && y <= 2100)
+        .sort((a, b) => b - a);
+
+      const investedOf = (rows: TxRow[]) => {
+        let aporte = 0, resgate = 0;
+        for (const r of rows) {
+          if (r.status !== "pago" || !investimentosIds.has(r.categoryId)) continue;
+          if (r.type === "despesa") aporte += r.amountCents;
+          else resgate += r.amountCents;
+        }
+        return { aporteCents: aporte, resgateCents: resgate, investedCents: aporte - resgate };
+      };
+      const months = Array.from({ length: 12 }, (_, i) => {
+        const month = `${args.year}-${String(i + 1).padStart(2, "0")}`;
+        const rows = yearRows.filter((r) => r.date.startsWith(month));
+        return { month, ...summarize(rows), ...investedOf(rows), count: rows.length };
+      });
+      const totals = {
+        ...summarize(yearRows),
+        ...investedOf(yearRows),
+        count: yearRows.length,
+        pendingReceitas: yearRows
+          .filter((r) => r.status === "pendente" && r.type === "receita")
+          .reduce((s, r) => s + r.amountCents, 0),
+        pendingDespesas: yearRows
+          .filter((r) => r.status === "pendente" && r.type === "despesa")
+          .reduce((s, r) => s + r.amountCents, 0),
+      };
+      const activeMonths = months.filter((m) => m.count > 0);
+      const bestMonth = activeMonths.length
+        ? [...activeMonths].sort((a, b) => b.saldo - a.saldo)[0] ?? null : null;
+      const worstMonth = activeMonths.length
+        ? [...activeMonths].sort((a, b) => a.saldo - b.saldo)[0] ?? null : null;
+      const avg = (v: number) =>
+        activeMonths.length ? Math.round(v / activeMonths.length) : 0;
+
+      const categoryRanking = (type: "receita" | "despesa") => {
+        const byCat = new Map<number, { totalCents: number; count: number }>();
+        for (const r of yearRows) {
+          if (r.type !== type || r.status !== "pago") continue;
+          const t = byCat.get(r.categoryId) ?? { totalCents: 0, count: 0 };
+          t.totalCents += r.amountCents;
+          t.count += 1;
+          byCat.set(r.categoryId, t);
+        }
+        const grand = type === "receita" ? totals.receitas : totals.despesas;
+        return [...byCat.entries()]
+          .map(([categoryId, t]) => ({
+            categoryId,
+            name: catById.get(categoryId)?.name ?? "Sem categoria",
+            color: catById.get(categoryId)?.color ?? "#64748B",
+            totalCents: t.totalCents, count: t.count,
+            sharePct: grand > 0 ? Math.round((t.totalCents / grand) * 100) : 0,
+          }))
+          .sort((a, b) => b.totalCents - a.totalCents);
+      };
+      const topExpenseCategories = categoryRanking("despesa");
+      const topIncomeCategories = categoryRanking("receita");
+      const biggest = yearRows
+        .filter((r) => r.type === "despesa")
+        .sort((a, b) => b.amountCents - a.amountCents)[0];
+
+      return {
+        readOnly: !sessionUser,
+        ownerName: user.name,
+        year: args.year,
+        availableYears,
+        totals,
+        months,
+        activeMonths: activeMonths.length,
+        bestMonth: bestMonth
+          ? { month: bestMonth.month, saldo: bestMonth.saldo } : null,
+        worstMonth: worstMonth
+          ? { month: worstMonth.month, saldo: worstMonth.saldo } : null,
+        championExpenseCategory: topExpenseCategories[0] ?? null,
+        championIncomeCategory: topIncomeCategories[0] ?? null,
+        topExpenseCategories: topExpenseCategories.slice(0, 8),
+        topIncomeCategories: topIncomeCategories.slice(0, 8),
+        biggestExpense: biggest ? {
+          description: biggest.description
+            || catById.get(biggest.categoryId)?.name || "Despesa",
+          categoryName: catById.get(biggest.categoryId)?.name ?? "Sem categoria",
+          amountCents: biggest.amountCents, date: biggest.date,
+          status: biggest.status,
+        } : null,
+        averages: {
+          receitas: avg(totals.receitas),
+          despesas: avg(totals.despesas),
+          saldo: avg(totals.saldo),
+          investedCents: avg(totals.investedCents),
+        },
+      };
+    },
+  ),
+
   addTransaction: defineAction(
     z.object({
       token: tokenField,
