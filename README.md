@@ -26,10 +26,20 @@ vencimento opcional com **data exata** (dia/mês/ano, como no RDB
 Planejado, com os dias restantes no cartão); na caixinha de
 **objetivo/meta** também dá para
 informar o valor da meta (ex.: R$ 50.000,00) e o cartão mostra a barra
-de progresso, o percentual alcançado e quanto falta. A página mostra
-os totais e a diferença para o
-saldo acumulado do painel, para saber quanto falta lançar para bater
-100% com o banco.
+de progresso, o percentual alcançado e quanto falta. Como as caixinhas
+rendem todo dia útil, a página projeta um **rendimento diário estimado**
+pelo CDI (taxa diária oficial do Banco Central, SGS série 12, com taxa
+reserva de 13,65% a.a. se a API falhar): a partir do último bruto/líquido
+informado, o bruto cresce pelo CDI × percentual da caixinha nos dias
+úteis decorridos (feriados ignorados) e o líquido desconta um IR estimado
+de 22,5% sobre o rendimento novo. Totais e meta usam a estimativa de
+hoje, sempre rotulada; editar os valores recalibra a projeção. No
+formulário de lançamento, escolher a categoria **Investimentos** abre a
+opção de vincular uma caixinha existente: despesa é **aporte** e soma o
+valor no bruto e no líquido dela ao salvar; receita é **resgate** e
+subtrai (resgate maior que o saldo é recusado). Só lançamento realizado
+ajusta o saldo — pendente ajusta ao baixar — e editar, excluir (também
+em massa) ou desvincular desfaz/recalcula o ajuste automaticamente.
 
 A página inicial é o próprio painel em **visualização pública somente
 leitura**: sem login, qualquer pessoa com o link vê os lançamentos, o resumo
