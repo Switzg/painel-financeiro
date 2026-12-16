@@ -48,9 +48,17 @@ export type CardInvoiceOut = {
   prevCycleStart: string; prevCycleEnd: string;
   prevDueDate: string; daysToPrevDue: number;
   prevTotalCents: number; prevCount: number;
-  /** Aproximado a pagar: fatura fechada + parcelas pendentes. */
+  /** Fatura a pagar = a do próximo vencimento: a anterior fechada
+      enquanto aguarda o vencimento (payableClosed), senão a atual
+      aberta (a anterior, já vencida, é presumida paga). */
+  payableClosed: boolean;
+  payableCycleStart: string; payableCycleEnd: string;
+  payableDueDate: string; daysToPayableDue: number;
+  payableTotalCents: number; payableCount: number;
+  /** Aproximado a pagar: fatura do próximo vencimento + parcelas
+      pendentes de faturas anteriores. */
   approxPayableCents: number;
-  nearDue: boolean; overdue: boolean;
+  nearDue: boolean;
   usagePct: number | null;
 };
 
@@ -93,9 +101,9 @@ export type DashboardOut = {
     } | null;
     aporteCents: number; resgateCents: number; investedCents: number;
   };
-  /** Faturas dos cartões: ciclo atual (aberto) e anterior (fechado,
-      a pagar). Valor a pagar é aproximado: fatura fechada + parcelas
-      pendentes de faturas anteriores informadas à mão. */
+  /** Faturas dos cartões: ciclo atual (aberto) e anterior (fechado).
+      A a pagar é a do próximo vencimento; valor aproximado: essa
+      fatura + parcelas pendentes de faturas anteriores à mão. */
   cardInvoices: CardInvoiceOut[];
   /** Patrimônio: saldo do painel + caixinhas estimadas, com evolução. */
   patrimony: {
