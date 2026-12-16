@@ -101,8 +101,8 @@ const SCHEMA_STATEMENTS = [
     updated_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_caixinhas_user ON caixinhas(user_id, id)`,
-  // Configuração da fatura do cartão de crédito por conta: dia de
-  // fechamento, dia de vencimento e limite (opcional).
+  // Configuração antiga da fatura (um cartão só por conta). Mantida
+  // para migrar para a tabela cards abaixo; não é mais usada no app.
   `CREATE TABLE IF NOT EXISTS card_configs (
     user_id INTEGER PRIMARY KEY REFERENCES users(id),
     closing_day INTEGER NOT NULL,
@@ -111,6 +111,26 @@ const SCHEMA_STATEMENTS = [
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
+  // Cartões de crédito da conta (várias faturas): nome, texto que
+  // identifica o cartão nos lançamentos (card_label contém o texto,
+  // sem diferenciar caixa/acentos; vazio = pega os lançamentos no
+  // crédito que nenhum outro cartão identificou), dias de fechamento
+  // e vencimento, limite opcional e o valor manual de parcelas
+  // pendentes de faturas anteriores (parcelamentos que não estão nos
+  // lançamentos), somado ao valor aproximado a pagar.
+  `CREATE TABLE IF NOT EXISTS cards (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    name TEXT NOT NULL,
+    match_text TEXT,
+    closing_day INTEGER NOT NULL,
+    due_day INTEGER NOT NULL,
+    limit_cents INTEGER,
+    pending_previous_cents INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_cards_user ON cards(user_id, id)`,
 ];
 
 // Colunas acrescentadas depois da primeira versão: em bancos que já
@@ -143,6 +163,37 @@ async function addMissingColumns() {
   }
 }
 
+/** Migra a configuração antiga de fatura única (card_configs) para a
+    tabela de vários cartões, uma única vez: cada conta com config
+    antiga ganha um cartão "Meu cartão" sem texto de identificação
+    (pega todos os lançamentos no crédito, como antes). O marcador em
+    app_settings impede recriar o cartão se o dono excluí-lo depois. */
+async function migrateLegacyCardConfigs() {
+  const marker = await db().execute({
+    sql: "SELECT value FROM app_settings WHERE key = ?",
+    args: ["cards_migrated_v1"],
+  });
+  if (marker.rows.length > 0) return;
+  const now = Date.now();
+  await db().execute({
+    sql: `INSERT INTO cards
+            (user_id, name, match_text, closing_day, due_day, limit_cents,
+             pending_previous_cents, created_at, updated_at)
+          SELECT user_id, 'Meu cartão', NULL, closing_day, due_day,
+                 limit_cents, 0, ?, ?
+          FROM card_configs
+          WHERE NOT EXISTS (
+            SELECT 1 FROM cards WHERE cards.user_id = card_configs.user_id
+          )`,
+    args: [now, now],
+  });
+  await db().execute({
+    sql: `INSERT INTO app_settings (key, value) VALUES ('cards_migrated_v1', '1')
+          ON CONFLICT(key) DO UPDATE SET value = '1'`,
+    args: [],
+  });
+}
+
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {
     schemaReady = (async () => {
@@ -150,6 +201,7 @@ export function ensureSchema(): Promise<void> {
         await db().execute(sql);
       }
       await addMissingColumns();
+      await migrateLegacyCardConfigs();
       // Índice da coluna nova só depois da migração: num banco antigo a
       // coluna ainda não existe quando os CREATE TABLE rodam.
       await db().execute(
