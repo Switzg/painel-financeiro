@@ -634,7 +634,10 @@ async function validateCaixinhaLink(
    soma as despesas no Cartão de Crédito com data dentro do ciclo e
    cujo rótulo (card_label) contém o texto de identificação do cartão.
    Cartão sem texto pega os lançamentos no crédito que nenhum outro
-   cartão identificou. O valor a pagar é aproximado: fatura fechada +
+   cartão identificou. O valor a pagar é aproximado e se refere à
+   fatura do próximo vencimento: a fechada, se ela ainda aguarda o
+   vencimento, ou a atual aberta, se o vencimento da anterior já
+   passou (presumida paga, nunca exibida como vencida) — mais as
    parcelas pendentes de faturas anteriores informadas à mão.
    Patrimônio: saldo acumulado do painel + caixinhas estimadas de hoje.
    Resumo do mês e alertas são calculados dos mesmos dados do dashboard. */
@@ -736,8 +739,15 @@ function dueDateFor(closingDay: number, dueDay: number, closeY: number, closeM: 
 
 /** Ciclo atual da fatura: fecha no dia configurado; compras do dia
     seguinte ao fechamento anterior até o fechamento entram nela.
-    Também devolve o ciclo anterior já fechado (a fatura a pagar) e
-    os vencimentos dos dois. */
+    Também devolve o ciclo anterior já fechado, os vencimentos dos
+    dois e qual deles é a fatura a pagar: a do próximo vencimento.
+    Se a fechada ainda aguarda o vencimento (hoje depois do
+    fechamento e até o vencimento, inclusive), ela é a a pagar; se
+    o vencimento dela já passou, presume-se paga e a a pagar é a
+    atual aberta, que vence no próximo vencimento. Ex.: fechamento
+    dia 19 e vencimento dia 26 — em 16/12 a a pagar é a que fecha
+    19/12 e vence 26/12 (não a de 26/11); em 20/12 é a fechada em
+    19/12 aguardando 26/12; em 27/12 volta a ser a atual aberta. */
 function cardCycle(closingDay: number, dueDay: number, todayKey: string) {
   const [y = 1970, m = 1] = todayKey.split("-").map(Number);
   let closeY = y, closeM = m;
@@ -756,12 +766,25 @@ function cardCycle(closingDay: number, dueDay: number, todayKey: string) {
   const prevCycleStart = addDaysKey(clampedDate(prevPrevY, prevPrevM, closingDay), 1);
   const dueDate = dueDateFor(closingDay, dueDay, closeY, closeM);
   const prevDueDate = dueDateFor(closingDay, dueDay, prevY, prevM);
+  const daysToPrevDue = diffDaysKey(todayKey, prevDueDate);
+  // A fatura a pagar é a do próximo vencimento (o menor vencimento
+  // de hoje em diante): a anterior fechada enquanto o vencimento
+  // dela não passa; depois disso ela é presumida paga e a a pagar
+  // passa a ser a atual aberta. O vencimento da atual é sempre
+  // futuro, pois cai depois do fechamento, que é hoje ou depois.
+  const payableClosed = daysToPrevDue >= 0;
   return {
     cycleStart, cycleEnd, dueDate,
     daysToClose: diffDaysKey(todayKey, cycleEnd),
     daysToDue: diffDaysKey(todayKey, dueDate),
     prevCycleStart, prevCycleEnd, prevDueDate,
-    daysToPrevDue: diffDaysKey(todayKey, prevDueDate),
+    daysToPrevDue,
+    payableClosed,
+    payableCycleStart: payableClosed ? prevCycleStart : cycleStart,
+    payableCycleEnd: payableClosed ? prevCycleEnd : cycleEnd,
+    payableDueDate: payableClosed ? prevDueDate : dueDate,
+    daysToPayableDue: payableClosed
+      ? daysToPrevDue : diffDaysKey(todayKey, dueDate),
   };
 }
 
@@ -1136,8 +1159,9 @@ export const actions: Record<string, Handler> = {
         investedCents: aporteCents - resgateCents,
       };
 
-      // Faturas dos cartões: ciclo atual (aberto) e anterior (fechado,
-      // a pagar) de cada cartão. Lançamento no crédito vai para o
+      // Faturas dos cartões: ciclo atual (aberto) e anterior (fechado)
+      // de cada cartão; a a pagar é a do próximo vencimento (ver
+      // cardCycle). Lançamento no crédito vai para o
       // cartão cujo texto de identificação aparece no rótulo dele;
       // cartão sem texto pega os que nenhum outro identificou.
       const cardRows = await ownCards(user.id);
@@ -1171,10 +1195,17 @@ export const actions: Record<string, Handler> = {
             prevTotal += r.amountCents; prevCount += 1;
           }
         }
-        // Aproximado: parcelas de faturas anteriores que não estão nos
-        // lançamentos entram no valor a pagar (e no total devido).
-        const approxPayableCents = prevTotal + card.pendingPreviousCents;
-        const approxOwedCents = prevTotal + cycleTotal + card.pendingPreviousCents;
+        // Fatura a pagar = a do próximo vencimento: a anterior fechada
+        // só enquanto aguarda o vencimento; vencido o prazo dela, ela
+        // é presumida paga e a a pagar é a atual aberta. Aproximado:
+        // parcelas de faturas anteriores que não estão nos lançamentos
+        // entram no valor a pagar (e no total devido, uma vez só). No
+        // total devido, a anterior só conta enquanto aguarda pagamento.
+        const payableTotalCents = cycle.payableClosed ? prevTotal : cycleTotal;
+        const payableCount = cycle.payableClosed ? prevCount : cycleCount;
+        const approxPayableCents = payableTotalCents + card.pendingPreviousCents;
+        const approxOwedCents = (cycle.payableClosed ? prevTotal + cycleTotal : cycleTotal)
+          + card.pendingPreviousCents;
         return {
           id: card.id, name: card.name, matchText: card.matchText,
           closingDay: card.closingDay, dueDay: card.dueDay,
@@ -1188,9 +1219,14 @@ export const actions: Record<string, Handler> = {
           prevCycleStart: cycle.prevCycleStart, prevCycleEnd: cycle.prevCycleEnd,
           prevDueDate: cycle.prevDueDate, daysToPrevDue: cycle.daysToPrevDue,
           prevTotalCents: prevTotal, prevCount,
+          payableClosed: cycle.payableClosed,
+          payableCycleStart: cycle.payableCycleStart,
+          payableCycleEnd: cycle.payableCycleEnd,
+          payableDueDate: cycle.payableDueDate,
+          daysToPayableDue: cycle.daysToPayableDue,
+          payableTotalCents, payableCount,
           approxPayableCents,
-          nearDue: cycle.daysToPrevDue >= 0 && cycle.daysToPrevDue <= 5,
-          overdue: cycle.daysToPrevDue < 0,
+          nearDue: cycle.daysToPayableDue >= 0 && cycle.daysToPayableDue <= 5,
           usagePct: card.limitCents
             ? Math.round((approxOwedCents / card.limitCents) * 100) : null,
         };
@@ -1311,22 +1347,17 @@ export const actions: Record<string, Handler> = {
         }
       }
       for (const inv of cardInvoices) {
-        if (inv.approxPayableCents > 0 && inv.overdue) {
+        // Sem alerta de fatura vencida: passado o vencimento, a fatura
+        // anterior é presumida paga e a a pagar passa a ser a do
+        // próximo vencimento (ver cardCycle).
+        if (inv.approxPayableCents > 0 && inv.nearDue) {
           alerts.push({
-            id: `fatura-vencida-${inv.id}-${inv.prevDueDate}`, kind: "fatura",
-            severity: "danger",
-            title: `Fatura ${inv.name} vencida`,
-            detail: `Venceu há ${-inv.daysToPrevDue} ${inv.daysToPrevDue === -1 ? "dia" : "dias"}. Valor aproximado a pagar:`,
-            amountCents: inv.approxPayableCents,
-          });
-        } else if (inv.approxPayableCents > 0 && inv.nearDue) {
-          alerts.push({
-            id: `fatura-vencendo-${inv.id}-${inv.prevDueDate}`, kind: "fatura",
+            id: `fatura-vencendo-${inv.id}-${inv.payableDueDate}`, kind: "fatura",
             severity: "warn",
             title: `Fatura ${inv.name} perto do vencimento`,
-            detail: inv.daysToPrevDue === 0
+            detail: inv.daysToPayableDue === 0
               ? "Vence hoje. Valor aproximado a pagar:"
-              : `Vence em ${inv.daysToPrevDue} ${inv.daysToPrevDue === 1 ? "dia" : "dias"}. Valor aproximado a pagar:`,
+              : `Vence em ${inv.daysToPayableDue} ${inv.daysToPayableDue === 1 ? "dia" : "dias"}. Valor aproximado a pagar:`,
             amountCents: inv.approxPayableCents,
           });
         }
