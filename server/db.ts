@@ -90,6 +90,9 @@ const SCHEMA_STATEMENTS = [
     cdi_percent REAL,
     gross_cents INTEGER NOT NULL DEFAULT 0,
     net_cents INTEGER NOT NULL DEFAULT 0,
+    goal_cents INTEGER,
+    -- Nome antigo da coluna: guarda a data exata de vencimento
+    -- (AAAA-MM-DD) ou, em registros antigos, só o mês (AAAA-MM).
     maturity_month TEXT,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
@@ -104,6 +107,8 @@ const SCHEMA_STATEMENTS = [
 const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: "transactions", column: "payment_method", definition: "TEXT" },
   { table: "transactions", column: "card_label", definition: "TEXT" },
+  // Objetivo/meta da caixinha (ex.: juntar R$ 50.000,00).
+  { table: "caixinhas", column: "goal_cents", definition: "INTEGER" },
 ];
 
 async function addMissingColumns() {

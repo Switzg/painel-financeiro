@@ -45,7 +45,6 @@ const CAIXINHA_KINDS = [
   "Caixinha Turbo",
   "RDB imediato (100% do CDI)",
   "RDB Planejado",
-  "RDB Resgate Planejado",
   "Caixinha de objetivo/meta",
   "Outro",
 ] as const;
@@ -53,7 +52,22 @@ type CaixinhaKind = (typeof CAIXINHA_KINDS)[number];
 const caixinhaKindEnum = z.enum(CAIXINHA_KINDS, "Tipo de caixinha inválido.");
 const monthRe = /^\d{4}-(0[1-9]|1[0-2])$/;
 const dateRe = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
-const tokenField = z.string().min(1, "Sessão inválida. Entre novamente.").max(200);
+// Vencimento da caixinha: data exata (AAAA-MM-DD, ex.: RDB Planejado
+// vence num dia certo). Valores antigos só com mês (AAAA-MM) continuam
+// aceitos e são tratados como aquele mês, sem quebrar registros salvos.
+function isValidMaturityDate(v: string): boolean {
+  if (monthRe.test(v)) return true;
+  if (!dateRe.test(v)) return false;
+  const [y = 0, m = 0, d = 0] = v.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+const maturityField = z.string({ error: "Data de vencimento inválida." })
+  .refine(isValidMaturityDate,
+    "Data de vencimento inválida. Use uma data real, por exemplo 15/08/2027.")
+  .nullable().optional();
+const tokenField = z.string({ error: "Sessão inválida. Entre novamente." })
+  .min(1, "Sessão inválida. Entre novamente.").max(200);
 const emailField = z.string().trim().toLowerCase().email("Informe um e-mail válido.").max(160);
 const passwordField = z.string().min(8, "A senha precisa de pelo menos 8 caracteres.").max(200);
 
@@ -99,7 +113,8 @@ type TxRow = {
 type CaixinhaRow = {
   id: number; userId: number | null; name: string; kind: CaixinhaKind;
   cdiPercent: number | null; grossCents: number; netCents: number;
-  maturityMonth: string | null; createdAt: number; updatedAt: number;
+  goalCents: number | null;
+  maturityDate: string | null; createdAt: number; updatedAt: number;
 };
 
 const num = (v: unknown): number => Number(v ?? 0);
@@ -144,11 +159,18 @@ function toCaixinhaRow(r: Record<string, unknown>): CaixinhaRow {
   return {
     id: num(r.id), userId: numOrNull(r.user_id),
     name: String(r.name),
-    kind: (CAIXINHA_KINDS as readonly string[]).includes(String(r.kind))
-      ? (r.kind as CaixinhaKind) : "Outro",
+    // "RDB Resgate Planejado" era o mesmo tipo duplicado; registros
+    // antigos com esse valor são exibidos como "RDB Planejado".
+    kind: String(r.kind) === "RDB Resgate Planejado"
+      ? "RDB Planejado"
+      : (CAIXINHA_KINDS as readonly string[]).includes(String(r.kind))
+        ? (r.kind as CaixinhaKind) : "Outro",
     cdiPercent: numOrNull(r.cdi_percent),
     grossCents: num(r.gross_cents), netCents: num(r.net_cents),
-    maturityMonth: r.maturity_month === null || r.maturity_month === undefined
+    goalCents: numOrNull(r.goal_cents),
+    // Coluna antiga maturity_month guarda a data exata (AAAA-MM-DD)
+    // ou, em registros antigos, só o mês (AAAA-MM).
+    maturityDate: r.maturity_month === null || r.maturity_month === undefined
       ? null : String(r.maturity_month),
     createdAt: num(r.created_at), updatedAt: num(r.updated_at),
   };
@@ -1239,7 +1261,8 @@ export const actions: Record<string, Handler> = {
         caixinhas: rows.map((r) => ({
           id: r.id, name: r.name, kind: r.kind, cdiPercent: r.cdiPercent,
           grossCents: r.grossCents, netCents: r.netCents,
-          maturityMonth: r.maturityMonth,
+          goalCents: r.goalCents,
+          maturityDate: r.maturityDate,
           updatedAt: new Date(r.updatedAt).toISOString(),
         })),
         totals: { grossCents, netCents, diffCents: grossCents - netCents },
@@ -1260,8 +1283,11 @@ export const actions: Record<string, Handler> = {
         .nullable().optional(),
       grossCents: z.number().int().min(0, "Informe o valor bruto (pode ser zero)."),
       netCents: z.number().int().min(0, "Informe o valor líquido (pode ser zero)."),
-      maturityMonth: z.string().regex(monthRe, "Mês de vencimento inválido.")
+      goalCents: z.number({ error: "Informe um valor de objetivo válido, por exemplo 50.000,00." })
+        .int("Informe um valor de objetivo válido, por exemplo 50.000,00.")
+        .positive("Informe um valor de objetivo maior que zero.")
         .nullable().optional(),
+      maturityDate: maturityField,
     }),
     async (args) => {
       const user = await requireUser(args.token);
@@ -1269,10 +1295,11 @@ export const actions: Record<string, Handler> = {
       const inserted = await queryOne(
         `INSERT INTO caixinhas
            (user_id, name, kind, cdi_percent, gross_cents, net_cents,
-            maturity_month, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+            goal_cents, maturity_month, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
         [user.id, args.name.trim(), args.kind, args.cdiPercent ?? null,
-          args.grossCents, args.netCents, args.maturityMonth ?? null, now, now],
+          args.grossCents, args.netCents, args.goalCents ?? null,
+          args.maturityDate ?? null, now, now],
         (r) => num(r.id),
       );
       return { id: inserted ?? 0 };
@@ -1289,18 +1316,22 @@ export const actions: Record<string, Handler> = {
         .nullable().optional(),
       grossCents: z.number().int().min(0, "Informe o valor bruto (pode ser zero)."),
       netCents: z.number().int().min(0, "Informe o valor líquido (pode ser zero)."),
-      maturityMonth: z.string().regex(monthRe, "Mês de vencimento inválido.")
+      goalCents: z.number({ error: "Informe um valor de objetivo válido, por exemplo 50.000,00." })
+        .int("Informe um valor de objetivo válido, por exemplo 50.000,00.")
+        .positive("Informe um valor de objetivo maior que zero.")
         .nullable().optional(),
+      maturityDate: maturityField,
     }),
     async (args) => {
       const user = await requireUser(args.token);
       const rows = await query(
         `UPDATE caixinhas
          SET name = ?, kind = ?, cdi_percent = ?, gross_cents = ?,
-             net_cents = ?, maturity_month = ?, updated_at = ?
+             net_cents = ?, goal_cents = ?, maturity_month = ?, updated_at = ?
          WHERE id = ? AND user_id = ? RETURNING id`,
         [args.name.trim(), args.kind, args.cdiPercent ?? null,
-          args.grossCents, args.netCents, args.maturityMonth ?? null,
+          args.grossCents, args.netCents, args.goalCents ?? null,
+          args.maturityDate ?? null,
           Date.now(), args.id, user.id],
         (r) => num(r.id),
       );
