@@ -20,9 +20,14 @@ descrição e período em todos os meses, prévia com caixas de seleção para
 desmarcar o que deve ficar e confirmação final com quantidade e total —
 só alcança os lançamentos da própria conta. A aba **Caixinhas** guarda o
 dinheiro das caixinhas do banco (ex.: Nubank — Turbo, RDB imediato,
-RDB Planejado, RDB Resgate Planejado, objetivo/meta ou outro), com
+RDB Planejado, objetivo/meta ou outro), com
 percentual do CDI editável, valor bruto e líquido lançados à mão e
-vencimento opcional; a página mostra os totais e a diferença para o
+vencimento opcional com **data exata** (dia/mês/ano, como no RDB
+Planejado, com os dias restantes no cartão); na caixinha de
+**objetivo/meta** também dá para
+informar o valor da meta (ex.: R$ 50.000,00) e o cartão mostra a barra
+de progresso, o percentual alcançado e quanto falta. A página mostra
+os totais e a diferença para o
 saldo acumulado do painel, para saber quanto falta lançar para bater
 100% com o banco.
 
