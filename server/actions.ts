@@ -639,13 +639,19 @@ async function validateCaixinhaLink(
    vencimento, ou a atual aberta, se o vencimento da anterior já
    passou (presumida paga, nunca exibida como vencida) — mais as
    parcelas pendentes de faturas anteriores informadas à mão.
-   Patrimônio: saldo acumulado do painel + caixinhas estimadas de hoje.
+   Patrimônio: contado UMA vez — é o saldo acumulado do painel, que
+   já inclui o dinheiro investido; as caixinhas são onde parte desse
+   saldo está guardada (composição, não soma). Somar os dois
+   duplicaria o mesmo dinheiro.
    Resumo do mês e alertas são calculados dos mesmos dados do dashboard. */
 
 type CardRow = {
   id: number; userId: number; name: string; matchText: string | null;
   closingDay: number; dueDay: number; limitCents: number | null;
-  pendingPreviousCents: number; updatedAt: number;
+  pendingPreviousCents: number;
+  /** Compras no dia do fechamento vão para a próxima fatura. */
+  closingDayNextInvoice: boolean;
+  updatedAt: number;
 };
 function toCardRow(r: Record<string, unknown>): CardRow {
   return {
@@ -654,6 +660,7 @@ function toCardRow(r: Record<string, unknown>): CardRow {
     closingDay: num(r.closing_day), dueDay: num(r.due_day),
     limitCents: numOrNull(r.limit_cents),
     pendingPreviousCents: num(r.pending_previous_cents),
+    closingDayNextInvoice: num(r.closing_day_next_invoice) === 1,
     updatedAt: num(r.updated_at),
   };
 }
@@ -748,22 +755,38 @@ function dueDateFor(closingDay: number, dueDay: number, closeY: number, closeM: 
     dia 19 e vencimento dia 26 — em 16/12 a a pagar é a que fecha
     19/12 e vence 26/12 (não a de 26/11); em 20/12 é a fechada em
     19/12 aguardando 26/12; em 27/12 volta a ser a atual aberta. */
-function cardCycle(closingDay: number, dueDay: number, todayKey: string) {
+function cardCycle(
+  closingDay: number, dueDay: number, todayKey: string,
+  closingDayNextInvoice = false,
+) {
+  // Com a opção ligada (banco fecha de manhã), compra no dia do
+  // fechamento já é da próxima fatura: o ciclo vai do dia do
+  // fechamento do mês anterior até a véspera do fechamento atual
+  // (ex.: 19/11–18/12, fecha 19/12, vence 26/12). Desligada, vai do
+  // dia seguinte ao fechamento anterior até o dia do fechamento
+  // (20/11–19/12). O vencimento não muda nos dois modos.
+  const endOffset = closingDayNextInvoice ? -1 : 0;
+  const startOffset = closingDayNextInvoice ? 0 : 1;
   const [y = 1970, m = 1] = todayKey.split("-").map(Number);
   let closeY = y, closeM = m;
-  let cycleEnd = clampedDate(closeY, closeM, closingDay);
+  let closingDate = clampedDate(closeY, closeM, closingDay);
+  let cycleEnd = addDaysKey(closingDate, endOffset);
   if (todayKey > cycleEnd) {
     closeM += 1;
     if (closeM > 12) { closeM = 1; closeY += 1; }
-    cycleEnd = clampedDate(closeY, closeM, closingDay);
+    closingDate = clampedDate(closeY, closeM, closingDay);
+    cycleEnd = addDaysKey(closingDate, endOffset);
   }
   let prevY = closeY, prevM = closeM - 1;
   if (prevM < 1) { prevM = 12; prevY -= 1; }
-  const prevCycleEnd = clampedDate(prevY, prevM, closingDay);
-  const cycleStart = addDaysKey(prevCycleEnd, 1);
+  const prevClosingDate = clampedDate(prevY, prevM, closingDay);
+  const prevCycleEnd = addDaysKey(prevClosingDate, endOffset);
+  const cycleStart = addDaysKey(prevClosingDate, startOffset);
   let prevPrevY = prevY, prevPrevM = prevM - 1;
   if (prevPrevM < 1) { prevPrevM = 12; prevPrevY -= 1; }
-  const prevCycleStart = addDaysKey(clampedDate(prevPrevY, prevPrevM, closingDay), 1);
+  const prevCycleStart = addDaysKey(
+    clampedDate(prevPrevY, prevPrevM, closingDay), startOffset,
+  );
   const dueDate = dueDateFor(closingDay, dueDay, closeY, closeM);
   const prevDueDate = dueDateFor(closingDay, dueDay, prevY, prevM);
   const daysToPrevDue = diffDaysKey(todayKey, prevDueDate);
@@ -775,7 +798,8 @@ function cardCycle(closingDay: number, dueDay: number, todayKey: string) {
   const payableClosed = daysToPrevDue >= 0;
   return {
     cycleStart, cycleEnd, dueDate,
-    daysToClose: diffDaysKey(todayKey, cycleEnd),
+    closingDate,
+    daysToClose: diffDaysKey(todayKey, closingDate),
     daysToDue: diffDaysKey(todayKey, dueDate),
     prevCycleStart, prevCycleEnd, prevDueDate,
     daysToPrevDue,
@@ -1166,13 +1190,20 @@ export const actions: Record<string, Handler> = {
       // cartão sem texto pega os que nenhum outro identificou.
       const cardRows = await ownCards(user.id);
       const cardCycles = cardRows.map((card) => ({
-        card, cycle: cardCycle(card.closingDay, card.dueDay, todayKey),
+        card, cycle: cardCycle(card.closingDay, card.dueDay, todayKey, card.closingDayNextInvoice),
       }));
       type CreditRow = { date: string; amountCents: number; cardLabel: string | null };
       let creditRows: CreditRow[] = [];
       if (cardCycles.length > 0) {
-        const rangeStart = cardCycles.map((c) => c.cycle.prevCycleStart).sort()[0] ?? todayKey;
-        const rangeEnd = cardCycles.map((c) => c.cycle.cycleEnd).sort().at(-1) ?? todayKey;
+        // Janela larga o bastante para os ciclos que fecham/vencem no
+        // mês aberto (calendário) além do ciclo atual/anterior.
+        const rangeStart = [
+          ...cardCycles.map((c) => c.cycle.prevCycleStart),
+          addDaysKey(start, -62),
+        ].sort()[0] ?? todayKey;
+        const rangeEnd = [
+          ...cardCycles.map((c) => c.cycle.cycleEnd), end,
+        ].sort().at(-1) ?? todayKey;
         creditRows = await query(
           `SELECT date, amount_cents, card_label FROM transactions
            WHERE user_id = ? AND type = 'despesa'
@@ -1211,6 +1242,8 @@ export const actions: Record<string, Handler> = {
           closingDay: card.closingDay, dueDay: card.dueDay,
           limitCents: card.limitCents,
           pendingPreviousCents: card.pendingPreviousCents,
+          closingDayNextInvoice: card.closingDayNextInvoice,
+          closingDate: cycle.closingDate,
           cycleStart: cycle.cycleStart, cycleEnd: cycle.cycleEnd,
           dueDate: cycle.dueDate, daysToClose: cycle.daysToClose,
           daysToDue: cycle.daysToDue,
@@ -1232,6 +1265,81 @@ export const actions: Record<string, Handler> = {
         };
       });
 
+      /* ----- Calendário financeiro do mês aberto -----
+         Totais por dia (entrou/saiu realizados e pendentes) e os
+         eventos de fatura que caem no mês: fechamento e vencimento
+         de cada cartão, com o valor aproximado do ciclo. */
+      type CalendarDay = {
+        date: string; incomeCents: number; expenseCents: number;
+        pendingIncomeCents: number; pendingExpenseCents: number; count: number;
+      };
+      const calendarDayMap = new Map<string, CalendarDay>();
+      for (let d = start; d <= end; d = addDaysKey(d, 1)) {
+        calendarDayMap.set(d, {
+          date: d, incomeCents: 0, expenseCents: 0,
+          pendingIncomeCents: 0, pendingExpenseCents: 0, count: 0,
+        });
+      }
+      for (const r of rows) {
+        const day = calendarDayMap.get(r.date);
+        if (!day) continue;
+        day.count += 1;
+        if (r.type === "receita") {
+          if (r.status === "pago") day.incomeCents += r.amountCents;
+          else day.pendingIncomeCents += r.amountCents;
+        } else if (r.status === "pago") day.expenseCents += r.amountCents;
+        else day.pendingExpenseCents += r.amountCents;
+      }
+      type CalendarEvent = {
+        date: string; kind: "fechamento" | "vencimento";
+        cardId: number; cardName: string; amountCents: number;
+      };
+      const calendarEvents: CalendarEvent[] = [];
+      const [calY = 1970, calM = 1] = args.month.split("-").map(Number);
+      for (const card of cardRows) {
+        // Ciclos que fecham no mês anterior, no aberto e no seguinte
+        // cobrem todo fechamento/vencimento dentro do mês aberto.
+        for (const offset of [-1, 0, 1]) {
+          const total = calY * 12 + (calM - 1) + offset;
+          const closeY = Math.floor(total / 12);
+          const closeM = (total % 12) + 1;
+          const closingDate = clampedDate(closeY, closeM, card.closingDay);
+          const cycleEnd = addDaysKey(
+            closingDate, card.closingDayNextInvoice ? -1 : 0,
+          );
+          const prevTotalM = total - 1;
+          const cycleStart = addDaysKey(
+            clampedDate(Math.floor(prevTotalM / 12), (prevTotalM % 12) + 1, card.closingDay),
+            card.closingDayNextInvoice ? 0 : 1,
+          );
+          const dueDate = dueDateFor(card.closingDay, card.dueDay, closeY, closeM);
+          let cycleTotal = 0;
+          for (const r of creditRows) {
+            if (attributeCardId(cardRows, r.cardLabel) !== card.id) continue;
+            if (r.date >= cycleStart && r.date <= cycleEnd) cycleTotal += r.amountCents;
+          }
+          if (closingDate >= start && closingDate <= end) {
+            calendarEvents.push({
+              date: closingDate, kind: "fechamento", cardId: card.id,
+              cardName: card.name, amountCents: cycleTotal,
+            });
+          }
+          if (dueDate >= start && dueDate <= end) {
+            calendarEvents.push({
+              date: dueDate, kind: "vencimento", cardId: card.id,
+              cardName: card.name,
+              amountCents: cycleTotal + card.pendingPreviousCents,
+            });
+          }
+        }
+      }
+      calendarEvents.sort((a, b) => a.date.localeCompare(b.date) || a.cardId - b.cardId);
+      const calendar = {
+        month: args.month,
+        days: [...calendarDayMap.values()],
+        events: calendarEvents,
+      };
+
       // Caixinhas estimadas (patrimônio e alerta de vencimento).
       const caixinhaRows = await query(
         "SELECT * FROM caixinhas WHERE user_id = ? ORDER BY id ASC",
@@ -1241,9 +1349,14 @@ export const actions: Record<string, Handler> = {
       const caixinhasEstimated = caixinhaRows.reduce(
         (sum, r) => sum + projectCaixinha(r, cdi, todayKey).estimatedGrossCents, 0,
       );
-      // Evolução simples do patrimônio: saldo acumulado do painel no fim
-      // de cada um dos últimos 6 meses (até o mês aberto) + caixinhas
-      // estimadas de hoje (valor atual, sem histórico de caixinha).
+      // Patrimônio contado uma vez só: o saldo acumulado do painel já
+      // inclui o dinheiro investido (aporte é despesa no painel, mas o
+      // saldo dele foi ajustado para bater com o banco); as caixinhas
+      // mostram ONDE parte desse saldo está guardada. Somar saldo +
+      // caixinhas duplicaria o mesmo dinheiro (ex.: saldo R$ 11.950,81
+      // e caixinhas R$ 11.950,81 são o mesmo valor, não R$ 23.901,62).
+      // Evolução: saldo acumulado do painel no fim de cada um dos
+      // últimos 6 meses (até o mês aberto), sem somar caixinha.
       const monthlyRows = await query(
         `SELECT substr(date, 1, 7) AS month, type,
                 COALESCE(SUM(amount_cents), 0) AS total
@@ -1266,13 +1379,17 @@ export const actions: Record<string, Handler> = {
           month: m,
           panelBalanceCents: cumulative,
           caixinhasCents: caixinhasEstimated,
-          totalCents: cumulative + caixinhasEstimated,
+          // Sem duplicar: o total do mês é o saldo acumulado dele.
+          totalCents: cumulative,
         };
       });
       const patrimony = {
         panelBalanceCents: totalBalance.saldo,
         caixinhasCents: caixinhasEstimated,
-        totalCents: totalBalance.saldo + caixinhasEstimated,
+        /** Parte do saldo fora das caixinhas (conta corrente etc.). */
+        availableCents: totalBalance.saldo - caixinhasEstimated,
+        /** Patrimônio = saldo do painel, contado uma vez só. */
+        totalCents: totalBalance.saldo,
         evolution: patrimonyEvolution,
       };
 
@@ -1442,6 +1559,7 @@ export const actions: Record<string, Handler> = {
         totalBalance,
         monthSummary,
         cardInvoices,
+        calendar,
         patrimony,
         alerts,
         descriptionSuggestions,
@@ -2280,6 +2398,7 @@ export const actions: Record<string, Handler> = {
         .nullable().optional(),
       pendingPreviousCents: z.number().int()
         .min(0, "Parcelas pendentes não podem ser negativas.").default(0),
+      closingDayNextInvoice: z.boolean().default(false),
     }),
     async (args) => {
       const user = await requireUser(args.token);
@@ -2289,10 +2408,12 @@ export const actions: Record<string, Handler> = {
       const inserted = await queryOne(
         `INSERT INTO cards
            (user_id, name, match_text, closing_day, due_day, limit_cents,
-            pending_previous_cents, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+            pending_previous_cents, closing_day_next_invoice,
+            created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
         [user.id, args.name.trim(), matchText, args.closingDay, args.dueDay,
-          args.limitCents ?? null, args.pendingPreviousCents, now, now],
+          args.limitCents ?? null, args.pendingPreviousCents,
+          args.closingDayNextInvoice ? 1 : 0, now, now],
         (r) => num(r.id),
       );
       return { id: inserted ?? 0 };
@@ -2313,6 +2434,7 @@ export const actions: Record<string, Handler> = {
         .nullable().optional(),
       pendingPreviousCents: z.number().int()
         .min(0, "Parcelas pendentes não podem ser negativas.").default(0),
+      closingDayNextInvoice: z.boolean().default(false),
     }),
     async (args) => {
       const user = await requireUser(args.token);
@@ -2321,11 +2443,12 @@ export const actions: Record<string, Handler> = {
       const rows = await query(
         `UPDATE cards
          SET name = ?, match_text = ?, closing_day = ?, due_day = ?,
-             limit_cents = ?, pending_previous_cents = ?, updated_at = ?
+             limit_cents = ?, pending_previous_cents = ?,
+             closing_day_next_invoice = ?, updated_at = ?
          WHERE id = ? AND user_id = ? RETURNING id`,
         [args.name.trim(), matchText, args.closingDay, args.dueDay,
           args.limitCents ?? null, args.pendingPreviousCents,
-          Date.now(), args.id, user.id],
+          args.closingDayNextInvoice ? 1 : 0, Date.now(), args.id, user.id],
         (r) => num(r.id),
       );
       if (rows.length === 0) throw new Error("Cartão não encontrado.");

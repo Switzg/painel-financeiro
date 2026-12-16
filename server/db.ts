@@ -127,6 +127,9 @@ const SCHEMA_STATEMENTS = [
     due_day INTEGER NOT NULL,
     limit_cents INTEGER,
     pending_previous_cents INTEGER NOT NULL DEFAULT 0,
+    -- 1 = compras no dia do fechamento vão para a próxima fatura
+    -- (banco fecha de manhã); 0 = entram na fatura que fecha no dia.
+    closing_day_next_invoice INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
@@ -144,6 +147,9 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: "transactions", column: "caixinha_id", definition: "INTEGER" },
   // Objetivo/meta da caixinha (ex.: juntar R$ 50.000,00).
   { table: "caixinhas", column: "goal_cents", definition: "INTEGER" },
+  // Opção por cartão: compras no dia do fechamento vão para a
+  // próxima fatura (padrão desligado nos cartões existentes).
+  { table: "cards", column: "closing_day_next_invoice", definition: "INTEGER NOT NULL DEFAULT 0" },
 ];
 
 async function addMissingColumns() {
