@@ -54,6 +54,51 @@ export type DashboardOut = {
   totalCount: number;
   /** Saldo acumulado de todos os meses (só realizados). */
   totalBalance: { receitas: number; despesas: number; saldo: number };
+  /** Resumo do mês aberto: maior despesa, categoria que mais cresceu
+      vs. mês anterior e total investido (aportes − resgates pagos). */
+  monthSummary: {
+    receitas: number; despesas: number; saldo: number;
+    biggestExpense: {
+      description: string; categoryName: string;
+      amountCents: number; date: string;
+    } | null;
+    topGrowthCategory: {
+      categoryId: number; name: string; color: string;
+      currentCents: number; previousCents: number;
+      deltaCents: number; deltaPct: number | null;
+    } | null;
+    aporteCents: number; resgateCents: number; investedCents: number;
+  };
+  /** Fatura do cartão de crédito no ciclo atual (config por conta). */
+  cardInvoice: {
+    configured: boolean;
+    closingDay: number | null; dueDay: number | null;
+    limitCents: number | null;
+    cycleStart: string | null; cycleEnd: string | null;
+    dueDate: string | null; daysToClose: number | null;
+    nearClosing: boolean;
+    totalCents: number; count: number; usagePct: number | null;
+  };
+  /** Patrimônio: saldo do painel + caixinhas estimadas, com evolução. */
+  patrimony: {
+    panelBalanceCents: number; caixinhasCents: number; totalCents: number;
+    evolution: {
+      month: string; panelBalanceCents: number;
+      caixinhasCents: number; totalCents: number;
+    }[];
+  };
+  /** Alertas ativos (orçamento, vencimentos, contas a pagar, fatura). */
+  alerts: {
+    id: string; kind: string; severity: "info" | "warn" | "danger";
+    title: string; detail: string;
+  }[];
+  /** Descrições conhecidas com categoria/forma mais usadas (sugestão
+      automática no formulário de lançamento). */
+  descriptionSuggestions: {
+    description: string; type: TxType; categoryId: number;
+    paymentMethod: PaymentMethod | null; cardLabel: string | null;
+    count: number;
+  }[];
 };
 
 /** Tipos de caixinha do Nubank (mesma lista validada no servidor). */
@@ -82,6 +127,17 @@ export type CaixinhaOut = {
   /** Vencimento exato AAAA-MM-DD (registros antigos podem ter só AAAA-MM). */
   maturityDate: string | null;
   updatedAt: string;
+  /** Projeção só com rendimento do CDI, sem aportes novos. */
+  projection: {
+    months6Cents: number; months12Cents: number; months24Cents: number;
+  };
+  /** Plano da meta (só caixinha com objetivo): aporte mensal para
+      12/24/36 meses e data estimada no ritmo atual de aportes. */
+  goalPlan: {
+    monthlyAporte12Cents: number; monthlyAporte24Cents: number;
+    monthlyAporte36Cents: number; paceMonthlyCents: number | null;
+    estimatedMonths: number | null; estimatedGoalDate: string | null;
+  } | null;
 };
 
 /** Taxa do CDI usada na estimativa de rendimento das caixinhas. */
@@ -224,7 +280,18 @@ export interface Actions {
       /** Totais dos valores informados, sem projeção. */
       totalsInformed: { grossCents: number; netCents: number; diffCents: number };
       panelBalanceCents: number;
+      /** Projeção do total das caixinhas só com rendimento. */
+      projectionTotals: {
+        months6Cents: number; months12Cents: number; months24Cents: number;
+      };
     };
+  };
+  setCardConfig: {
+    args: {
+      token: string; closingDay: number; dueDay: number;
+      limitCents?: number | null;
+    };
+    result: { ok: boolean };
   };
   addCaixinha: {
     args: {

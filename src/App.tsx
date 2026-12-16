@@ -1,8 +1,9 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  ArrowDownRight, ArrowUpRight, CalendarClock, Check, ChevronLeft, ChevronRight,
-  CreditCard, Download, Gauge, Lock, LogOut, Pencil, PiggyBank, Plus, Repeat, Search,
+  ArrowDownRight, ArrowUpRight, Bell, CalendarClock, Check, ChevronLeft, ChevronRight,
+  CreditCard, Download, Eye, EyeOff, Gauge, Landmark, Lock, LogOut, Pencil, PiggyBank,
+  Plus, Receipt, Repeat, Search, Sparkles,
   LayoutGrid, ShieldCheck, SlidersHorizontal, Target, Trash2, TrendingDown, TrendingUp,
   Upload, UserPlus, Users, Wallet, X,
 } from "lucide-react";
@@ -87,8 +88,19 @@ const HISTORY_MAX = 200;
 const HISTORY_STEP = 50;
 
 const brl = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
-const fmt = (cents: number) => brl.format(cents / 100);
+/* Olho de privacidade: esconde todos os valores monetários da tela
+   (persistido no navegador). fmt/fmtShort consultam esta flag; o
+   provedor abaixo mantém flag e estado em sincronia e força a
+   re-renderização da árvore ao alternar. Exportação não usa fmt. */
+let hideValuesFlag = false;
+try { hideValuesFlag = localStorage.getItem("pf-hide-values") === "1"; } catch { /* sem storage */ }
+const PrivacyContext = createContext<{ hidden: boolean; toggle: () => void }>({
+  hidden: false, toggle: () => undefined,
+});
+function usePrivacy() { return useContext(PrivacyContext); }
+const fmt = (cents: number) => (hideValuesFlag ? "R$ •••••" : brl.format(cents / 100));
 const fmtShort = (cents: number) => {
+  if (hideValuesFlag) return "R$ •••";
   const v = cents / 100;
   if (Math.abs(v) >= 1000) return `${v < 0 ? "−" : ""}R$ ${(Math.abs(v) / 1000).toFixed(1).replace(".", ",")} mil`;
   return fmt(cents);
@@ -151,6 +163,7 @@ function pctChange(current: number, previous: number): number | null {
 
 function Panel() {
   const { token, user, logout, requireLogin } = useAuth();
+  usePrivacy(); // re-renderiza a árvore quando o olho alterna (fmt lê a flag)
   const readOnly = !user;
   const [view, setView] = useState<"painel" | "caixinhas" | "admin">("painel");
   const queryClient = useQueryClient();
@@ -291,6 +304,7 @@ function Panel() {
                 <Lock size={16} /> Entrar
               </button>
             )}
+            <PrivacyEyeButton />
             <button type="button" onClick={() => setActionsOpen(true)} aria-haspopup="dialog"
               className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-bold hover:border-[var(--amber)] sm:flex-none">
               <LayoutGrid size={16} /> Mais ações
@@ -330,7 +344,13 @@ function Panel() {
         {view === "painel" && data && (
           <>
             <SummaryHero data={data} month={month} onAdd={openAdd} readOnly={readOnly} />
+            <AlertsStrip data={data} />
             <InsightsStrip data={data} month={month} />
+            <div className="mt-4 grid min-w-0 items-stretch gap-4 sm:gap-6 md:grid-cols-2 xl:grid-cols-3">
+              <MonthSummaryCard data={data} month={month} />
+              <PatrimonyCard data={data} />
+              <CardInvoiceCard data={data} onChanged={invalidate} showNotice={showNotice} />
+            </div>
 
             {/* Centro: histórico contido. Direita: a pagar/receber + orçamento.
                 Gráficos e categorias ganham linhas próprias abaixo, em vez de
@@ -503,6 +523,7 @@ function Panel() {
       {formOpen && data && (
         <TransactionForm
           month={month} categories={data.categories} editing={editing}
+          suggestions={data.descriptionSuggestions}
           onClose={() => setFormOpen(false)}
           onSaved={(msg) => { setFormOpen(false); invalidate(); showNotice(msg); }}
         />
@@ -534,6 +555,330 @@ function Panel() {
           onDone={(msg) => { setBulkDeleteOpen(false); invalidate(); showNotice(msg); }} />
       )}
     </div>
+  );
+}
+
+
+function PrivacyEyeButton() {
+  const { hidden, toggle } = usePrivacy();
+  return (
+    <button type="button" onClick={toggle} aria-pressed={hidden}
+      aria-label={hidden ? "Mostrar valores" : "Esconder valores"}
+      title={hidden ? "Mostrar valores" : "Esconder valores"}
+      className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--amber)]">
+      {hidden ? <EyeOff size={17} /> : <Eye size={17} />}
+    </button>
+  );
+}
+
+/* Alertas ativos do servidor (orçamento, vencimento de RDB, contas a
+   pagar, fatura fechando), dispensáveis um a um — a dispensa fica no
+   navegador e vale para aquele alerta específico. */
+function AlertsStrip({ data }: { data: Dashboard }) {
+  const [dismissed, setDismissed] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem("pf-alerts-dismissed");
+      const parsed = raw ? JSON.parse(raw) as unknown : [];
+      return Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : [];
+    } catch { return []; }
+  });
+  const visible = data.alerts.filter((a) => !dismissed.includes(a.id));
+  if (visible.length === 0) return null;
+  const dismiss = (id: string) => {
+    const next = [...dismissed, id].slice(-100);
+    setDismissed(next);
+    try { localStorage.setItem("pf-alerts-dismissed", JSON.stringify(next)); } catch { /* ok */ }
+  };
+  const styles = {
+    danger: "border-[var(--expense)] text-[var(--expense)]",
+    warn: "border-[var(--amber)] text-[var(--warn)]",
+    info: "border-[var(--border)] text-[var(--dim)]",
+  } as const;
+  return (
+    <section aria-label="Alertas" className="mt-4 space-y-2">
+      {visible.map((a) => (
+        <div key={a.id} role="alert"
+          className={`flex items-start gap-2.5 rounded-2xl border bg-[var(--surface)] px-3.5 py-2.5 ${styles[a.severity]}`}>
+          <Bell size={16} className="mt-0.5 shrink-0" />
+          <p className="min-w-0 flex-1 text-sm">
+            <span className="font-extrabold text-[var(--text)]">{a.title}</span>
+            <span className="block text-xs font-semibold">{a.detail}</span>
+          </p>
+          <button type="button" onClick={() => dismiss(a.id)}
+            aria-label={`Dispensar alerta: ${a.title}`}
+            className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-[var(--surface-alt)]">
+            <X size={15} />
+          </button>
+        </div>
+      ))}
+    </section>
+  );
+}
+
+/* Resumo do mês: entrou/saiu, maior despesa, categoria que mais
+   cresceu vs. mês anterior e total investido no mês. */
+function MonthSummaryCard({ data, month }: { data: Dashboard; month: string }) {
+  const s = data.monthSummary;
+  const row = "flex items-baseline justify-between gap-2 py-1.5";
+  return (
+    <section aria-label="Resumo do mês" className="card min-w-0 p-4 sm:p-5">
+      <h2 className="inline-flex items-center gap-2 text-base font-black tracking-tight">
+        <Sparkles size={17} className="text-[var(--amber)]" /> Resumo de {monthLabel(month).toLowerCase()}
+      </h2>
+      <dl className="mt-2 divide-y divide-[var(--border)] text-sm">
+        <div className={row}>
+          <dt className="font-semibold text-[var(--dim)]">Entrou / saiu</dt>
+          <dd className="num text-right font-bold">
+            <span className="text-[var(--income)]">{fmt(s.receitas)}</span>
+            {" · "}
+            <span className="text-[var(--expense)]">{fmt(s.despesas)}</span>
+          </dd>
+        </div>
+        <div className={row}>
+          <dt className="font-semibold text-[var(--dim)]">Maior despesa</dt>
+          <dd className="min-w-0 text-right">
+            {s.biggestExpense ? (
+              <>
+                <span className="num font-bold">{fmt(s.biggestExpense.amountCents)}</span>
+                <span className="block truncate text-xs font-semibold text-[var(--dim)]">
+                  {s.biggestExpense.description} · {s.biggestExpense.categoryName}
+                </span>
+              </>
+            ) : <span className="font-semibold text-[var(--dim)]">nenhuma</span>}
+          </dd>
+        </div>
+        <div className={row}>
+          <dt className="font-semibold text-[var(--dim)]">Categoria que mais cresceu</dt>
+          <dd className="min-w-0 text-right">
+            {s.topGrowthCategory ? (
+              <>
+                <span className="font-bold">{s.topGrowthCategory.name}</span>
+                <span className="num block text-xs font-semibold text-[var(--expense)]">
+                  +{fmt(s.topGrowthCategory.deltaCents)}
+                  {s.topGrowthCategory.deltaPct !== null
+                    ? ` (+${s.topGrowthCategory.deltaPct}%)` : " (nova no mês)"}
+                </span>
+              </>
+            ) : <span className="font-semibold text-[var(--dim)]">nenhuma cresceu</span>}
+          </dd>
+        </div>
+        <div className={row}>
+          <dt className="font-semibold text-[var(--dim)]">Investido no mês</dt>
+          <dd className="text-right">
+            <span className={`num font-bold ${s.investedCents < 0 ? "text-[var(--expense)]" : "text-[var(--income)]"}`}>
+              {fmt(s.investedCents)}
+            </span>
+            <span className="block text-xs font-semibold text-[var(--dim)]">
+              aportes {fmt(s.aporteCents)}
+              {s.resgateCents > 0 ? ` · resgates ${fmt(s.resgateCents)}` : ""}
+            </span>
+          </dd>
+        </div>
+      </dl>
+    </section>
+  );
+}
+
+/* Patrimônio total: saldo acumulado do painel + caixinhas estimadas,
+   com a evolução simples dos últimos 6 meses. */
+function PatrimonyCard({ data }: { data: Dashboard }) {
+  const p = data.patrimony;
+  const max = Math.max(1, ...p.evolution.map((e) => Math.abs(e.totalCents)));
+  return (
+    <section aria-label="Patrimônio total" className="card min-w-0 p-4 sm:p-5">
+      <h2 className="inline-flex items-center gap-2 text-base font-black tracking-tight">
+        <Landmark size={17} className="text-[var(--amber)]" /> Patrimônio total
+      </h2>
+      <p className={`num mt-2 break-words text-3xl font-semibold leading-none ${p.totalCents < 0 ? "text-[var(--expense)]" : ""}`}>
+        {fmt(p.totalCents)}
+      </p>
+      <p className="mt-1.5 text-xs font-semibold text-[var(--dim)]">
+        saldo do painel {fmt(p.panelBalanceCents)} + caixinhas estimadas {fmt(p.caixinhasCents)}
+      </p>
+      <div className="mt-4 grid grid-cols-6 items-end gap-1.5" role="img"
+        aria-label="Evolução do patrimônio nos últimos 6 meses">
+        {p.evolution.map((e) => {
+          const [, m = 1] = e.month.split("-").map(Number);
+          const h = Math.max(3, (Math.abs(e.totalCents) / max) * 64);
+          return (
+            <div key={e.month} className="flex flex-col items-center gap-1"
+              title={`${monthLabel(e.month)}: ${fmt(e.totalCents)}`}>
+              <span className="flex h-16 items-end">
+                <span className={`w-3 rounded-t sm:w-4 ${e.totalCents < 0 ? "bg-[var(--expense)]" : "bg-[var(--amber)]"}`}
+                  style={{ height: `${h}px` }} />
+              </span>
+              <span className="text-[10px] font-extrabold capitalize text-[var(--dim)]">
+                {(MESES_CURTOS[m - 1] ?? "").slice(0, 1)}
+              </span>
+              <span className="num text-[10px] font-semibold text-[var(--dim)]">{fmtShort(e.totalCents)}</span>
+            </div>
+          );
+        })}
+      </div>
+      <p className="mt-2 text-[11px] text-[var(--dim)]">
+        Saldo acumulado do painel no fim de cada mês + caixinhas estimadas de hoje.
+      </p>
+    </section>
+  );
+}
+
+/* Fatura do cartão de crédito: total do ciclo atual, limite e aviso de
+   fechamento. Configuração (fechamento/vencimento/limite) só logado. */
+function CardInvoiceCard({ data, onChanged, showNotice }: {
+  data: Dashboard; onChanged: () => void; showNotice: (m: string) => void;
+}) {
+  const { token, user, requireLogin } = useAuth();
+  const inv = data.cardInvoice;
+  const [editing, setEditing] = useState(false);
+  const [closingDay, setClosingDay] = useState(inv.closingDay ?? 1);
+  const [dueDay, setDueDay] = useState(inv.dueDay ?? 10);
+  const [limit, setLimit] = useState(
+    inv.limitCents !== null ? centsToInput(inv.limitCents) : "",
+  );
+  const [error, setError] = useState("");
+
+  const save = useMutation({
+    mutationFn: () => api.setCardConfig({
+      token, closingDay, dueDay,
+      limitCents: limit.trim() ? parseAmountToCents(limit) : null,
+    }),
+    onSuccess: () => { setEditing(false); setError(""); onChanged(); showNotice("Fatura do cartão configurada."); },
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível salvar."),
+  });
+
+  const startEdit = () => {
+    if (!user) { requireLogin(); return; }
+    setClosingDay(inv.closingDay ?? 1);
+    setDueDay(inv.dueDay ?? 10);
+    setLimit(inv.limitCents !== null ? centsToInput(inv.limitCents) : "");
+    setError("");
+    setEditing(true);
+  };
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (limit.trim() && parseAmountToCents(limit) === null) {
+      setError("Informe um limite válido, por exemplo 5.000,00 — ou deixe vazio.");
+      return;
+    }
+    save.mutate();
+  };
+  const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--amber)]";
+  const labelCls = "block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]";
+
+  return (
+    <section aria-label="Fatura do cartão" className="card min-w-0 p-4 sm:p-5">
+      <div className="flex items-center gap-2">
+        <Receipt size={17} className="text-[var(--amber)]" />
+        <h2 className="text-base font-black tracking-tight">Fatura do cartão</h2>
+        <button type="button" onClick={startEdit} aria-expanded={editing}
+          className="ml-auto inline-flex min-h-9 items-center gap-1 rounded-full border border-[var(--border)] px-3 py-1.5 text-xs font-extrabold hover:border-[var(--amber)]">
+          <Pencil size={12} /> {inv.configured ? "Configurar" : "Configurar fatura"}
+        </button>
+      </div>
+
+      {!inv.configured && !editing && (
+        <p className="mt-2 text-sm text-[var(--dim)]">
+          Informe o dia de fechamento e o de vencimento do seu cartão para
+          acompanhar a fatura atual aqui
+          {user ? "." : " — é só entrar para configurar."}
+        </p>
+      )}
+
+      {inv.configured && (
+        <>
+          <p className="num mt-2 break-words text-3xl font-semibold leading-none">{fmt(inv.totalCents)}</p>
+          <p className="mt-1.5 text-xs font-semibold text-[var(--dim)]">
+            {inv.count} compra{inv.count === 1 ? "" : "s"} no crédito neste ciclo
+            {inv.cycleStart && inv.cycleEnd
+              ? ` · ${dateKeyLabel(inv.cycleStart)} a ${dateKeyLabel(inv.cycleEnd)}` : ""}
+          </p>
+          <dl className="mt-3 space-y-1.5 border-t border-[var(--border)] pt-3 text-sm">
+            <div className="flex items-baseline justify-between gap-2">
+              <dt className="font-semibold text-[var(--dim)]">Fecha</dt>
+              <dd className="num font-bold">
+                {inv.cycleEnd ? dateKeyLabel(inv.cycleEnd) : "—"}
+                {inv.daysToClose !== null && (
+                  <span className={`block text-right text-[11px] font-extrabold ${inv.nearClosing ? "text-[var(--warn)]" : "text-[var(--dim)]"}`}>
+                    {inv.daysToClose === 0
+                      ? "fecha hoje"
+                      : `em ${inv.daysToClose} ${inv.daysToClose === 1 ? "dia" : "dias"}`}
+                  </span>
+                )}
+              </dd>
+            </div>
+            <div className="flex items-baseline justify-between gap-2">
+              <dt className="font-semibold text-[var(--dim)]">Vence</dt>
+              <dd className="num font-bold">{inv.dueDate ? dateKeyLabel(inv.dueDate) : "—"}</dd>
+            </div>
+            {inv.limitCents !== null && (
+              <div>
+                <div className="flex items-baseline justify-between gap-2">
+                  <dt className="font-semibold text-[var(--dim)]">Limite usado</dt>
+                  <dd className="num font-bold">
+                    {inv.usagePct ?? 0}% de {fmt(inv.limitCents)}
+                  </dd>
+                </div>
+                <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-[var(--surface-alt)]"
+                  role="img" aria-label={`Limite do cartão: ${inv.usagePct ?? 0}% usado`}>
+                  <div className="h-full rounded-full transition-all"
+                    style={{
+                      width: `${Math.min(100, inv.usagePct ?? 0)}%`,
+                      background: (inv.usagePct ?? 0) >= 90
+                        ? "var(--expense)"
+                        : (inv.usagePct ?? 0) >= 70 ? "var(--amber)" : "var(--income)",
+                    }} />
+                </div>
+              </div>
+            )}
+          </dl>
+          {inv.nearClosing && inv.totalCents > 0 && (
+            <p className="mt-3 rounded-xl bg-[var(--amber-soft)] px-3 py-2 text-xs font-extrabold text-[var(--warn)]">
+              A fatura está perto de fechar — compras de agora já caem nela
+              {inv.daysToClose !== null && inv.daysToClose > 0
+                ? ` (fecha em ${inv.daysToClose} ${inv.daysToClose === 1 ? "dia" : "dias"})` : ""}.
+            </p>
+          )}
+        </>
+      )}
+
+      {editing && (
+        <form onSubmit={submit} className="mt-3 space-y-3 rounded-[var(--radius)] bg-[var(--surface-alt)] p-3.5">
+          <div className="grid grid-cols-2 gap-3">
+            <label className={labelCls}>
+              Dia de fechamento
+              <input aria-label="Dia de fechamento da fatura" type="number" min={1} max={31}
+                inputMode="numeric" value={closingDay}
+                onChange={(e) => setClosingDay(Math.min(31, Math.max(1, Number(e.target.value) || 1)))}
+                className={`${inputCls} num`} />
+            </label>
+            <label className={labelCls}>
+              Dia de vencimento
+              <input aria-label="Dia de vencimento da fatura" type="number" min={1} max={31}
+                inputMode="numeric" value={dueDay}
+                onChange={(e) => setDueDay(Math.min(31, Math.max(1, Number(e.target.value) || 1)))}
+                className={`${inputCls} num`} />
+            </label>
+          </div>
+          <label className={labelCls}>
+            Limite do cartão (R$, opcional)
+            <input aria-label="Limite do cartão" inputMode="decimal" value={limit}
+              onChange={(e) => setLimit(e.target.value)}
+              placeholder="Ex.: 5.000,00" className={`${inputCls} num`} />
+          </label>
+          {error && <p role="alert" className="text-xs font-bold text-[var(--expense)]">{error}</p>}
+          <div className="flex gap-2">
+            <button type="submit" disabled={save.isPending}
+              className="flex-1 rounded-full bg-[var(--accent)] py-2.5 text-sm font-extrabold text-[var(--on-accent)] disabled:opacity-60">
+              {save.isPending ? "Salvando…" : "Salvar fatura"}
+            </button>
+            <button type="button" onClick={() => setEditing(false)}
+              className="rounded-full border border-[var(--border)] px-4 py-2.5 text-sm font-bold">
+              Cancelar
+            </button>
+          </div>
+        </form>
+      )}
+    </section>
   );
 }
 
@@ -1314,8 +1659,9 @@ function Modal({ title, onClose, wide = false, children }: { title: string; onCl
   );
 }
 
-function TransactionForm({ month, categories, editing, onClose, onSaved }: {
+function TransactionForm({ month, categories, editing, suggestions, onClose, onSaved }: {
   month: string; categories: Category[]; editing: Tx | null;
+  suggestions: Dashboard["descriptionSuggestions"];
   onClose: () => void; onSaved: (msg: string) => void;
 }) {
   const { token } = useAuth();
@@ -1332,6 +1678,40 @@ function TransactionForm({ month, categories, editing, onClose, onSaved }: {
   const [cardLabel, setCardLabel] = useState(editing?.cardLabel ?? "");
   const [caixinhaId, setCaixinhaId] = useState<number | null>(editing?.caixinhaId ?? null);
   const [error, setError] = useState("");
+  // Sugestão automática: ao digitar uma descrição conhecida, categoria e
+  // forma de pagamento mais usadas são preenchidas — sem sobrescrever o
+  // que a pessoa já escolheu na mão neste formulário.
+  const [categoryTouched, setCategoryTouched] = useState(editing !== null);
+  const [paymentTouched, setPaymentTouched] = useState(editing !== null);
+  const [suggestionHint, setSuggestionHint] = useState("");
+  const normalizeDesc = (v: string) =>
+    v.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const applySuggestion = (rawDescription: string, forType: TxType) => {
+    const needle = normalizeDesc(rawDescription);
+    if (needle.length < 3) { setSuggestionHint(""); return; }
+    const candidates = suggestions
+      .filter((sg) => sg.type === forType)
+      .map((sg) => ({ sg, key: normalizeDesc(sg.description) }))
+      .filter(({ key }) => key === needle || key.startsWith(needle) || needle.startsWith(key)
+        || key.includes(needle) || needle.includes(key))
+      .sort((a, b) => {
+        const score = (k: string) => (k === needle ? 3 : k.startsWith(needle) || needle.startsWith(k) ? 2 : 1);
+        return score(b.key) - score(a.key) || b.sg.count - a.sg.count;
+      });
+    const best = candidates[0]?.sg;
+    if (!best) { setSuggestionHint(""); return; }
+    const cat = categories.find((c) => c.id === best.categoryId && c.type === forType);
+    let applied = false;
+    if (cat && !categoryTouched) { setCategoryId(cat.id); applied = true; }
+    if (best.paymentMethod && !paymentTouched) {
+      setPaymentMethod(best.paymentMethod);
+      setCardLabel(best.cardLabel ?? "");
+      applied = true;
+    }
+    setSuggestionHint(applied && cat
+      ? `Sugerido pelo seu histórico: ${cat.name}${best.paymentMethod ? ` · ${best.paymentMethod}${best.cardLabel ? ` (${best.cardLabel})` : ""}` : ""}.`
+      : "");
+  };
   const queryClient = useQueryClient();
 
   const options = categories.filter((c) => c.type === type);
@@ -1436,7 +1816,8 @@ function TransactionForm({ month, categories, editing, onClose, onSaved }: {
           </label>
           <label className={labelCls}>
             Categoria
-            <select aria-label="Categoria" value={selectedCategory ?? ""} onChange={(e) => setCategoryId(Number(e.target.value))} className={inputCls}>
+            <select aria-label="Categoria" value={selectedCategory ?? ""}
+              onChange={(e) => { setCategoryId(Number(e.target.value)); setCategoryTouched(true); }} className={inputCls}>
               {options.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </label>
@@ -1474,16 +1855,22 @@ function TransactionForm({ month, categories, editing, onClose, onSaved }: {
 
         <label className={labelCls}>
           Descrição (opcional)
-          <input {...FIELDS.addTransaction.description} aria-label="Descrição" value={description} onChange={(e) => setDescription(e.target.value)}
+          <input {...FIELDS.addTransaction.description} aria-label="Descrição" value={description}
+            onChange={(e) => { setDescription(e.target.value); applySuggestion(e.target.value, type); }}
             placeholder={type === "despesa" ? "Ex.: Conta de luz, fatura do cartão…" : "Ex.: Salário, reembolso…"}
             className={inputCls} />
         </label>
+        {suggestionHint && (
+          <p className="-mt-2 inline-flex items-center gap-1.5 text-xs font-bold text-[var(--amber)]" aria-live="polite">
+            <Sparkles size={13} /> {suggestionHint}
+          </p>
+        )}
 
         <div className={isCardPayment(paymentMethod) ? "grid grid-cols-1 gap-3 min-[420px]:grid-cols-2" : undefined}>
           <label className={labelCls}>
             Forma de pagamento
             <select aria-label="Forma de pagamento" value={paymentMethod}
-              onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod | "")}
+              onChange={(e) => { setPaymentMethod(e.target.value as PaymentMethod | ""); setPaymentTouched(true); }}
               className={inputCls}>
               <option value="">Não informado</option>
               {PAYMENT_METHODS.map((m) => <option key={m} value={m}>{m}</option>)}
@@ -2448,6 +2835,7 @@ const fmtRate = (v: number, digits: number) =>
 
 function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => void }) {
   const { token, user, requireLogin } = useAuth();
+  usePrivacy(); // idem: valores somem/aparecem com o olho
   const readOnly = !user;
   const queryClient = useQueryClient();
   const [formOpen, setFormOpen] = useState(false);
@@ -2536,6 +2924,32 @@ function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => void }) {
               </p>
             </div>
           </div>
+
+          {data.caixinhas.length > 0 && (
+            <section aria-label="Projeção das caixinhas" className="card mt-4 min-w-0 p-4 sm:p-5">
+              <h3 className="inline-flex items-center gap-2 text-base font-black tracking-tight">
+                <TrendingUp size={17} className="text-[var(--amber)]" /> Projeção só com rendimento
+              </h3>
+              <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
+                Sem aportes novos, mantendo o CDI de hoje e o percentual de cada caixinha.
+              </p>
+              <div className="mt-3 grid grid-cols-3 gap-2.5 sm:gap-3">
+                {([
+                  ["Em 6 meses", data.projectionTotals.months6Cents],
+                  ["Em 12 meses", data.projectionTotals.months12Cents],
+                  ["Em 24 meses", data.projectionTotals.months24Cents],
+                ] as const).map(([label, cents]) => (
+                  <div key={label} className="min-w-0 rounded-2xl bg-[var(--surface-alt)] px-3 py-3 text-center">
+                    <p className="text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">{label}</p>
+                    <p className="num mt-1 break-words text-base font-semibold sm:text-xl">{fmt(cents)}</p>
+                    <p className="num text-[11px] font-semibold text-[var(--income)]">
+                      +{fmt(cents - data.totals.grossCents)}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
 
           {data.caixinhas.length === 0 ? (
             <div className="card mt-6 border-dashed p-8 text-center">
@@ -2628,6 +3042,28 @@ function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => void }) {
                   {c.goalCents !== null && c.goalCents > 0 && (
                     <CaixinhaGoalProgress grossCents={c.estimatedGrossCents} goalCents={c.goalCents} />
                   )}
+                  {c.goalPlan && c.goalCents !== null && c.estimatedGrossCents < c.goalCents && (
+                    <div className="mt-3 rounded-2xl bg-[var(--surface-alt)] px-3.5 py-3 text-sm">
+                      <p className="text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
+                        Plano para bater a meta
+                      </p>
+                      <ul className="mt-1.5 space-y-1 font-semibold">
+                        <li>Em 12 meses: guardar <span className="num font-extrabold">{fmt(c.goalPlan.monthlyAporte12Cents)}/mês</span></li>
+                        <li>Em 24 meses: guardar <span className="num font-extrabold">{fmt(c.goalPlan.monthlyAporte24Cents)}/mês</span></li>
+                        <li>Em 36 meses: guardar <span className="num font-extrabold">{fmt(c.goalPlan.monthlyAporte36Cents)}/mês</span></li>
+                      </ul>
+                      <p className="mt-1.5 text-xs font-semibold text-[var(--dim)]">
+                        Já contando o rendimento do CDI sobre o saldo e os aportes.
+                        {c.goalPlan.paceMonthlyCents !== null && c.goalPlan.estimatedGoalDate
+                          ? ` No seu ritmo atual de aportes (${fmt(c.goalPlan.paceMonthlyCents)}/mês nos últimos 6 meses), a meta chega por volta de ${monthLabel(c.goalPlan.estimatedGoalDate.slice(0, 7)).toLowerCase()}.`
+                          : " Lance aportes vinculados a esta caixinha para ver a data estimada no seu ritmo."}
+                      </p>
+                    </div>
+                  )}
+                  <p className="mt-3 text-xs font-semibold text-[var(--dim)]">
+                    Só rendendo: <span className="num font-bold text-[var(--text)]">{fmt(c.projection.months12Cents)}</span> em
+                    12 meses · <span className="num font-bold text-[var(--text)]">{fmt(c.projection.months24Cents)}</span> em 24 meses.
+                  </p>
                   <p className="mt-3 text-[11px] font-semibold text-[var(--dim)]">{updatedLabel(c.updatedAt)}</p>
                 </article>
               ))}
@@ -3069,6 +3505,7 @@ export function App() {
   const sessionToken = user ? token : "";
 
   return (
+    <PrivacyProvider>
     <AuthContext.Provider
       value={{
         token: sessionToken,
@@ -3083,5 +3520,22 @@ export function App() {
         <LoginModal canRegister={canRegister} onAuthed={onAuthed} onClose={() => setLoginOpen(false)} />
       )}
     </AuthContext.Provider>
+    </PrivacyProvider>
+  );
+}
+
+function PrivacyProvider({ children }: { children: ReactNode }) {
+  const [hidden, setHidden] = useState(hideValuesFlag);
+  const toggle = () => {
+    setHidden((prev) => {
+      hideValuesFlag = !prev;
+      try { localStorage.setItem("pf-hide-values", hideValuesFlag ? "1" : "0"); } catch { /* ok */ }
+      return hideValuesFlag;
+    });
+  };
+  return (
+    <PrivacyContext.Provider value={{ hidden, toggle }}>
+      {children}
+    </PrivacyContext.Provider>
   );
 }
