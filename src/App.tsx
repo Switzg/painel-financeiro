@@ -174,6 +174,7 @@ function Panel() {
   const [deleting, setDeleting] = useState<Tx | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [statementOpen, setStatementOpen] = useState(false);
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
@@ -270,6 +271,7 @@ function Panel() {
   const openDelete = (tx: Tx) => { if (readOnly) { requireLogin(); return; } setDeleting(tx); };
   const openExport = () => { if (readOnly) { requireLogin(); return; } setExportOpen(true); };
   const openImport = () => { if (readOnly) { requireLogin(); return; } setImportOpen(true); };
+  const openStatement = () => { if (readOnly) { requireLogin(); return; } setStatementOpen(true); };
   const openBulkDelete = () => { if (readOnly) { requireLogin(); return; } setBulkDeleteOpen(true); };
   const toggleTx = (tx: Tx) => { if (readOnly) { requireLogin(); return; } toggleStatus.mutate(tx); };
 
@@ -521,6 +523,9 @@ function Panel() {
                   <YearView data={data} month={month} onPickMonth={changeMonth} />
                 </div>
                 <div className="mt-6">
+                  <PaymentMethodCard data={data} month={month} />
+                </div>
+                <div className="mt-6">
                   <CategoriesPanel categories={data.categories} onChanged={invalidate} showNotice={showNotice} />
                 </div>
               </>
@@ -562,6 +567,11 @@ function Panel() {
         <ImportDialog onClose={() => setImportOpen(false)}
           onImported={(msg) => { setImportOpen(false); invalidate(); showNotice(msg); }} />
       )}
+      {statementOpen && data && (
+        <StatementImportDialog categories={data.categories}
+          onClose={() => setStatementOpen(false)}
+          onImported={(msg) => { setStatementOpen(false); invalidate(); showNotice(msg); }} />
+      )}
       {actionsOpen && (
         <ActionsModal
           user={user} view={view}
@@ -569,6 +579,7 @@ function Panel() {
           onQuick={() => { setActionsOpen(false); openQuick(); }}
           onReport={() => { setActionsOpen(false); setReportOpen(true); }}
           onImport={() => { setActionsOpen(false); openImport(); }}
+          onStatement={() => { setActionsOpen(false); openStatement(); }}
           onBulkDelete={() => { setActionsOpen(false); openBulkDelete(); }}
           onExport={() => { setActionsOpen(false); openExport(); }}
           onAdmin={() => { setActionsOpen(false); setView(view === "admin" ? "painel" : "admin"); }}
@@ -1824,6 +1835,112 @@ function YearView({ data, month, onPickMonth }: { data: Dashboard; month: string
   );
 }
 
+/* Visão por forma de pagamento (Resumo): últimos 6 meses até o mês
+   aberto, só realizados — quanto entrou/saiu em cada forma, a fatia
+   de cada uma no período e o mês a mês em mini-barras. */
+const PAYMENT_COLORS: Record<string, string> = {
+  "Pix": "#0F766E",
+  "Transferência bancária": "#0284C7",
+  "Cartão de Crédito": "#9333EA",
+  "Cartão de Débito": "#7C3AED",
+  "Dinheiro": "#65A30D",
+  "Cartão Corp (VR)": "#D97706",
+  "Boleto": "#B91C1C",
+  "Outro": "#EA580C",
+  "Sem forma informada": "#64748B",
+};
+
+function PaymentMethodCard({ data, month }: { data: Dashboard; month: string }) {
+  const [kind, setKind] = useState<TxType>("despesa");
+  const view = data.paymentMethodView;
+  const total = kind === "despesa" ? view.totals.expenseCents : view.totals.incomeCents;
+  const valueOf = (m: (typeof view.methods)[number]) =>
+    kind === "despesa" ? m.expenseCents : m.incomeCents;
+  const shareOf = (m: (typeof view.methods)[number]) =>
+    kind === "despesa" ? m.shareExpensePct : m.shareIncomePct;
+  const items = view.methods.filter((m) => valueOf(m) > 0)
+    .sort((a, b) => valueOf(b) - valueOf(a));
+  const max = Math.max(1, ...items.map(valueOf));
+  const firstMonth = view.months[0] ?? month;
+  const lastMonth = view.months[view.months.length - 1] ?? month;
+
+  return (
+    <section aria-label="Visão por forma de pagamento" className="card min-w-0 p-4 sm:p-5">
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="inline-flex items-center gap-2 text-base font-black tracking-tight">
+          <Wallet size={17} className="text-[var(--amber)]" /> Por forma de pagamento
+        </h2>
+        <div className="ml-auto flex rounded-full border border-[var(--border)] p-0.5 text-xs font-bold">
+          {(["despesa", "receita"] as const).map((k) => (
+            <button key={k} type="button" onClick={() => setKind(k)} aria-pressed={kind === k}
+              className={`rounded-full px-3 py-1.5 ${kind === k ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--dim)]"}`}>
+              {k === "despesa" ? "Saiu" : "Entrou"}
+            </button>
+          ))}
+        </div>
+      </div>
+      <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
+        Últimos 6 meses ({monthShortLabel(firstMonth)} a {monthShortLabel(lastMonth)}), só realizados ·{" "}
+        {kind === "despesa" ? "saiu" : "entrou"} <span className="num font-bold text-[var(--text)]">{fmt(total)}</span> no período.
+      </p>
+      {items.length === 0 ? (
+        <p className="py-6 text-center text-sm text-[var(--dim)]">
+          Nenhuma {kind === "despesa" ? "despesa realizada" : "receita realizada"} no período.
+        </p>
+      ) : (
+        <ul className="mt-4 space-y-3.5">
+          {items.map((m) => {
+            const color = PAYMENT_COLORS[m.label] ?? "#64748B";
+            const monthMax = Math.max(
+              1,
+              ...m.months.map((c) => kind === "despesa" ? c.expenseCents : c.incomeCents),
+            );
+            return (
+              <li key={m.label} className="min-w-0">
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm">
+                  <span className="h-2.5 w-2.5 shrink-0 translate-y-px rounded-full" style={{ background: color }} aria-hidden />
+                  <span className="min-w-0 flex-1 truncate font-bold">{m.label}</span>
+                  <span className="num text-xs text-[var(--dim)]">
+                    {shareOf(m).toLocaleString("pt-BR", { maximumFractionDigits: 1 })}% · {m.count} lançamento{m.count === 1 ? "" : "s"}
+                  </span>
+                  <span className="num font-semibold">{fmt(valueOf(m))}</span>
+                </div>
+                <span className="ml-[18px] mt-1 block h-1.5 overflow-hidden rounded-full bg-[var(--surface-alt)]">
+                  <span className="block h-full rounded-full"
+                    style={{ width: `${(valueOf(m) / max) * 100}%`, background: color }} />
+                </span>
+                <div className="ml-[18px] mt-1.5 flex items-end gap-1.5" aria-label={`Mês a mês de ${m.label}`}>
+                  {m.months.map((c) => {
+                    const v = kind === "despesa" ? c.expenseCents : c.incomeCents;
+                    return (
+                      <span key={c.month} className="flex flex-col items-center gap-0.5"
+                        title={`${monthLabel(c.month)}: ${fmt(v)}`}>
+                        <span className="flex h-8 items-end">
+                          <span className="w-3 rounded-t sm:w-4"
+                            style={{
+                              height: `${Math.max(2, (v / monthMax) * 32)}px`,
+                              background: v > 0 ? color : "var(--surface-alt)",
+                            }} />
+                        </span>
+                        <span className="text-[9px] font-extrabold capitalize text-[var(--dim)]">
+                          {(MESES_CURTOS[Number(c.month.slice(5, 7)) - 1] ?? "").slice(0, 1)}
+                        </span>
+                      </span>
+                    );
+                  })}
+                  <span className="num ml-1 text-[11px] font-semibold text-[var(--dim)]">
+                    mês a mês
+                  </span>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 function CategoriesPanel({ categories, onChanged, showNotice }: {
   categories: Category[]; onChanged: () => void; showNotice: (m: string) => void;
 }) {
@@ -1925,10 +2042,10 @@ function CategoriesPanel({ categories, onChanged, showNotice }: {
    visíveis (Novo lançamento, abas e Entrar); o resto vive aqui, agrupado.
    Permissões iguais às de antes — visitante que tenta escrever cai no
    login pelas mesmas funções openImport/openBulkDelete/openExport. */
-function ActionsModal({ user, view, onClose, onQuick, onReport, onImport, onBulkDelete, onExport, onAdmin, onLogout }: {
+function ActionsModal({ user, view, onClose, onQuick, onReport, onImport, onStatement, onBulkDelete, onExport, onAdmin, onLogout }: {
   user: AuthUser; view: string; onClose: () => void;
   onQuick: () => void; onReport: () => void;
-  onImport: () => void; onBulkDelete: () => void; onExport: () => void;
+  onImport: () => void; onStatement: () => void; onBulkDelete: () => void; onExport: () => void;
   onAdmin: () => void; onLogout: () => void;
 }) {
   const item = "flex min-h-12 w-full items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-left text-sm font-extrabold hover:border-[var(--amber)]";
@@ -1950,6 +2067,10 @@ function ActionsModal({ user, view, onClose, onQuick, onReport, onImport, onBulk
           <button type="button" onClick={onImport} className={item}>
             <Upload size={18} className="shrink-0 text-[var(--amber)]" />
             <span>Importar lançamentos<span className={hint}>Arquivo JSON com seu histórico; reimportar atualiza sem duplicar</span></span>
+          </button>
+          <button type="button" onClick={onStatement} className={item}>
+            <Receipt size={18} className="shrink-0 text-[var(--amber)]" />
+            <span>Importar fatura/extrato (CSV)<span className={hint}>Nubank ou Itaú: confere o que já está lançado e importa só o que falta</span></span>
           </button>
           <button type="button" onClick={onExport} className={item}>
             <Download size={18} className="shrink-0 text-[var(--amber)]" />
@@ -2699,6 +2820,264 @@ function ImportDialog({ onClose, onImported }: {
         {run.isPending
           ? "Importando…"
           : preview ? `Importar ${preview.entries.length} lançamento${preview.entries.length === 1 ? "" : "s"}` : "Importar"}
+      </button>
+      <button type="button" onClick={onClose} className="mt-2 w-full rounded-full py-2.5 text-sm font-bold text-[var(--dim)]">Cancelar</button>
+    </Modal>
+  );
+}
+
+/* ---------------- Importar fatura/extrato (CSV) ----------------
+   Sobe o CSV da fatura do Nubank ou do extrato (Nubank/Itaú) ou cola o
+   texto; o servidor concilia com os lançamentos existentes e a prévia
+   mostra o que já está lançado e o que falta, com categoria e forma de
+   pagamento editáveis. Importar manda só as linhas marcadas para a
+   mesma importação de sempre (sem duplicar ao reimportar). */
+
+type StatementSourceChoice = "auto" | "nubank-fatura" | "nubank-extrato" | "itau-extrato" | "generico";
+type StatementResult = ApiResponse<typeof api, "parseStatement">;
+type StatementDraft = {
+  checked: boolean;
+  category: string;
+  paymentMethod: PaymentMethod | "";
+  cardLabel: string;
+};
+
+const STATEMENT_SOURCE_LABELS: Record<StatementResult["source"], string> = {
+  "nubank-fatura": "fatura do Nubank",
+  "nubank-extrato": "extrato do Nubank",
+  "itau-extrato": "extrato do Itaú",
+  "generico": "CSV genérico",
+};
+
+function StatementImportDialog({ categories, onClose, onImported }: {
+  categories: Category[]; onClose: () => void; onImported: (msg: string) => void;
+}) {
+  const { token } = useAuth();
+  const [source, setSource] = useState<StatementSourceChoice>("auto");
+  const [text, setText] = useState("");
+  const [fileName, setFileName] = useState("");
+  const [result, setResult] = useState<StatementResult | null>(null);
+  const [drafts, setDrafts] = useState<Record<number, StatementDraft>>({});
+  const [error, setError] = useState("");
+
+  const parse = useMutation({
+    mutationFn: () => api.parseStatement({ token, text, source }),
+    onSuccess: (r) => {
+      setResult(r);
+      setDrafts(Object.fromEntries(r.rows.map((row) => [row.index, {
+        checked: row.status === "falta" && row.suggested,
+        category: row.category,
+        paymentMethod: row.paymentMethod ?? "",
+        cardLabel: row.cardLabel ?? "",
+      }])));
+    },
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível ler esse CSV. Tente de novo."),
+  });
+
+  const selected = result
+    ? result.rows.filter((row) => drafts[row.index]?.checked)
+    : [];
+  const selectedTotal = selected.reduce(
+    (sum, row) => sum + (row.type === "receita" ? row.amountCents : -row.amountCents), 0,
+  );
+
+  const runImport = useMutation({
+    mutationFn: () => api.importTransactions({
+      token,
+      entries: selected.map((row) => {
+        const draft = drafts[row.index];
+        return {
+          date: row.date,
+          type: row.type,
+          category: draft?.category || row.category,
+          description: row.description,
+          amountCents: row.amountCents,
+          paymentMethod: draft?.paymentMethod ? draft.paymentMethod : null,
+          cardLabel: draft?.cardLabel.trim() ? draft.cardLabel.trim() : null,
+        };
+      }),
+    }),
+    onSuccess: (r) => {
+      const parts = [
+        r.imported > 0
+          ? `${r.imported} lançamento${r.imported === 1 ? "" : "s"} importado${r.imported === 1 ? "" : "s"} da fatura/extrato`
+          : "Nenhum lançamento novo",
+      ];
+      if (r.updated > 0) parts.push(`${r.updated} atualizado${r.updated === 1 ? "" : "s"}`);
+      if (r.skipped > 0) parts.push(`${r.skipped} já igual${r.skipped === 1 ? "" : "is"} pulado${r.skipped === 1 ? "" : "s"}`);
+      onImported(`${parts.join(" · ")}.`);
+    },
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível importar. Tente de novo."),
+  });
+
+  const onFile = async (file: File | undefined) => {
+    setError("");
+    setResult(null);
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      setError("Esse arquivo passa de 2 MB. Divida em arquivos menores e tente de novo.");
+      return;
+    }
+    setFileName(file.name);
+    setText(await file.text());
+  };
+
+  const setDraft = (index: number, patch: Partial<StatementDraft>) =>
+    setDrafts((prev) => {
+      const current = prev[index];
+      if (!current) return prev;
+      return { ...prev, [index]: { ...current, ...patch } };
+    });
+
+  const inputCls = "min-h-10 min-w-0 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-xs font-bold outline-none focus:border-[var(--amber)]";
+
+  return (
+    <Modal title="Importar fatura/extrato (CSV)" onClose={onClose} wide>
+      <p className="text-sm text-[var(--dim)]">
+        Escolha o CSV da <strong>fatura do Nubank</strong> ou do <strong>extrato (Nubank/Itaú)</strong>,
+        ou cole o conteúdo abaixo. O painel confere o que <strong>já está lançado</strong> e mostra
+        só o que falta, com categoria e forma de pagamento editáveis antes de importar.
+      </p>
+
+      <div className="mt-4 grid gap-3 min-[480px]:grid-cols-2">
+        <label className="block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
+          Tipo de arquivo
+          <select aria-label="Tipo de arquivo" value={source}
+            onChange={(e) => setSource(e.target.value as StatementSourceChoice)}
+            className="mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-sm font-semibold normal-case tracking-normal text-[var(--text)] outline-none focus:border-[var(--amber)]">
+            <option value="auto">Detectar automaticamente</option>
+            <option value="nubank-fatura">Fatura do Nubank (CSV)</option>
+            <option value="nubank-extrato">Extrato do Nubank (CSV)</option>
+            <option value="itau-extrato">Extrato do Itaú (CSV)</option>
+            <option value="generico">Outro CSV (data, descrição, valor)</option>
+          </select>
+        </label>
+        <label className="flex cursor-pointer items-center justify-center gap-2 self-end rounded-xl border border-dashed border-[var(--border)] px-4 py-3 text-sm font-extrabold hover:border-[var(--amber)]">
+          <Upload size={16} />
+          {fileName ? "Escolher outro arquivo" : "Escolher arquivo .csv"}
+          <input type="file" accept=".csv,.txt,text/csv,text/plain" className="sr-only"
+            aria-label="Arquivo CSV da fatura ou extrato"
+            onChange={(e) => { void onFile(e.target.files?.[0]); e.target.value = ""; }} />
+        </label>
+      </div>
+      {fileName && <p className="mt-2 break-all text-xs font-bold text-[var(--dim)]">{fileName}</p>}
+
+      <label className="mt-3 block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
+        Ou cole o conteúdo do CSV
+        <textarea aria-label="Conteúdo do CSV" value={text}
+          onChange={(e) => { setText(e.target.value); setResult(null); }}
+          rows={5} spellCheck={false}
+          placeholder={"date,category,title,amount\n2026-12-10,alimentação,IFOOD,45.90"}
+          className="num mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-xs font-semibold normal-case tracking-normal text-[var(--text)] outline-none focus:border-[var(--amber)]" />
+      </label>
+
+      <button type="button" disabled={!text.trim() || parse.isPending}
+        onClick={() => { setError(""); parse.mutate(); }}
+        className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-full border border-[var(--amber)] bg-[var(--amber-soft)] py-3 text-sm font-black disabled:opacity-60">
+        <Search size={16} />
+        {parse.isPending ? "Conferindo…" : "Conferir e conciliar"}
+      </button>
+
+      {result && (
+        <div className="mt-4" aria-live="polite">
+          <p className="text-sm font-semibold">
+            Lido como <strong>{STATEMENT_SOURCE_LABELS[result.source]}</strong>:{" "}
+            <span className="num font-extrabold">{result.totalRows}</span> lançamento{result.totalRows === 1 ? "" : "s"} ·{" "}
+            <span className="num font-extrabold text-[var(--income)]">{result.matchedCount} já lançado{result.matchedCount === 1 ? "" : "s"}</span> ·{" "}
+            <span className="num font-extrabold text-[var(--amber)]">{result.missingCount} faltando</span>
+            {result.skippedRows > 0 && (
+              <span className="text-[var(--dim)]"> · {result.skippedRows} linha{result.skippedRows === 1 ? "" : "s"} ignorada{result.skippedRows === 1 ? "" : "s"} (saldo/total/sem valor)</span>
+            )}
+          </p>
+          <ul className="mt-3 max-h-[24rem] space-y-2 overflow-y-auto overscroll-contain pr-1">
+            {result.rows.map((row) => {
+              const draft = drafts[row.index];
+              const already = row.status === "ja-lancado";
+              const catsOfType = categories.filter((c) => c.type === row.type);
+              return (
+                <li key={row.index}
+                  className={`rounded-xl border border-[var(--border)] px-3 py-2.5 ${already ? "opacity-60" : "bg-[var(--surface-alt)]"}`}>
+                  <div className="flex items-start gap-2.5">
+                    <input type="checkbox" disabled={already}
+                      checked={draft?.checked ?? false}
+                      onChange={(e) => setDraft(row.index, { checked: e.target.checked })}
+                      aria-label={`Importar ${row.description || "lançamento"} de ${dateBR(row.date)}`}
+                      className="mt-1 h-5 w-5 shrink-0 accent-[var(--amber)]" />
+                    <div className="min-w-0 flex-1">
+                      <p className="flex flex-wrap items-baseline gap-x-2 text-sm">
+                        <span className="num text-xs font-bold text-[var(--dim)]">{dateBR(row.date)}</span>
+                        <span className="min-w-0 flex-1 truncate font-bold" title={row.description}>
+                          {row.description || "(sem descrição)"}
+                        </span>
+                        <span className={`num font-extrabold ${row.type === "receita" ? "text-[var(--income)]" : "text-[var(--expense)]"}`}>
+                          {row.type === "receita" ? "+" : "−"} {fmt(row.amountCents)}
+                        </span>
+                      </p>
+                      {already ? (
+                        <p className="mt-0.5 inline-flex items-center gap-1 text-xs font-bold text-[var(--income)]">
+                          <Check size={13} /> Já lançado
+                          {row.matched && (
+                            <span className="font-semibold text-[var(--dim)]">
+                              · {dateBR(row.matched.date)} · {row.matched.description || "sem descrição"}
+                            </span>
+                          )}
+                        </p>
+                      ) : (
+                        <>
+                          {!row.suggested && (
+                            <p className="mt-0.5 text-xs font-bold text-[var(--dim)]">
+                              Pagamento da fatura: vem desmarcado para não virar receita duplicada.
+                            </p>
+                          )}
+                          <div className="mt-2 flex flex-wrap gap-2">
+                            <select aria-label={`Categoria de ${row.description || "lançamento"}`}
+                              value={draft?.category ?? row.category}
+                              onChange={(e) => setDraft(row.index, { category: e.target.value })}
+                              className={`${inputCls} max-w-full flex-1`}>
+                              {!catsOfType.some((c) => c.name === (draft?.category ?? row.category)) && (
+                                <option value={draft?.category ?? row.category}>{draft?.category ?? row.category} (nova)</option>
+                              )}
+                              {catsOfType.map((c) => <option key={c.id} value={c.name}>{c.name}</option>)}
+                            </select>
+                            <select aria-label={`Forma de pagamento de ${row.description || "lançamento"}`}
+                              value={draft?.paymentMethod ?? ""}
+                              onChange={(e) => setDraft(row.index, {
+                                paymentMethod: e.target.value as PaymentMethod | "",
+                              })}
+                              className={`${inputCls} max-w-full flex-1`}>
+                              <option value="">Sem forma informada</option>
+                              {PAYMENT_METHODS.map((m) => <option key={m} value={m}>{m}</option>)}
+                            </select>
+                            {isCardPayment(draft?.paymentMethod) && (
+                              <input aria-label={`Qual cartão ou banco de ${row.description || "lançamento"}`}
+                                value={draft?.cardLabel ?? ""}
+                                onChange={(e) => setDraft(row.index, { cardLabel: e.target.value })}
+                                placeholder="Qual cartão/banco?"
+                                className={`${inputCls} max-w-full flex-1`} />
+                            )}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+
+      {error && <p role="alert" className="mt-4 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+
+      <button type="button" disabled={!result || selected.length === 0 || runImport.isPending}
+        onClick={() => { setError(""); runImport.mutate(); }}
+        className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-full bg-[var(--accent)] py-3.5 text-sm font-black text-[var(--on-accent)] disabled:opacity-60">
+        <Upload size={16} />
+        {runImport.isPending
+          ? "Importando…"
+          : result
+            ? `Importar ${selected.length} que falta${selected.length === 1 ? "" : "m"} · saldo ${fmt(selectedTotal)}`
+            : "Importar os que faltam"}
       </button>
       <button type="button" onClick={onClose} className="mt-2 w-full rounded-full py-2.5 text-sm font-bold text-[var(--dim)]">Cancelar</button>
     </Modal>
@@ -3858,6 +4237,58 @@ function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => void }) {
             </section>
           )}
 
+          {data.realYieldTotals && (
+            <section aria-label="Rendimento real das caixinhas" className="card mt-4 min-w-0 p-4 sm:p-5">
+              <h3 className="inline-flex items-center gap-2 text-base font-black tracking-tight">
+                <TrendingUp size={17} className="text-[var(--amber)]" /> Rendimento real (acima da inflação)
+              </h3>
+              <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
+                IPCA acumulado de 12 meses: <span className="num font-bold text-[var(--text)]">{fmtRate(data.ipca.rate12mPercent, 2)}</span>
+                {data.ipca.fallback
+                  ? " (taxa reserva — Banco Central indisponível no momento)"
+                  : data.ipca.sourceMonth
+                    ? ` (Banco Central, até ${monthLabel(data.ipca.sourceMonth).toLowerCase()})`
+                    : " (Banco Central)"}
+                . Estimativa em 12 meses sobre o líquido atual das caixinhas com % do CDI,
+                já descontando um IR estimado de 22,5% sobre o rendimento.
+              </p>
+              <div className="mt-3 grid grid-cols-1 gap-2.5 min-[420px]:grid-cols-3 sm:gap-3">
+                <div className="min-w-0 rounded-2xl bg-[var(--surface-alt)] px-3 py-3 text-center">
+                  <p className="text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">Rende líquido</p>
+                  <p className="num mt-1 break-words text-base font-semibold sm:text-xl">
+                    {fmtRate(data.realYieldTotals.nominalNetPercent, 2)} a.a.
+                  </p>
+                  <p className="num text-[11px] font-semibold text-[var(--income)]">
+                    +{fmt(data.realYieldTotals.nominalGain12Cents)} em 12 meses
+                  </p>
+                </div>
+                <div className="min-w-0 rounded-2xl bg-[var(--surface-alt)] px-3 py-3 text-center">
+                  <p className="text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">Inflação corrói</p>
+                  <p className="num mt-1 break-words text-base font-semibold sm:text-xl">
+                    {fmtRate(data.ipca.rate12mPercent, 2)} a.a.
+                  </p>
+                  <p className="num text-[11px] font-semibold text-[var(--expense)]">
+                    −{fmt(data.realYieldTotals.inflationErosion12Cents)} em 12 meses
+                  </p>
+                </div>
+                <div className="min-w-0 rounded-2xl bg-[var(--amber-soft)] px-3 py-3 text-center">
+                  <p className="text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">Ganho real</p>
+                  <p className={`num mt-1 break-words text-base font-semibold sm:text-xl ${data.realYieldTotals.realPercent < 0 ? "text-[var(--expense)]" : "text-[var(--income)]"}`}>
+                    {data.realYieldTotals.realPercent >= 0 ? "+" : ""}{fmtRate(data.realYieldTotals.realPercent, 2)} a.a.
+                  </p>
+                  <p className="num text-[11px] font-semibold">
+                    {data.realYieldTotals.realGain12Cents >= 0 ? "+" : ""}{fmt(data.realYieldTotals.realGain12Cents)} em 12 meses
+                  </p>
+                </div>
+              </div>
+              <p className="mt-2 text-[11px] font-semibold text-[var(--dim)]">
+                {data.realYieldTotals.realPercent >= 0
+                  ? "Suas caixinhas estão ganhando da inflação: o dinheiro guardado compra mais daqui a um ano."
+                  : "No ritmo atual, a inflação está ganhando das caixinhas: o dinheiro guardado perde poder de compra."}
+              </p>
+            </section>
+          )}
+
           {data.caixinhas.length === 0 ? (
             <div className="card mt-6 border-dashed p-8 text-center">
               <PiggyBank size={32} className="mx-auto text-[var(--amber)]" />
@@ -3915,6 +4346,18 @@ function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => void }) {
                         <dt className="font-semibold text-[var(--dim)]">Rendimento</dt>
                         <dd className="num font-semibold text-[var(--income)]">
                           ≈ +{fmt(c.estimatedDailyGainCents)}/dia útil
+                        </dd>
+                      </div>
+                    )}
+                    {c.realYield && (
+                      <div className="flex items-baseline justify-between gap-2">
+                        <dt className="font-semibold text-[var(--dim)]">Rendimento real</dt>
+                        <dd className={`num text-right font-semibold ${c.realYield.realPercent < 0 ? "text-[var(--expense)]" : "text-[var(--income)]"}`}>
+                          {c.realYield.realPercent >= 0 ? "+" : ""}{fmtRate(c.realYield.realPercent, 2)} a.a.
+                          <span className="block text-[11px] font-semibold text-[var(--dim)]">
+                            líquido {fmtRate(c.realYield.nominalNetPercent, 2)} − IPCA {fmtRate(data.ipca.rate12mPercent, 2)} ·{" "}
+                            {c.realYield.realGain12Cents >= 0 ? "+" : ""}{fmt(c.realYield.realGain12Cents)} em 12 meses
+                          </span>
                         </dd>
                       </div>
                     )}

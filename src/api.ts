@@ -147,6 +147,19 @@ export type DashboardOut = {
     paymentMethod: PaymentMethod | null; cardLabel: string | null;
     count: number;
   }[];
+  /** Visão por forma de pagamento: últimos 6 meses até o mês aberto,
+      só realizados, mês a mês e no período, com % de cada forma. */
+  paymentMethodView: {
+    months: string[];
+    totals: { incomeCents: number; expenseCents: number };
+    methods: {
+      method: PaymentMethod | null;
+      label: string;
+      incomeCents: number; expenseCents: number; count: number;
+      shareIncomePct: number; shareExpensePct: number;
+      months: { month: string; incomeCents: number; expenseCents: number }[];
+    }[];
+  };
 };
 
 
@@ -231,6 +244,28 @@ export type CaixinhaOut = {
     monthlyAporte36Cents: number; paceMonthlyCents: number | null;
     estimatedMonths: number | null; estimatedGoalDate: string | null;
   } | null;
+  /** Rendimento real vs. IPCA de 12 meses; null sem % do CDI. */
+  realYield: RealYieldOut | null;
+};
+
+/** Rendimento real estimado em 12 meses (líquido vs. IPCA). */
+export type RealYieldOut = {
+  /** Rendimento líquido anual estimado em % (IR de 22,5% sobre o ganho). */
+  nominalNetPercent: number;
+  /** Rendimento real anual em % (acima da inflação). */
+  realPercent: number;
+  nominalGain12Cents: number;
+  realGain12Cents: number;
+  inflationErosion12Cents: number;
+};
+
+/** IPCA acumulado de 12 meses usado no rendimento real. */
+export type IpcaInfoOut = {
+  rate12mPercent: number;
+  /** Último mês da série no BCB (AAAA-MM) ou null no fallback. */
+  sourceMonth: string | null;
+  months: number;
+  fallback: boolean;
 };
 
 /** Taxa do CDI usada na estimativa de rendimento das caixinhas. */
@@ -259,6 +294,21 @@ export type ImportEntry = {
   date: string; type: TxType; category: string; description: string;
   amountCents: number;
   paymentMethod?: PaymentMethod | null; cardLabel?: string | null;
+};
+
+/** Linha de fatura/extrato conciliada com o painel. */
+export type StatementRowOut = {
+  index: number;
+  date: string; description: string; amountCents: number;
+  type: TxType;
+  /** Categoria sugerida (histórico ou palavra-chave), editável na prévia. */
+  category: string;
+  paymentMethod: PaymentMethod | null;
+  cardLabel: string | null;
+  status: "ja-lancado" | "falta";
+  /** false = vem desmarcado (ex.: pagamento da fatura não é receita). */
+  suggested: boolean;
+  matched: { id: number; date: string; description: string; score: number } | null;
 };
 
 /** Mapa ação -> { args, result }, espelhando o servidor em api/index.ts. */
@@ -362,6 +412,20 @@ export interface Actions {
     args: { token: string; entries: ImportEntry[] };
     result: { imported: number; updated: number; skipped: number; categoriesCreated: number };
   };
+  /** Lê fatura/extrato CSV e concilia com os lançamentos existentes.
+      Não grava nada: importar o que falta é via importTransactions. */
+  parseStatement: {
+    args: {
+      token: string; text: string;
+      source?: "auto" | "nubank-fatura" | "nubank-extrato" | "itau-extrato" | "generico";
+    };
+    result: {
+      source: "nubank-fatura" | "nubank-extrato" | "itau-extrato" | "generico";
+      totalRows: number; matchedCount: number; missingCount: number;
+      skippedRows: number;
+      rows: StatementRowOut[];
+    };
+  };
   listCaixinhas: {
     args: { token?: string };
     result: {
@@ -374,6 +438,9 @@ export interface Actions {
       /** Totais dos valores informados, sem projeção. */
       totalsInformed: { grossCents: number; netCents: number; diffCents: number };
       panelBalanceCents: number;
+      ipca: IpcaInfoOut;
+      /** Rendimento real do conjunto das caixinhas com % do CDI. */
+      realYieldTotals: (RealYieldOut & { baseNetCents: number }) | null;
       /** Projeção do total das caixinhas só com rendimento. */
       projectionTotals: {
         months6Cents: number; months12Cents: number; months24Cents: number;
