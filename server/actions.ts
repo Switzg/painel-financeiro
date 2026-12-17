@@ -245,6 +245,106 @@ async function fetchCdi(): Promise<CdiInfo> {
   return info;
 }
 
+/* ---------------- Rendimento real (acima da inflação) ----------------
+   IPCA mensal da API oficial do Banco Central (SGS série 433, em % ao
+   mês), acumulado dos últimos 12 meses. Se a API falhar, usa 4,50%
+   a.a. como reserva, sinalizado como fallback — a página nunca quebra.
+   O rendimento real compara o rendimento líquido anual estimado da
+   caixinha (CDI × % dela, com IR estimado de 22,5% sobre o ganho) com
+   esse IPCA: real = (1 + líquido) / (1 + IPCA) − 1. O ganho real em
+   R$ é quanto o líquido de hoje cresceria em 12 meses já descontada a
+   inflação (em dinheiro de hoje). */
+
+const IPCA_API_URL =
+  process.env.IPCA_API_URL ??
+  "https://api.bcb.gov.br/dados/serie/bcdata.sgs.433/dados/ultimos/12?formato=json";
+const IPCA_FALLBACK_12M = 0.045; // 4,50% em 12 meses
+const IPCA_CACHE_MS = 12 * 60 * 60 * 1000;
+const IPCA_FALLBACK_CACHE_MS = 30 * 60 * 1000;
+
+type IpcaInfo = {
+  /** IPCA acumulado em 12 meses como fração (ex.: 0,0447). */
+  rate12m: number;
+  /** Último mês da série no BCB (AAAA-MM) ou null no fallback. */
+  sourceMonth: string | null;
+  /** Quantos meses entraram no acumulado (12 no caminho normal). */
+  months: number;
+  fallback: boolean;
+};
+let ipcaCache: { info: IpcaInfo; fetchedAt: number } | null = null;
+
+async function fetchIpca(): Promise<IpcaInfo> {
+  const now = Date.now();
+  if (ipcaCache) {
+    const ttl = ipcaCache.info.fallback ? IPCA_FALLBACK_CACHE_MS : IPCA_CACHE_MS;
+    if (now - ipcaCache.fetchedAt < ttl) return ipcaCache.info;
+  }
+  let info: IpcaInfo;
+  try {
+    const res = await fetch(IPCA_API_URL, {
+      signal: AbortSignal.timeout(5000),
+      headers: { accept: "application/json" },
+    });
+    if (!res.ok) throw new Error(`BCB respondeu ${res.status}`);
+    const data = (await res.json()) as { data?: string; valor?: string }[];
+    if (!Array.isArray(data) || data.length === 0) {
+      throw new Error("IPCA fora do esperado.");
+    }
+    const monthly = data.slice(-12).map((d) => Number(String(d.valor ?? "").replace(",", ".")));
+    if (monthly.some((v) => !Number.isFinite(v) || v <= -2 || v >= 3)) {
+      throw new Error("IPCA fora do esperado.");
+    }
+    const rate12m = monthly.reduce((acc, v) => acc * (1 + v / 100), 1) - 1;
+    if (!Number.isFinite(rate12m) || rate12m <= -0.05 || rate12m >= 0.2) {
+      throw new Error("IPCA acumulado fora do esperado.");
+    }
+    const last = data[data.length - 1];
+    const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(String(last?.data ?? ""));
+    info = {
+      rate12m,
+      sourceMonth: m ? `${m[3]}-${m[2]}` : null,
+      months: monthly.length,
+      fallback: false,
+    };
+  } catch {
+    info = { rate12m: IPCA_FALLBACK_12M, sourceMonth: null, months: 12, fallback: true };
+  }
+  ipcaCache = { info, fetchedAt: now };
+  return info;
+}
+
+type RealYield = {
+  /** Rendimento líquido anual estimado em % (CDI × % da caixinha, IR 22,5%). */
+  nominalNetPercent: number;
+  /** Rendimento real anual em % (acima do IPCA de 12 meses). */
+  realPercent: number;
+  /** Ganho líquido nominal estimado em 12 meses, em centavos. */
+  nominalGain12Cents: number;
+  /** Ganho real estimado em 12 meses (dinheiro de hoje), em centavos. */
+  realGain12Cents: number;
+  /** Quanto a inflação corrói em 12 meses, em centavos. */
+  inflationErosion12Cents: number;
+};
+
+/** Rendimento real de uma caixinha; null sem % do CDI informado. */
+function realYieldOf(
+  estimatedNetCents: number, cdi: CdiInfo, cdiPercent: number | null, ipca: IpcaInfo,
+): RealYield | null {
+  if (cdiPercent === null || cdiPercent <= 0) return null;
+  const grossAnnual = Math.pow(1 + cdi.dailyRate * (cdiPercent / 100), 252) - 1;
+  const netAnnual = grossAnnual * (1 - 0.225);
+  const realRate = (1 + netAnnual) / (1 + ipca.rate12m) - 1;
+  const nominalGain12Cents = Math.round(estimatedNetCents * netAnnual);
+  const realGain12Cents = Math.round(estimatedNetCents * realRate);
+  return {
+    nominalNetPercent: netAnnual * 100,
+    realPercent: realRate * 100,
+    nominalGain12Cents,
+    realGain12Cents,
+    inflationErosion12Cents: nominalGain12Cents - realGain12Cents,
+  };
+}
+
 /** Data (AAAA-MM-DD) de um instante no fuso de São Paulo. */
 function saoPauloDateKey(ts: number): string {
   return new Intl.DateTimeFormat("en-CA", {
@@ -845,6 +945,290 @@ function addMonthsKey(key: string, delta: number): string {
   const [y = 1970, m = 1, d = 1] = key.split("-").map(Number);
   const total = (y * 12 + (m - 1)) + delta;
   return clampedDate(Math.floor(total / 12), (total % 12) + 1, d);
+}
+
+/* ---------------- Importar fatura/extrato (CSV) com conciliação -----
+   Aceita os CSVs comuns: fatura do Nubank (date,category,title,amount,
+   valor positivo = compra, negativo = pagamento/estorno), extrato do
+   Nubank (Data,Valor,Identificador,Descrição, valor com sinal) e
+   extrato do Itaú (data;histórico;valor, dd/mm/aaaa e decimal com
+   vírgula), além de CSV genérico com colunas de data/descrição/valor
+   (separador ; , ou tab, aspas, R$, valor negativo ou entre parênteses).
+   Cada linha é conciliada com os lançamentos existentes (mesmo tipo e
+   valor, data próxima e descrição parecida): o que já está lançado vem
+   marcado como "já lançado" e só o que falta é oferecido para importar,
+   com categoria e forma de pagamento sugeridas e editáveis na prévia.
+   A importação em si reaproveita importTransactions, então reimportar
+   o mesmo arquivo não duplica. */
+
+type StatementSource = "auto" | "nubank-fatura" | "nubank-extrato" | "itau-extrato" | "generico";
+
+function normalizeText(s: string): string {
+  return s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+}
+
+/** Divide uma linha CSV respeitando aspas duplas ("" = aspas escapadas). */
+function splitCsvLine(line: string, delimiter: string): string[] {
+  const cells: string[] = [];
+  let cell = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i] ?? "";
+    if (inQuotes) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') { cell += '"'; i++; }
+        else inQuotes = false;
+      } else cell += ch;
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      cells.push(cell.trim());
+      cell = "";
+    } else cell += ch;
+  }
+  cells.push(cell.trim());
+  return cells;
+}
+
+function detectDelimiter(line: string): string {
+  let best = ",";
+  let bestCount = -1;
+  for (const d of [";", ",", "\t"]) {
+    let count = 0;
+    let inQuotes = false;
+    for (const ch of line) {
+      if (ch === '"') inQuotes = !inQuotes;
+      else if (!inQuotes && ch === d) count++;
+    }
+    if (count > bestCount) { bestCount = count; best = d; }
+  }
+  return best;
+}
+
+/** Valor monetário pt-BR/en para centavos com sinal; null se inválido.
+    Aceita "1.234,56", "-45,90", "R$ 230,00", "(45,90)", "1234.56". */
+function parseStatementAmount(raw: string): number | null {
+  let s = raw.trim().replace(/R\$/gi, "").replace(/\s/g, "");
+  if (!s) return null;
+  let sign = 1;
+  if (/^\(.*\)$/.test(s)) { sign = -1; s = s.slice(1, -1); }
+  if (s.endsWith("-")) { sign = -1; s = s.slice(0, -1); }
+  if (s.startsWith("-")) { sign = -1; s = s.slice(1); }
+  if (s.startsWith("+")) s = s.slice(1);
+  if (!/^[\d.,]+$/.test(s)) return null;
+  let normalized: string;
+  if (s.includes(",")) {
+    // Decimal com vírgula: pontos são separadores de milhar.
+    normalized = s.replace(/\./g, "").replace(",", ".");
+  } else if (/^\d{1,3}(\.\d{3})+$/.test(s)) {
+    normalized = s.replace(/\./g, ""); // só milhar, sem centavos
+  } else {
+    normalized = s;
+  }
+  const value = Number(normalized);
+  if (!Number.isFinite(value)) return null;
+  return sign * Math.round(value * 100);
+}
+
+/** Data dd/mm/aaaa, dd-mm-aaaa ou aaaa-mm-dd para AAAA-MM-DD. */
+function parseStatementDate(raw: string): string | null {
+  const s = raw.trim();
+  let y = 0, m = 0, d = 0;
+  let match = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s);
+  if (match) { y = Number(match[1]); m = Number(match[2]); d = Number(match[3]); }
+  else {
+    match = /^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/.exec(s);
+    if (!match) return null;
+    d = Number(match[1]); m = Number(match[2]); y = Number(match[3]);
+    if (y < 100) y += 2000;
+  }
+  const key = `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+  return isValidDateString(key) ? key : null;
+}
+
+const STATEMENT_CATEGORY_HINTS: { type: "receita" | "despesa"; words: string[]; category: string }[] = [
+  { type: "despesa", words: ["ifood", "99food", "99 food", "rappi", "restaurante", "lanche", "pizza", "hamburguer", "delivery"], category: "App Delivery" },
+  { type: "despesa", words: ["mercado", "supermercado", "atacadao", "assai", "carrefour", "pao de acucar", "hortifruti"], category: "Mercado" },
+  { type: "despesa", words: ["uber", "99app", "99 *", "cabify", "onibus", "metro", "bilhete unico", "posto", "combustivel", "estacionamento", "pedagio"], category: "Transporte" },
+  { type: "despesa", words: ["farmacia", "drogaria", "drogasil", "hospital", "clinica", "dentista", "laboratorio"], category: "Saúde" },
+  { type: "despesa", words: ["netflix", "spotify", "amazon prime", "hbo", "disney", "youtube premium", "apple.com", "google play", "assinatura"], category: "Assinaturas" },
+  { type: "despesa", words: ["escola", "faculdade", "curso", "udemy", "alura", "livraria"], category: "Educação" },
+  { type: "despesa", words: ["aluguel", "condominio", "imobiliaria"], category: "Moradia" },
+  { type: "despesa", words: ["energia", "enel", "sabesp", "agua", "internet", "vivo", "claro", "tim ", "telefone"], category: "Contas da casa" },
+  { type: "despesa", words: ["imposto", "darf", "ipva", "iptu", "taxa"], category: "Impostos e taxas" },
+  { type: "despesa", words: ["petshop", "veterinar", "racao"], category: "Pets" },
+  { type: "despesa", words: ["salao", "barbearia", "cosmetico", "perfumaria"], category: "Cuidados pessoais" },
+  { type: "receita", words: ["salario", "pagamento de salario", "folha de pagamento", "13o salario", "decimo terceiro"], category: "Salário" },
+  { type: "receita", words: ["rendimento", "juros", "dividendo", "resgate"], category: "Investimentos" },
+  { type: "receita", words: ["freelance", "freela"], category: "Freelance / extras" },
+];
+
+function guessStatementPayment(
+  description: string, source: Exclude<StatementSource, "auto">,
+): { paymentMethod: PaymentMethod | null; cardLabel: string | null } {
+  const d = normalizeText(description);
+  const bank = ["itau", "nubank", "bradesco", "santander", "caixa", "banco do brasil", "inter", "c6"]
+    .find((b) => d.includes(b));
+  const bankLabel = bank
+    ? bank.replace(/\b\w/g, (c) => c.toUpperCase()).replace("Itau", "Itaú")
+    : null;
+  if (d.includes("pix")) return { paymentMethod: "Pix", cardLabel: null };
+  if (d.includes("boleto")) return { paymentMethod: "Boleto", cardLabel: null };
+  if (/\b(ted|doc|transferencia|transf)\b/.test(d)) {
+    return { paymentMethod: "Transferência bancária", cardLabel: bankLabel };
+  }
+  if (d.includes("saque") || d.includes("dinheiro")) {
+    return { paymentMethod: "Dinheiro", cardLabel: null };
+  }
+  if (d.includes("vale refeicao") || d.includes("alelo") || d.includes("sodexo") || /\bvr\b/.test(d)) {
+    return { paymentMethod: "Cartão Corp (VR)", cardLabel: null };
+  }
+  if (d.includes("debito")) {
+    return { paymentMethod: "Cartão de Débito", cardLabel: bankLabel };
+  }
+  if (d.includes("credito") || d.includes("fatura")) {
+    return { paymentMethod: "Cartão de Crédito", cardLabel: bankLabel };
+  }
+  if (source === "nubank-fatura") {
+    return { paymentMethod: "Cartão de Crédito", cardLabel: "Nubank" };
+  }
+  return { paymentMethod: null, cardLabel: null };
+}
+
+/** Similaridade 0..1 entre descrições (tokens em comum). */
+function descriptionSimilarity(a: string, b: string): number {
+  const tokens = (s: string) => new Set(
+    normalizeText(s).split(/[^a-z0-9]+/).filter((t) => t.length > 2),
+  );
+  const ta = tokens(a);
+  const tb = tokens(b);
+  if (ta.size === 0 || tb.size === 0) return 0;
+  let common = 0;
+  for (const t of ta) if (tb.has(t)) common++;
+  const na = normalizeText(a);
+  const nb = normalizeText(b);
+  const contains = na.length > 3 && nb.length > 3 && (na.includes(nb) || nb.includes(na));
+  return Math.min(1, common / Math.max(ta.size, tb.size) + (contains ? 0.3 : 0));
+}
+
+type ParsedStatementRow = {
+  date: string; description: string; amountCents: number;
+  type: "receita" | "despesa"; fileCategory: string | null;
+};
+
+function parseStatementCsv(
+  text: string, hint: StatementSource,
+): { source: Exclude<StatementSource, "auto">; rows: ParsedStatementRow[]; skippedRows: number } {
+  const clean = text.replace(/^\uFEFF/, "");
+  const lines = clean.split(/\r\n|\r|\n/).filter((l) => l.trim() !== "");
+  if (lines.length === 0) throw new Error("O arquivo está vazio. Cole o CSV da fatura/extrato e tente de novo.");
+
+  // Cabeçalho pode vir depois de linhas de preâmbulo (extrato do Itaú).
+  let headerIdx = -1;
+  let delimiter = ",";
+  let header: string[] = [];
+  for (let i = 0; i < Math.min(lines.length, 15); i++) {
+    const line = lines[i] ?? "";
+    const d = detectDelimiter(line);
+    const cells = splitCsvLine(line, d).map(normalizeText);
+    const hasDate = cells.some((c) => ["data", "date", "dia"].includes(c));
+    const hasAmount = cells.some((c) =>
+      ["valor", "amount", "quantia", "credito", "debito"].includes(c));
+    if (hasDate && hasAmount) { headerIdx = i; delimiter = d; header = cells; break; }
+  }
+  if (headerIdx < 0) {
+    // Sem cabeçalho reconhecível: tenta ler cada linha como
+    // data;descrição;valor (detectando o separador na primeira linha).
+    delimiter = detectDelimiter(lines[0] ?? "");
+  }
+
+  const col = (names: string[]) => header.findIndex((h) => names.includes(h));
+  const dateCol = col(["data", "date", "dia"]);
+  const descCol = col(["descricao", "description", "titulo", "title", "lancamento", "historico", "detalhe", "estabelecimento"]);
+  const amountCol = col(["valor", "amount", "quantia"]);
+  const creditCol = col(["credito"]);
+  const debitCol = col(["debito"]);
+  const categoryCol = col(["categoria", "category"]);
+
+  let source: Exclude<StatementSource, "auto">;
+  if (hint !== "auto") source = hint;
+  else if (header.includes("title") || header.includes("titulo")) source = "nubank-fatura";
+  else if (header.includes("identificador")) source = "nubank-extrato";
+  else if (delimiter === ";") source = "itau-extrato";
+  else source = "generico";
+
+  const rows: ParsedStatementRow[] = [];
+  let skippedRows = 0;
+  const startLine = headerIdx >= 0 ? headerIdx + 1 : 0;
+  for (let i = startLine; i < lines.length; i++) {
+    const cells = splitCsvLine(lines[i] ?? "", delimiter);
+    if (cells.length < 2) { skippedRows++; continue; }
+
+    let dateRaw = "";
+    let description = "";
+    let signedCents: number | null = null;
+    let fileCategory: string | null = null;
+
+    if (headerIdx >= 0) {
+      dateRaw = dateCol >= 0 ? (cells[dateCol] ?? "") : "";
+      description = descCol >= 0 ? (cells[descCol] ?? "") : "";
+      fileCategory = categoryCol >= 0 && cells[categoryCol] ? (cells[categoryCol] ?? null) : null;
+      if (amountCol >= 0) {
+        signedCents = parseStatementAmount(cells[amountCol] ?? "");
+      } else if (creditCol >= 0 || debitCol >= 0) {
+        const credit = creditCol >= 0 ? parseStatementAmount(cells[creditCol] ?? "") : null;
+        const debit = debitCol >= 0 ? parseStatementAmount(cells[debitCol] ?? "") : null;
+        if (credit !== null || debit !== null) {
+          signedCents = Math.abs(credit ?? 0) - Math.abs(debit ?? 0);
+        }
+      }
+      if (!description) {
+        // Sem coluna de descrição: junta as células que sobraram.
+        description = cells
+          .filter((_, idx) => ![dateCol, amountCol, creditCol, debitCol, categoryCol].includes(idx))
+          .join(" ").trim();
+      }
+    } else {
+      // Sem cabeçalho: primeira célula com data, última com valor.
+      const dateIdx = cells.findIndex((c) => parseStatementDate(c) !== null);
+      let amountIdx = -1;
+      for (let j = cells.length - 1; j >= 0; j--) {
+        if (j !== dateIdx && parseStatementAmount(cells[j] ?? "") !== null) { amountIdx = j; break; }
+      }
+      if (dateIdx < 0 || amountIdx < 0) { skippedRows++; continue; }
+      dateRaw = cells[dateIdx] ?? "";
+      signedCents = parseStatementAmount(cells[amountIdx] ?? "");
+      description = cells
+        .filter((_, idx) => idx !== dateIdx && idx !== amountIdx)
+        .join(" ").trim();
+    }
+
+    const date = parseStatementDate(dateRaw);
+    const descNorm = normalizeText(description);
+    if (!date || signedCents === null || signedCents === 0) { skippedRows++; continue; }
+    // Linhas de saldo/total do extrato não são lançamentos.
+    if (/^(saldo|total)\b/.test(descNorm)) { skippedRows++; continue; }
+
+    // Fatura: positivo é compra (despesa), negativo é pagamento/estorno.
+    // Extrato: negativo sai (despesa), positivo entra (receita).
+    const type: "receita" | "despesa" = source === "nubank-fatura"
+      ? (signedCents > 0 ? "despesa" : "receita")
+      : (signedCents < 0 ? "despesa" : "receita");
+    rows.push({
+      date,
+      description: description.replace(/\s+/g, " ").trim().slice(0, 200),
+      amountCents: Math.abs(signedCents),
+      type,
+      fileCategory,
+    });
+    if (rows.length > 5000) {
+      throw new Error("O arquivo tem lançamentos demais (máximo de 5.000 por importação). Divida em arquivos menores.");
+    }
+  }
+  if (rows.length === 0) {
+    throw new Error("Não encontrei lançamentos nesse CSV. Confira se é a fatura/extrato em CSV (data, descrição e valor) e tente de novo.");
+  }
+  return { source, rows, skippedRows };
 }
 
 /* ---------------- Ações ---------------- */
@@ -1521,6 +1905,70 @@ export const actions: Record<string, Handler> = {
         .sort((a, b) => b.count - a.count)
         .slice(0, 200);
 
+      /* ----- Visão por forma de pagamento -----
+         Últimos 6 meses até o mês aberto, só realizados (pagos): quanto
+         entrou e saiu em cada forma (Pix, cartão, dinheiro... e "sem
+         forma" para lançamentos antigos), mês a mês e no período, com
+         a fatia de cada forma no total que entrou/saiu. */
+      const paymentMonths = Array.from({ length: 6 }, (_, i) => shiftMonth(args.month, i - 5));
+      type PaymentAgg = {
+        method: PaymentMethod | null;
+        incomeCents: number; expenseCents: number; count: number;
+        months: { month: string; incomeCents: number; expenseCents: number }[];
+      };
+      const paymentAgg = new Map<string, PaymentAgg>();
+      const ensurePaymentAgg = (method: PaymentMethod | null): PaymentAgg => {
+        const key = method ?? "";
+        let agg = paymentAgg.get(key);
+        if (!agg) {
+          agg = {
+            method, incomeCents: 0, expenseCents: 0, count: 0,
+            months: paymentMonths.map((month) => ({ month, incomeCents: 0, expenseCents: 0 })),
+          };
+          paymentAgg.set(key, agg);
+        }
+        return agg;
+      };
+      for (const r of allRows) {
+        if (r.status !== "pago") continue;
+        const monthIdx = paymentMonths.indexOf(r.date.slice(0, 7));
+        if (monthIdx < 0) continue;
+        const agg = ensurePaymentAgg(r.paymentMethod);
+        const cell = agg.months[monthIdx];
+        if (!cell) continue;
+        agg.count += 1;
+        if (r.type === "receita") {
+          agg.incomeCents += r.amountCents;
+          cell.incomeCents += r.amountCents;
+        } else {
+          agg.expenseCents += r.amountCents;
+          cell.expenseCents += r.amountCents;
+        }
+      }
+      const paymentIncomeTotal = [...paymentAgg.values()]
+        .reduce((sum, a) => sum + a.incomeCents, 0);
+      const paymentExpenseTotal = [...paymentAgg.values()]
+        .reduce((sum, a) => sum + a.expenseCents, 0);
+      const paymentMethodView = {
+        months: paymentMonths,
+        totals: { incomeCents: paymentIncomeTotal, expenseCents: paymentExpenseTotal },
+        methods: [...paymentAgg.values()]
+          .map((a) => ({
+            method: a.method,
+            label: a.method ?? "Sem forma informada",
+            incomeCents: a.incomeCents,
+            expenseCents: a.expenseCents,
+            count: a.count,
+            shareIncomePct: paymentIncomeTotal > 0
+              ? (a.incomeCents / paymentIncomeTotal) * 100 : 0,
+            shareExpensePct: paymentExpenseTotal > 0
+              ? (a.expenseCents / paymentExpenseTotal) * 100 : 0,
+            months: a.months,
+          }))
+          .sort((a, b) =>
+            (b.expenseCents + b.incomeCents) - (a.expenseCents + a.incomeCents)),
+      };
+
       return {
         readOnly,
         ownerName: user.name,
@@ -1563,6 +2011,7 @@ export const actions: Record<string, Handler> = {
         patrimony,
         alerts,
         descriptionSuggestions,
+        paymentMethodView,
       };
     },
   ),
@@ -2246,6 +2695,142 @@ export const actions: Record<string, Handler> = {
     },
   ),
 
+  /* Conciliação de fatura/extrato CSV: lê o arquivo (ou texto colado),
+     sugere categoria/forma de pagamento e marca o que já está lançado
+     (mesmo tipo e valor, data a até 4 dias e descrição parecida).
+     Nada é gravado aqui — importar o que falta é via importTransactions
+     com as linhas escolhidas na prévia editável, o que mantém a mesma
+     proteção contra duplicidade da importação JSON. Exige login. */
+  parseStatement: defineAction(
+    z.object({
+      token: tokenField,
+      text: z.string().min(1, "Cole o conteúdo do CSV ou escolha o arquivo.")
+        .max(2_000_000, "Esse arquivo passa de 2 MB de texto. Divida em arquivos menores."),
+      source: z.enum(["auto", "nubank-fatura", "nubank-extrato", "itau-extrato", "generico"])
+        .default("auto"),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      await ensureDefaults(user.id);
+      const parsed = parseStatementCsv(args.text, args.source);
+
+      const cats = await query(
+        "SELECT * FROM categories WHERE user_id = ?", [user.id], toCatRow,
+      );
+      const catById = new Map(cats.map((c) => [c.id, c]));
+      const catName = (type: "receita" | "despesa", wanted: string | null): string => {
+        const ofType = cats.filter((c) => c.type === type);
+        if (wanted) {
+          const found = ofType.find(
+            (c) => normalizeText(c.name) === normalizeText(wanted),
+          );
+          if (found) return found.name;
+        }
+        const fallback = type === "despesa" ? "Outros" : "Outras rendas";
+        return ofType.find((c) => c.name === fallback)?.name
+          ?? ofType[0]?.name ?? fallback;
+      };
+
+      const existing = await query(
+        `SELECT id, type, date, description, amount_cents, category_id,
+                payment_method, card_label
+           FROM transactions WHERE user_id = ? ORDER BY id`,
+        [user.id],
+        (r) => ({
+          id: num(r.id), type: String(r.type), date: String(r.date),
+          description: String(r.description ?? ""),
+          amountCents: num(r.amount_cents), categoryId: num(r.category_id),
+          paymentMethod: (PAYMENT_METHODS as readonly string[])
+            .includes(String(r.payment_method))
+            ? (r.payment_method as PaymentMethod) : null,
+          cardLabel: r.card_label ? String(r.card_label) : null,
+        }),
+      );
+      // Histórico: descrição conhecida sugere categoria/forma já usadas.
+      const historyByDesc = new Map<string, (typeof existing)[number]>();
+      for (const e of existing) {
+        const key = `${e.type}:${normalizeText(e.description)}`;
+        if (e.description.trim() && !historyByDesc.has(key)) historyByDesc.set(key, e);
+      }
+
+      // Conciliação gulosa pelo melhor placar: cada lançamento existente
+      // casa com no máximo uma linha do arquivo (repetições legítimas
+      // iguais precisam de cópias existentes para casar todas).
+      type Pair = { rowIdx: number; existingIdx: number; score: number };
+      const pairs: Pair[] = [];
+      parsed.rows.forEach((row, rowIdx) => {
+        existing.forEach((e, existingIdx) => {
+          if (e.type !== row.type || e.amountCents !== row.amountCents) return;
+          const dayDiff = Math.abs(diffDaysKey(row.date, e.date));
+          if (dayDiff > 4) return;
+          const dateScore = [50, 40, 30, 20, 10][dayDiff] ?? 0;
+          const score = dateScore
+            + Math.round(descriptionSimilarity(row.description, e.description) * 50);
+          if (score >= 50) pairs.push({ rowIdx, existingIdx, score });
+        });
+      });
+      pairs.sort((a, b) => b.score - a.score);
+      const matchedByRow = new Map<number, { existing: (typeof existing)[number]; score: number }>();
+      const usedExisting = new Set<number>();
+      for (const pair of pairs) {
+        if (matchedByRow.has(pair.rowIdx) || usedExisting.has(pair.existingIdx)) continue;
+        const e = existing[pair.existingIdx];
+        if (!e) continue;
+        matchedByRow.set(pair.rowIdx, { existing: e, score: pair.score });
+        usedExisting.add(pair.existingIdx);
+      }
+
+      const rows = parsed.rows.map((row, idx) => {
+        const matched = matchedByRow.get(idx);
+        const history = historyByDesc.get(`${row.type}:${normalizeText(row.description)}`);
+        const hint = STATEMENT_CATEGORY_HINTS.find(
+          (h) => h.type === row.type
+            && h.words.some((w) => normalizeText(row.description).includes(w)),
+        );
+        const guessedPayment = guessStatementPayment(row.description, parsed.source);
+        const paymentMethod = history?.paymentMethod ?? guessedPayment.paymentMethod;
+        const cardLabel = history?.cardLabel ?? guessedPayment.cardLabel;
+        const descNorm = normalizeText(row.description);
+        // Pagamento da fatura não é receita nova: vem desmarcado na prévia.
+        const suggested = !(
+          descNorm.includes("pagamento recebido")
+          || descNorm.includes("pagamento de fatura")
+          || descNorm === "pagamento"
+        );
+        return {
+          index: idx,
+          date: row.date,
+          description: row.description,
+          amountCents: row.amountCents,
+          type: row.type,
+          category: history
+            ? (catById.get(history.categoryId)?.name ?? catName(row.type, null))
+            : catName(row.type, hint?.category ?? row.fileCategory),
+          paymentMethod,
+          cardLabel: paymentMethod && CARD_PAYMENT_METHODS.has(paymentMethod)
+            ? cardLabel : null,
+          status: matched ? "ja-lancado" as const : "falta" as const,
+          suggested,
+          matched: matched ? {
+            id: matched.existing.id,
+            date: matched.existing.date,
+            description: matched.existing.description,
+            score: matched.score,
+          } : null,
+        };
+      });
+
+      return {
+        source: parsed.source,
+        totalRows: rows.length,
+        matchedCount: rows.filter((r) => r.status === "ja-lancado").length,
+        missingCount: rows.filter((r) => r.status === "falta").length,
+        skippedRows: parsed.skippedRows,
+        rows,
+      };
+    },
+  ),
+
   /* ---------- Caixinhas ----------
      Valores lançados à mão (bruto e líquido, como aparecem no banco),
      com rendimento diário ESTIMADO pelo CDI desde a última atualização
@@ -2267,7 +2852,7 @@ export const actions: Record<string, Handler> = {
         "SELECT * FROM caixinhas WHERE user_id = ? ORDER BY id ASC",
         [user.id], toCaixinhaRow,
       );
-      const cdi = await fetchCdi();
+      const [cdi, ipca] = await Promise.all([fetchCdi(), fetchIpca()]);
       const today = saoPauloDateKey(Date.now());
       // Ritmo de aportes: média mensal dos aportes vinculados pagos nos
       // últimos 6 meses (despesa de Investimentos com caixinha_id).
@@ -2336,6 +2921,8 @@ export const actions: Record<string, Handler> = {
           updatedAt: new Date(r.updatedAt).toISOString(),
           projection,
           goalPlan,
+          // Rendimento real: líquido anual estimado vs. IPCA 12 meses.
+          realYield: realYieldOf(p.estimatedNetCents, cdi, r.cdiPercent, ipca),
         };
       });
       const grossCents = caixinhas.reduce((s, c) => s + c.estimatedGrossCents, 0);
@@ -2370,6 +2957,32 @@ export const actions: Record<string, Handler> = {
           diffCents: informedGrossCents - informedNetCents,
         },
         panelBalanceCents,
+        // IPCA acumulado de 12 meses (BCB SGS 433) usado no rendimento real.
+        ipca: {
+          rate12mPercent: ipca.rate12m * 100,
+          sourceMonth: ipca.sourceMonth,
+          months: ipca.months,
+          fallback: ipca.fallback,
+        },
+        // Rendimento real do conjunto: soma dos ganhos das caixinhas com
+        // % do CDI; as taxas saem do total líquido dessas caixinhas.
+        realYieldTotals: (() => {
+          const withYield = caixinhas.filter((c) => c.realYield !== null);
+          if (withYield.length === 0) return null;
+          const baseNet = withYield.reduce((sum, c) => sum + c.estimatedNetCents, 0);
+          const nominalGain12Cents = withYield.reduce(
+            (sum, c) => sum + (c.realYield?.nominalGain12Cents ?? 0), 0);
+          const realGain12Cents = withYield.reduce(
+            (sum, c) => sum + (c.realYield?.realGain12Cents ?? 0), 0);
+          return {
+            baseNetCents: baseNet,
+            nominalNetPercent: baseNet > 0 ? (nominalGain12Cents / baseNet) * 100 : 0,
+            realPercent: baseNet > 0 ? (realGain12Cents / baseNet) * 100 : 0,
+            nominalGain12Cents,
+            realGain12Cents,
+            inflationErosion12Cents: nominalGain12Cents - realGain12Cents,
+          };
+        })(),
         // Projeção do total só com rendimento (sem aportes novos).
         projectionTotals: {
           months6Cents: caixinhas.reduce((sum, c) => sum + c.projection.months6Cents, 0),
