@@ -87,6 +87,29 @@ tipo receita/despesa, caixinha mencionada, data ("ontem", "amanhã",
 dd/mm) e status pendente — e abre o formulário normal já preenchido,
 com selos do que foi detectado e tudo editável antes de salvar.
 
+Novidades: **rendimento real das caixinhas** (aba Caixinhas): quanto o
+dinheiro guardado rende **acima da inflação** — o IPCA acumulado de 12
+meses vem da API oficial do Banco Central (SGS série 433, com taxa
+reserva de 4,50% a.a. sinalizada se a API falhar) e é comparado ao
+rendimento líquido anual estimado de cada caixinha (CDI × percentual
+dela, IR estimado de 22,5% sobre o ganho), mostrando por caixinha e no
+total a taxa real ao ano e o ganho real estimado em 12 meses em R$;
+**importar fatura/extrato (CSV)** (em Mais ações, logado): sobe o CSV
+da fatura do Nubank, do extrato do Nubank ou do Itaú (ou cola o texto;
+também aceita CSV genérico com data/descrição/valor, separador ; ou ,,
+decimal com vírgula, valor negativo) e o painel **concilia** com os
+lançamentos existentes (mesmo tipo e valor, data próxima, descrição
+parecida): a prévia mostra o que já está lançado e o que falta, com
+categoria e forma de pagamento sugeridas e editáveis, e importa só as
+linhas marcadas — pela mesma importação de sempre, então reimportar o
+mesmo arquivo não duplica; pagamento da fatura vem desmarcado para não
+virar receita duplicada. E a **visão por forma de pagamento** (seção
+Resumo): quanto entrou e saiu em cada forma (Pix, cartão de
+crédito/débito, dinheiro, Cartão Corp (VR), transferência, boleto,
+outro e sem forma informada) nos últimos 6 meses até o mês aberto, só
+realizados, com o total do período, a fatia percentual de cada forma e
+o mês a mês em mini-barras — também na visualização pública.
+
 A interface é responsiva (celular e PC) e organizada em seções para
 não poluir a tela inicial: **Painel** (resumo fixo do mês — saldo
 realizado, saldo total, projeção, entrou/saiu/a receber/a pagar —,
@@ -94,7 +117,8 @@ alertas e o **calendário financeiro** do mês, com entrou/saiu por dia,
 fechamento e vencimento das faturas e os lançamentos do dia ao tocar
 nele), **Lançamentos** (histórico com filtros, a pagar/receber e
 orçamento por categoria), **Resumo** (indicadores, resumo do mês,
-patrimônio, faturas dos cartões, gráficos e categorias), **Caixinhas**
+patrimônio, faturas dos cartões, gráficos, categorias e a visão por
+forma de pagamento), **Caixinhas**
 e **Ano em revista**. No cabeçalho ficam só os botões principais —
 **Novo lançamento** e **Entrar** para visitante. Lançamento rápido, relatório, importar, exportar,
 excluir em massa, painel admin e sair vivem no botão **Mais ações**,
