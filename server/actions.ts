@@ -353,7 +353,12 @@ function saoPauloDateKey(ts: number): string {
   }).format(new Date(ts));
 }
 
-/** Dias úteis (seg–sex) depois da data base, até hoje inclusive. */
+/**
+ * Dias úteis (seg–sex) de rendimento já creditados: da data base
+ * (inclusive) até ontem. O banco mostra o rendimento do dia anterior,
+ * então o dia de hoje ainda não entra — conferido com valores reais
+ * do Nubank em 19/12/2026 (contagem antiga ficava um dia útil atrás).
+ */
 function businessDaysElapsed(baseKey: string, todayKey: string): number {
   if (todayKey <= baseKey) return 0;
   const [by = 1970, bm = 1, bd = 1] = baseKey.split("-").map(Number);
@@ -363,9 +368,9 @@ function businessDaysElapsed(baseKey: string, todayKey: string): number {
   let days = 0;
   // Teto de segurança (~10 anos) para base muito antiga não travar.
   for (let i = 0; i < 3650 && cursor < end; i++) {
-    cursor += 86_400_000;
     const dow = new Date(cursor).getUTCDay();
     if (dow >= 1 && dow <= 5) days++;
+    cursor += 86_400_000;
   }
   return days;
 }
