@@ -124,6 +124,13 @@ e **Ano em revista**. No cabeçalho ficam só os botões principais —
 excluir em massa, painel admin e sair vivem no botão **Mais ações**,
 que abre um modal agrupado (Lançamentos / Conta). Na aba Caixinhas,
 **Nova caixinha** continua visível como ação principal da página.
+No celular a navegação principal é uma **barra inferior fixa**
+(Painel, Lançamentos, botão central de lançar, Caixinhas e Mais — Resumo
+e Ano em revista ficam dentro de Mais); no computador valem as abas do
+topo. O visual usa cores com significado fixo: verde-azulado para o que
+entrou, laranja para o que saiu, âmbar só para atenção/vencimento e
+roxo para fechamento de fatura, com o calendário do mês como mapa de
+calor do movimento de cada dia.
 
 A página inicial é o próprio painel em **visualização pública somente
 leitura**: sem login, qualquer pessoa com o link vê os lançamentos, o resumo
