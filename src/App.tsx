@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDownRight, ArrowUpRight, Bell, CalendarClock, CalendarRange, Check, ChevronLeft, ChevronRight,
   CreditCard, Download, Eye, EyeOff, FileText, Gauge, Landmark, Lock, LogOut, Pencil, PiggyBank,
-  Plus, Printer, Receipt, Repeat, Search, Sparkles, Trophy, Zap,
+  Layers, Plus, Printer, Receipt, Repeat, Search, Sparkles, Trophy, Zap,
   LayoutGrid, ShieldCheck, SlidersHorizontal, Target, Trash2, TrendingDown, TrendingUp,
   Upload, UserPlus, Users, Wallet, X,
 } from "lucide-react";
@@ -387,6 +387,9 @@ function Panel() {
                   <MonthSummaryCard data={data} month={month} />
                   <PatrimonyCard data={data} />
                   <CardsCard data={data} onChanged={invalidate} showNotice={showNotice} />
+                </div>
+                <div className="mt-4 sm:mt-6">
+                  <OpenInstallmentsCard data={data} />
                 </div>
               </>
             )}
@@ -2004,6 +2007,214 @@ function PaymentMethodCard({ data, month }: { data: Dashboard; month: string }) 
   );
 }
 
+/* Parcelamentos abertos (Resumo): compras parceladas em andamento —
+   quantas parcelas já foram, quantas faltam, quando termina e quanto
+   já está comprometido nos próximos meses. As parcelas de faturas
+   anteriores informadas à mão no cartão aparecem em linha separada,
+   porque não estão nos lançamentos. Valores via fmt (olho de
+   privacidade) e cores semânticas: laranja = sai/comprometido,
+   verde-azulado = já pago, âmbar = atenção (vencida/manual). */
+function OpenInstallmentsCard({ data }: { data: Dashboard }) {
+  const { purchases, summary } = data.openInstallments;
+  const monthMax = Math.max(1, ...summary.months.map((m) => m.amountCents));
+  const hasManual = summary.manualPendingPreviousCents > 0;
+
+  return (
+    <section aria-label="Parcelamentos abertos" className="card min-w-0 p-4 sm:p-5">
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="inline-flex items-center gap-2 text-base font-black tracking-tight">
+          <Layers size={17} className="text-[var(--brand)]" /> Parcelamentos abertos
+        </h2>
+        {summary.openCount > 0 && (
+          <span className="num rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-[11px] font-extrabold text-[var(--dim)]">
+            {summary.openCount} compra{summary.openCount === 1 ? "" : "s"} em andamento
+          </span>
+        )}
+      </div>
+
+      {purchases.length === 0 && !hasManual ? (
+        <div className="py-7 text-center">
+          <Check size={22} className="mx-auto text-[var(--income)]" aria-hidden />
+          <p className="mt-2 text-sm font-bold">Nenhum parcelamento em aberto</p>
+          <p className="mx-auto mt-1 max-w-sm text-xs font-semibold text-[var(--dim)]">
+            Quando você lançar uma compra parcelada, ela aparece aqui com
+            quantas parcelas faltam e quando termina.
+          </p>
+        </div>
+      ) : (
+        <>
+          <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <div className="rounded-[var(--radius)] bg-[var(--surface-alt)] p-3.5">
+              <p className="eyebrow text-[var(--dim)]">Comprometido</p>
+              <p className="num mt-1 text-xl font-semibold text-[var(--expense)]">
+                {fmt(summary.totalCommittedCents)}
+              </p>
+              <p className="mt-0.5 text-[11px] font-semibold text-[var(--dim)]">
+                em parcelas que ainda faltam
+              </p>
+            </div>
+            <div className="rounded-[var(--radius)] bg-[var(--surface-alt)] p-3.5">
+              <p className="eyebrow text-[var(--dim)]">Próxima parcela</p>
+              <p className="num mt-1 text-xl font-semibold">
+                {summary.nextDueDate ? dateKeyLabel(summary.nextDueDate) : "—"}
+              </p>
+              <p className="mt-0.5 text-[11px] font-semibold text-[var(--dim)]">
+                {summary.nextDueDate ? dueLabel(summary.nextDueDate) : "sem vencimento"}
+              </p>
+            </div>
+            <div className="rounded-[var(--radius)] bg-[var(--surface-alt)] p-3.5">
+              <p className="eyebrow text-[var(--dim)]">Neste mês</p>
+              <p className="num mt-1 text-xl font-semibold">
+                {fmt(summary.months[0]?.amountCents ?? 0)}
+              </p>
+              <p className="mt-0.5 text-[11px] font-semibold text-[var(--dim)]">
+                {summary.months[0]?.count ?? 0} parcela{(summary.months[0]?.count ?? 0) === 1 ? "" : "s"} comprometida{(summary.months[0]?.count ?? 0) === 1 ? "" : "s"}
+              </p>
+            </div>
+            <div className="rounded-[var(--radius)] bg-[var(--surface-alt)] p-3.5">
+              <p className="eyebrow text-[var(--dim)]">Vencidas</p>
+              <p className={`num mt-1 text-xl font-semibold ${summary.overdueCents > 0 ? "text-[var(--warn)]" : ""}`}>
+                {fmt(summary.overdueCents)}
+              </p>
+              <p className="mt-0.5 text-[11px] font-semibold text-[var(--dim)]">
+                parcelas pendentes já vencidas
+              </p>
+            </div>
+          </div>
+
+          {purchases.length > 0 && (
+            <div className="mt-5">
+              <p className="eyebrow text-[var(--dim)]">Comprometido mês a mês · próximos 12 meses</p>
+              <div className="mt-2 overflow-x-auto pb-1">
+                <div className="flex min-w-[34rem] items-end gap-2" aria-label="Parcelas comprometidas por mês">
+                  {summary.months.map((m, i) => (
+                    <div key={m.month} className="flex min-w-0 flex-1 flex-col items-center gap-1"
+                      title={`${monthLabel(m.month)}: ${fmt(m.amountCents)}${m.count ? ` · ${m.count} parcela${m.count === 1 ? "" : "s"}` : ""}`}>
+                      <span className="num text-[10px] font-bold text-[var(--dim)]">
+                        {m.amountCents > 0 ? fmtShort(m.amountCents) : "—"}
+                      </span>
+                      <span className="chart-track flex h-16 w-full items-end justify-center">
+                        <span className="chart-bar w-full max-w-9"
+                          style={{
+                            height: `${Math.max(3, (m.amountCents / monthMax) * 64)}px`,
+                            background: m.amountCents > 0 ? "var(--expense)" : "var(--surface-alt)",
+                            opacity: i === 0 || m.amountCents === 0 ? 1 : 0.45,
+                          }} />
+                      </span>
+                      <span className={`text-[10px] font-extrabold capitalize ${i === 0 ? "text-[var(--text)]" : "text-[var(--dim)]"}`}>
+                        {monthShortLabel(m.month)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              {summary.beyond12MonthsCents > 0 && (
+                <p className="num mt-1 text-[11px] font-semibold text-[var(--dim)]">
+                  Depois desses 12 meses ainda restam {fmt(summary.beyond12MonthsCents)} em parcelas.
+                </p>
+              )}
+            </div>
+          )}
+
+          {purchases.length > 0 ? (
+            <ul className="mt-5 grid min-w-0 gap-3 xl:grid-cols-2">
+              {purchases.map((buy) => (
+                <li key={buy.id} className="min-w-0 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4">
+                  <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+                    <span className="h-2.5 w-2.5 shrink-0 translate-y-px rounded-full"
+                      style={{ background: buy.categoryColor }} aria-hidden />
+                    <span className="min-w-0 flex-1 truncate font-extrabold">{buy.description}</span>
+                    <span className="num text-sm font-semibold">{fmt(buy.totalCents)}</span>
+                  </div>
+                  <p className="mt-1 truncate text-xs font-semibold text-[var(--dim)]">
+                    {buy.categoryName}
+                    {buy.paymentMethod ? ` · ${buy.paymentMethod}` : ""}
+                    {buy.cardLabel ? ` · ${buy.cardLabel}` : buy.cardName ? ` · ${buy.cardName}` : ""}
+                  </p>
+
+                  <div className="mt-3 flex items-baseline justify-between gap-2 text-xs font-bold">
+                    <span className="num">
+                      {buy.paidCount} de {buy.totalInstallments} pagas
+                      <span className="text-[var(--dim)]"> · faltam {buy.remainingCount}</span>
+                    </span>
+                    <span className="num text-[var(--dim)]">
+                      {buy.progressPct.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}%
+                    </span>
+                  </div>
+                  <span className="mt-1.5 block h-2 overflow-hidden rounded-full bg-[var(--surface-alt)]"
+                    role="progressbar" aria-valuenow={Math.round(buy.progressPct)}
+                    aria-valuemin={0} aria-valuemax={100}
+                    aria-label={`${buy.description}: ${buy.paidCount} de ${buy.totalInstallments} parcelas pagas`}>
+                    <span className="bar-fill block h-full rounded-full bg-[var(--income)]"
+                      style={{ width: `${Math.min(100, buy.progressPct)}%` }} />
+                  </span>
+
+                  <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 text-xs sm:grid-cols-4">
+                    <div>
+                      <dt className="font-extrabold uppercase tracking-wide text-[var(--dim)]">Parcela</dt>
+                      <dd className="num mt-0.5 font-semibold">{fmt(buy.monthlyCents)}/mês</dd>
+                    </div>
+                    <div>
+                      <dt className="font-extrabold uppercase tracking-wide text-[var(--dim)]">Falta pagar</dt>
+                      <dd className="num mt-0.5 font-semibold text-[var(--expense)]">{fmt(buy.remainingCents)}</dd>
+                    </div>
+                    <div>
+                      <dt className="font-extrabold uppercase tracking-wide text-[var(--dim)]">Próxima</dt>
+                      <dd className="num mt-0.5 font-semibold">
+                        {dateKeyLabel(buy.nextDueDate)}
+                        <span className={buy.overdueCount > 0 ? "text-[var(--warn)]" : "text-[var(--dim)]"}>
+                          {" "}({dueLabel(buy.nextDueDate)})
+                        </span>
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="font-extrabold uppercase tracking-wide text-[var(--dim)]">Termina em</dt>
+                      <dd className="num mt-0.5 font-semibold">{dateKeyLabel(buy.lastInstallmentDate)}</dd>
+                    </div>
+                  </dl>
+                  {buy.overdueCount > 0 && (
+                    <p className="num mt-2.5 rounded-lg bg-[var(--amber-soft)] px-2.5 py-1.5 text-[11px] font-bold text-[var(--warn)]">
+                      {buy.overdueCount} parcela{buy.overdueCount === 1 ? "" : "s"} vencida{buy.overdueCount === 1 ? "" : "s"} · {fmt(buy.overdueCents)}
+                    </p>
+                  )}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-4 text-center text-sm font-semibold text-[var(--dim)]">
+              Nenhuma compra parcelada lançada no painel em andamento.
+            </p>
+          )}
+
+          {hasManual && (
+            <div className="mt-4 rounded-[var(--radius)] border border-dashed border-[var(--amber)] bg-[var(--amber-soft)] p-4">
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                <p className="flex-1 text-sm font-extrabold text-[var(--warn)]">
+                  Parcelas antigas fora do painel
+                </p>
+                <p className="num text-sm font-semibold">{fmt(summary.manualPendingPreviousCents)}</p>
+              </div>
+              <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
+                Valor informado à mão nos cartões (faturas anteriores, sem
+                lançamento no painel) — não entra no comprometido acima.
+                Somando tudo: <span className="num font-bold text-[var(--text)]">{fmt(summary.grandTotalCommittedCents)}</span>.
+              </p>
+              <ul className="mt-2 space-y-1 text-xs font-bold">
+                {summary.manualPendingPrevious.map((c) => (
+                  <li key={c.cardId} className="flex items-baseline justify-between gap-2">
+                    <span className="truncate">{c.cardName}</span>
+                    <span className="num">{fmt(c.amountCents)}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
 function CategoriesPanel({ categories, onChanged, showNotice }: {
   categories: Category[]; onChanged: () => void; showNotice: (m: string) => void;
 }) {
@@ -2122,7 +2333,7 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
           <p className={group}>Seções</p>
           <button type="button" onClick={() => onNavigate("resumo")} className={item} aria-pressed={view === "resumo"}>
             <Gauge size={18} className="shrink-0 text-[var(--brand)]" />
-            <span>Resumo<span className={hint}>Indicadores, patrimônio, faturas e gráficos</span></span>
+            <span>Resumo<span className={hint}>Indicadores, patrimônio, faturas, parcelamentos e gráficos</span></span>
           </button>
           <button type="button" onClick={() => onNavigate("ano")} className={item} aria-pressed={view === "ano"}>
             <CalendarRange size={18} className="shrink-0 text-[var(--brand)]" />

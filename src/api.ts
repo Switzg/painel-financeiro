@@ -160,6 +160,39 @@ export type DashboardOut = {
       months: { month: string; incomeCents: number; expenseCents: number }[];
     }[];
   };
+  /** Parcelamentos abertos: compras parceladas em andamento (quitadas
+      ficam de fora), comprometido nos próximos 12 meses e, em linha
+      separada, as parcelas de faturas anteriores informadas à mão. */
+  openInstallments: {
+    purchases: {
+      id: string;
+      description: string;
+      categoryId: number; categoryName: string; categoryColor: string;
+      paymentMethod: PaymentMethod | null; cardLabel: string | null;
+      cardName: string | null;
+      totalCents: number; monthlyCents: number;
+      paidCount: number; remainingCount: number; totalInstallments: number;
+      recordedCount: number;
+      paidCents: number; remainingCents: number;
+      nextDueDate: string; nextInstallmentCurrent: number | null;
+      lastInstallmentDate: string; firstInstallmentDate: string;
+      overdueCount: number; overdueCents: number;
+      progressPct: number;
+    }[];
+    summary: {
+      openCount: number;
+      totalCommittedCents: number;
+      overdueCents: number;
+      nextDueDate: string | null;
+      months: { month: string; amountCents: number; count: number }[];
+      beyond12MonthsCents: number;
+      manualPendingPrevious: {
+        cardId: number; cardName: string; amountCents: number;
+      }[];
+      manualPendingPreviousCents: number;
+      grandTotalCommittedCents: number;
+    };
+  };
 };
 
 
