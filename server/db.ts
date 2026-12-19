@@ -76,6 +76,10 @@ const SCHEMA_STATEMENTS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_tx_user_date ON transactions(user_id, date)`,
   `CREATE INDEX IF NOT EXISTS idx_tx_status_date ON transactions(status, date)`,
+  // Pendentes/saldos por conta. (O índice de payment_method fica para
+  // depois da migração de colunas: em banco antigo a coluna não existe
+  // ainda quando estes CREATE rodam.)
+  `CREATE INDEX IF NOT EXISTS idx_tx_user_status_date ON transactions(user_id, status, date)`,
   `CREATE TABLE IF NOT EXISTS budgets (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     category_id INTEGER NOT NULL UNIQUE REFERENCES categories(id),
@@ -154,10 +158,17 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
 
 async function addMissingColumns() {
   const tables = [...new Set(ADDED_COLUMNS.map((c) => c.table))];
-  for (const table of tables) {
-    const info = await db().execute(`PRAGMA table_info(${table})`);
+  // PRAGMAs em lote: uma ida ao banco só (antes era uma por tabela, e
+  // cada ida ao Turso custa dezenas de ms numa instância fria).
+  const infos = await db().batch(
+    tables.map((table) => `PRAGMA table_info(${table})`),
+    "read",
+  );
+  for (const [i, table] of tables.entries()) {
     const existing = new Set(
-      info.rows.map((r) => String((r as unknown as Record<string, unknown>).name)),
+      (infos[i]?.rows ?? []).map(
+        (r) => String((r as unknown as Record<string, unknown>).name),
+      ),
     );
     for (const col of ADDED_COLUMNS.filter((c) => c.table === table)) {
       if (!existing.has(col.column)) {
@@ -173,46 +184,66 @@ async function addMissingColumns() {
     tabela de vários cartões, uma única vez: cada conta com config
     antiga ganha um cartão "Meu cartão" sem texto de identificação
     (pega todos os lançamentos no crédito, como antes). O marcador em
-    app_settings impede recriar o cartão se o dono excluí-lo depois. */
-async function migrateLegacyCardConfigs() {
-  const marker = await db().execute({
-    sql: "SELECT value FROM app_settings WHERE key = ?",
-    args: ["cards_migrated_v1"],
-  });
-  if (marker.rows.length > 0) return;
+    app_settings impede recriar o cartão se o dono excluí-lo depois.
+    Tudo num lote só, junto do índice da coluna nova (que só pode ser
+    criado depois da migração de colunas) e do marcador de schema
+    pronto. */
+async function finishSchemaSetup() {
   const now = Date.now();
-  await db().execute({
-    sql: `INSERT INTO cards
-            (user_id, name, match_text, closing_day, due_day, limit_cents,
-             pending_previous_cents, created_at, updated_at)
-          SELECT user_id, 'Meu cartão', NULL, closing_day, due_day,
-                 limit_cents, 0, ?, ?
-          FROM card_configs
-          WHERE NOT EXISTS (
-            SELECT 1 FROM cards WHERE cards.user_id = card_configs.user_id
-          )`,
-    args: [now, now],
-  });
-  await db().execute({
-    sql: `INSERT INTO app_settings (key, value) VALUES ('cards_migrated_v1', '1')
-          ON CONFLICT(key) DO UPDATE SET value = '1'`,
-    args: [],
-  });
+  await db().batch(
+    [
+      {
+        sql: `INSERT INTO cards
+                (user_id, name, match_text, closing_day, due_day, limit_cents,
+                 pending_previous_cents, created_at, updated_at)
+              SELECT user_id, 'Meu cartão', NULL, closing_day, due_day,
+                     limit_cents, 0, ?, ?
+              FROM card_configs
+              WHERE NOT EXISTS (
+                SELECT 1 FROM app_settings WHERE key = 'cards_migrated_v1'
+              ) AND NOT EXISTS (
+                SELECT 1 FROM cards WHERE cards.user_id = card_configs.user_id
+              )`,
+        args: [now, now],
+      },
+      `INSERT INTO app_settings (key, value) VALUES ('cards_migrated_v1', '1')
+       ON CONFLICT(key) DO UPDATE SET value = '1'`,
+      // Índice da coluna nova só depois da migração: num banco antigo a
+      // coluna ainda não existe quando os CREATE TABLE rodam.
+      "CREATE INDEX IF NOT EXISTS idx_tx_caixinha ON transactions(caixinha_id)",
+      // Compras no crédito da fatura (coluna payment_method já migrada).
+      "CREATE INDEX IF NOT EXISTS idx_tx_user_payment_date ON transactions(user_id, payment_method, date)",
+      `INSERT INTO app_settings (key, value) VALUES ('${SCHEMA_MARKER}', '1')
+       ON CONFLICT(key) DO UPDATE SET value = '1'`,
+    ],
+    "write",
+  );
 }
+
+// Marcador de "schema pronto" gravado no banco. Numa instância fria da
+// Vercel (o caso comum com pouco tráfego), conferir o schema inteiro
+// custava ~22 idas sequenciais ao Turso antes de qualquer dado — era a
+// maior parte do atraso ao abrir o painel. Com o marcador, a instância
+// fria faz 1 consulta e segue. Ao mudar o schema, suba a versão do
+// marcador para a preparação completa rodar de novo uma vez.
+const SCHEMA_MARKER = "schema_ready_v2";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {
     schemaReady = (async () => {
-      for (const sql of SCHEMA_STATEMENTS) {
-        await db().execute(sql);
+      try {
+        const marker = await db().execute({
+          sql: "SELECT value FROM app_settings WHERE key = ?",
+          args: [SCHEMA_MARKER],
+        });
+        if (marker.rows.length > 0) return;
+      } catch {
+        // Banco novo (app_settings ainda não existe): preparação completa.
       }
+      // CREATE TABLE/INDEX em lote: uma ida ao banco, não uma por comando.
+      await db().batch(SCHEMA_STATEMENTS, "write");
       await addMissingColumns();
-      await migrateLegacyCardConfigs();
-      // Índice da coluna nova só depois da migração: num banco antigo a
-      // coluna ainda não existe quando os CREATE TABLE rodam.
-      await db().execute(
-        "CREATE INDEX IF NOT EXISTS idx_tx_caixinha ON transactions(caixinha_id)",
-      );
+      await finishSchemaSetup();
     })().catch((err) => {
       // Permite tentar de novo na próxima requisição se algo falhar.
       schemaReady = null;

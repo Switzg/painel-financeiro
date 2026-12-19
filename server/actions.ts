@@ -218,7 +218,7 @@ async function fetchCdi(): Promise<CdiInfo> {
   let info: CdiInfo;
   try {
     const res = await fetch(CDI_API_URL, {
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(3000),
       headers: { accept: "application/json" },
     });
     if (!res.ok) throw new Error(`BCB respondeu ${res.status}`);
@@ -282,7 +282,7 @@ async function fetchIpca(): Promise<IpcaInfo> {
   let info: IpcaInfo;
   try {
     const res = await fetch(IPCA_API_URL, {
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(3000),
       headers: { accept: "application/json" },
     });
     if (!res.ok) throw new Error(`BCB respondeu ${res.status}`);
@@ -486,19 +486,26 @@ async function createSession(userId: number): Promise<string> {
 
 async function userFromToken(token: string | undefined): Promise<UserRow | null> {
   if (!token) return null;
-  const session = await queryOne(
-    "SELECT id, user_id, expires_at FROM sessions WHERE token_hash = ?",
+  // Sessão + usuário numa consulta só (cada ida ao banco custa dezenas
+  // de ms; antes eram duas em sequência em toda ação autenticada).
+  const row = await queryOne(
+    `SELECT s.id AS session_id, s.expires_at AS session_expires_at, u.*
+     FROM sessions s JOIN users u ON u.id = s.user_id
+     WHERE s.token_hash = ?`,
     [await sha256Hex(token)],
-    (r) => ({ id: num(r.id), userId: num(r.user_id), expiresAt: num(r.expires_at) }),
+    (r) => ({
+      sessionId: num(r.session_id),
+      expiresAt: num(r.session_expires_at),
+      user: toUserRow(r),
+    }),
   );
-  if (!session) return null;
-  if (session.expiresAt < Date.now()) {
-    await exec("DELETE FROM sessions WHERE id = ?", [session.id]);
+  if (!row) return null;
+  if (row.expiresAt < Date.now()) {
+    await exec("DELETE FROM sessions WHERE id = ?", [row.sessionId]);
     return null;
   }
-  const user = await queryOne("SELECT * FROM users WHERE id = ?", [session.userId], toUserRow);
-  if (!user || user.suspended) return null;
-  return user;
+  if (row.user.suspended) return null;
+  return row.user;
 }
 
 async function requireUser(token: string): Promise<UserRow> {
@@ -516,11 +523,11 @@ async function requireAdmin(token: string): Promise<UserRow> {
 /* Dono do painel público: o administrador (primeira conta criada).
    Visitante sem sessão enxerga os dados dele, somente leitura. */
 async function publicOwner(): Promise<UserRow | null> {
-  const admin = await queryOne(
-    "SELECT * FROM users WHERE role = 'admin' ORDER BY id ASC LIMIT 1", [], toUserRow,
+  // Administrador primeiro; sem admin, a primeira conta. Uma consulta só.
+  return queryOne(
+    "SELECT * FROM users ORDER BY (role = 'admin') DESC, id ASC LIMIT 1",
+    [], toUserRow,
   );
-  if (admin) return admin;
-  return queryOne("SELECT * FROM users ORDER BY id ASC LIMIT 1", [], toUserRow);
 }
 
 /* Configuração de registros: por padrão só 01 conta (a do admin) e
@@ -561,20 +568,24 @@ async function ensureDefaults(userId: number) {
     .map((c, i) => ({ ...c, sort: i }))
     .filter((c) => !have.has(`${c.type}:${c.name.toLowerCase()}`));
   const now = Date.now();
-  for (const c of missing) {
-    await exec(
-      "INSERT INTO categories (user_id, type, name, color, is_default, sort, created_at) VALUES (?, ?, ?, ?, 1, ?, ?)",
-      [userId, c.type, c.name, c.color, c.sort, now],
-    );
-  }
+  const writes: { sql: string; args: (string | number)[] }[] = missing.map((c) => ({
+    sql: "INSERT INTO categories (user_id, type, name, color, is_default, sort, created_at) VALUES (?, ?, ?, ?, 1, ?, ?)",
+    args: [userId, c.type, c.name, c.color, c.sort, now],
+  }));
   // Mantém as categorias padrão na ordem canônica (ex.: "Outros" por último).
   for (const [i, def] of DEFAULT_CATEGORIES.entries()) {
     const row = existing.find((c) => c.isDefault && c.type === def.type
       && c.name.trim().toLowerCase() === def.name.toLowerCase());
     if (row && row.sort !== i) {
-      await exec("UPDATE categories SET sort = ? WHERE id = ?", [i, row.id]);
+      writes.push({
+        sql: "UPDATE categories SET sort = ? WHERE id = ?",
+        args: [i, row.id],
+      });
     }
   }
+  // Escrita rara (só quando falta categoria padrão), mas em lote para
+  // não virar uma fila de idas ao banco.
+  if (writes.length > 0) await db().batch(writes, "write");
 }
 
 function monthRange(month: string) {
@@ -1426,21 +1437,6 @@ export const actions: Record<string, Handler> = {
         throw new Error("O painel ainda não foi configurado. Crie a conta do administrador para começar.");
       }
       const readOnly = !sessionUser;
-      // ensureDefaults grava no banco: só na leitura autenticada do dono.
-      if (!readOnly) await ensureDefaults(user.id);
-      const cats = await query(
-        "SELECT * FROM categories WHERE user_id = ? ORDER BY sort ASC, id ASC",
-        [user.id], toCatRow,
-      );
-      const catById = new Map(cats.map((c) => [c.id, c]));
-      const budgetRows = await query(
-        "SELECT category_id, amount_cents FROM budgets", [],
-        (r) => ({ categoryId: num(r.category_id), amountCents: num(r.amount_cents) }),
-      );
-      const budgetByCat = new Map(
-        budgetRows.filter((b) => catById.has(b.categoryId)).map((b) => [b.categoryId, b.amountCents]),
-      );
-
       const { start, end } = monthRange(args.month);
       const prevMonth = shiftMonth(args.month, -1);
       const prevRange = monthRange(prevMonth);
@@ -1450,12 +1446,102 @@ export const actions: Record<string, Handler> = {
       const evoStart = monthRange(shiftMonth(args.month, -5)).start;
       const rangeStart = [prevRange.start, evoStart, yearStart].sort()[0] ?? start;
       const rangeEnd = [end, yearEnd].sort().at(-1) ?? end;
+      const todayKey = saoPauloDateKey(Date.now());
+      // Janela das compras no crédito larga o bastante para cobrir os
+      // ciclos atual/anterior e os fechamentos/vencimentos do calendário
+      // do mês aberto, sem depender dos cartões: o excedente é filtrado
+      // em memória, então o resultado é o mesmo da janela exata.
+      const creditStart = addDaysKey([start, todayKey].sort()[0] ?? start, -100);
+      const creditEnd = addDaysKey([end, todayKey].sort().at(-1) ?? end, 70);
 
-      const allRows = await query(
-        `SELECT * FROM transactions
-         WHERE user_id = ? AND date >= ? AND date <= ?
-         ORDER BY date DESC, id DESC`,
-        [user.id, rangeStart, rangeEnd], toTxRow,
+      /* Todas as buscas independentes em paralelo: antes eram ~14 idas
+         sequenciais ao banco (mais o CDI no BCB), e com a latência do
+         Turso isso somava segundos. Agora é uma onda só; as categorias
+         vêm logo depois porque ensureDefaults pode criar as que faltam. */
+      const [
+        budgetRows, allRows, upcomingRows, totalCount, balanceRows,
+        cardRows, creditRows, caixinhaRows, cdi, monthlyRows, suggestionRows,
+      ] = await Promise.all([
+        // ensureDefaults grava no banco: só na leitura autenticada do dono.
+        (readOnly ? Promise.resolve() : ensureDefaults(user.id)).then(() =>
+          query(
+            "SELECT category_id, amount_cents FROM budgets", [],
+            (r) => ({ categoryId: num(r.category_id), amountCents: num(r.amount_cents) }),
+          )),
+        query(
+          `SELECT * FROM transactions
+           WHERE user_id = ? AND date >= ? AND date <= ?
+           ORDER BY date DESC, id DESC`,
+          [user.id, rangeStart, rangeEnd], toTxRow,
+        ),
+        query(
+          `SELECT * FROM transactions
+           WHERE user_id = ? AND status = 'pendente'
+           ORDER BY date ASC, id ASC LIMIT 60`,
+          [user.id], toTxRow,
+        ),
+        count("SELECT count(*) AS n FROM transactions WHERE user_id = ?", [user.id]),
+        // Saldo acumulado de todos os meses (só realizados/pagos).
+        query(
+          `SELECT type, COALESCE(SUM(amount_cents), 0) AS total FROM transactions
+           WHERE user_id = ? AND status = 'pago' GROUP BY type`,
+          [user.id],
+          (r) => ({ type: String(r.type), total: num(r.total) }),
+        ),
+        ownCards(user.id),
+        query(
+          `SELECT date, amount_cents, card_label FROM transactions
+           WHERE user_id = ? AND type = 'despesa'
+             AND payment_method = 'Cartão de Crédito'
+             AND date >= ? AND date <= ?`,
+          [user.id, creditStart, creditEnd],
+          (r) => ({
+            date: String(r.date), amountCents: num(r.amount_cents),
+            cardLabel: r.card_label ? String(r.card_label) : null,
+          }),
+        ),
+        query(
+          "SELECT * FROM caixinhas WHERE user_id = ? ORDER BY id ASC",
+          [user.id], toCaixinhaRow,
+        ),
+        fetchCdi(),
+        query(
+          `SELECT substr(date, 1, 7) AS month, type,
+                  COALESCE(SUM(amount_cents), 0) AS total
+           FROM transactions
+           WHERE user_id = ? AND status = 'pago'
+           GROUP BY month, type ORDER BY month ASC`,
+          [user.id],
+          (r) => ({ month: String(r.month), type: String(r.type), total: num(r.total) }),
+        ),
+        // Sugestões por descrição conhecida (categoria e forma mais usados).
+        query(
+          `SELECT description, type, category_id, payment_method, card_label,
+                  count(*) AS n
+           FROM transactions
+           WHERE user_id = ? AND trim(description) <> ''
+           GROUP BY lower(trim(description)), type, category_id,
+                    payment_method, card_label
+           ORDER BY n DESC LIMIT 400`,
+          [user.id],
+          (r) => ({
+            description: String(r.description), type: String(r.type),
+            categoryId: num(r.category_id),
+            paymentMethod: (PAYMENT_METHODS as readonly string[])
+              .includes(String(r.payment_method))
+              ? (r.payment_method as PaymentMethod) : null,
+            cardLabel: r.card_label ? String(r.card_label) : null,
+            count: num(r.n),
+          }),
+        ),
+      ]);
+      const cats = await query(
+        "SELECT * FROM categories WHERE user_id = ? ORDER BY sort ASC, id ASC",
+        [user.id], toCatRow,
+      );
+      const catById = new Map(cats.map((c) => [c.id, c]));
+      const budgetByCat = new Map(
+        budgetRows.filter((b) => catById.has(b.categoryId)).map((b) => [b.categoryId, b.amountCents]),
       );
 
       const rows = allRows.filter((r) => r.date >= start && r.date <= end);
@@ -1479,13 +1565,6 @@ export const actions: Record<string, Handler> = {
         totals.set(r.categoryId, t);
       }
 
-      const upcomingRows = await query(
-        `SELECT * FROM transactions
-         WHERE user_id = ? AND status = 'pendente'
-         ORDER BY date ASC, id ASC LIMIT 60`,
-        [user.id], toTxRow,
-      );
-
       const evolution = Array.from({ length: 6 }, (_, i) => {
         const month = shiftMonth(args.month, i - 5);
         return { month, ...summarize(allRows.filter((r) => r.date.startsWith(month))) };
@@ -1495,16 +1574,6 @@ export const actions: Record<string, Handler> = {
         return { month, ...summarize(allRows.filter((r) => r.date.startsWith(month))) };
       });
 
-      const totalCount = await count(
-        "SELECT count(*) AS n FROM transactions WHERE user_id = ?", [user.id],
-      );
-      // Saldo acumulado de todos os meses (só realizados/pagos).
-      const balanceRows = await query(
-        `SELECT type, COALESCE(SUM(amount_cents), 0) AS total FROM transactions
-         WHERE user_id = ? AND status = 'pago' GROUP BY type`,
-        [user.id],
-        (r) => ({ type: String(r.type), total: num(r.total) }),
-      );
       const totalReceitas = balanceRows.find((r) => r.type === "receita")?.total ?? 0;
       const totalDespesas = balanceRows.find((r) => r.type === "despesa")?.total ?? 0;
       const totalBalance = {
@@ -1513,7 +1582,6 @@ export const actions: Record<string, Handler> = {
       };
 
       /* ----- Resumo do mês, fatura, patrimônio, alertas e sugestões ----- */
-      const todayKey = saoPauloDateKey(Date.now());
       const prevRows = allRows.filter(
         (r) => r.date >= prevRange.start && r.date <= prevRange.end,
       );
@@ -1572,34 +1640,9 @@ export const actions: Record<string, Handler> = {
       // cardCycle). Lançamento no crédito vai para o
       // cartão cujo texto de identificação aparece no rótulo dele;
       // cartão sem texto pega os que nenhum outro identificou.
-      const cardRows = await ownCards(user.id);
       const cardCycles = cardRows.map((card) => ({
         card, cycle: cardCycle(card.closingDay, card.dueDay, todayKey, card.closingDayNextInvoice),
       }));
-      type CreditRow = { date: string; amountCents: number; cardLabel: string | null };
-      let creditRows: CreditRow[] = [];
-      if (cardCycles.length > 0) {
-        // Janela larga o bastante para os ciclos que fecham/vencem no
-        // mês aberto (calendário) além do ciclo atual/anterior.
-        const rangeStart = [
-          ...cardCycles.map((c) => c.cycle.prevCycleStart),
-          addDaysKey(start, -62),
-        ].sort()[0] ?? todayKey;
-        const rangeEnd = [
-          ...cardCycles.map((c) => c.cycle.cycleEnd), end,
-        ].sort().at(-1) ?? todayKey;
-        creditRows = await query(
-          `SELECT date, amount_cents, card_label FROM transactions
-           WHERE user_id = ? AND type = 'despesa'
-             AND payment_method = 'Cartão de Crédito'
-             AND date >= ? AND date <= ?`,
-          [user.id, rangeStart, rangeEnd],
-          (r) => ({
-            date: String(r.date), amountCents: num(r.amount_cents),
-            cardLabel: r.card_label ? String(r.card_label) : null,
-          }),
-        );
-      }
       const cardInvoices = cardCycles.map(({ card, cycle }) => {
         let cycleTotal = 0, cycleCount = 0, prevTotal = 0, prevCount = 0;
         for (const r of creditRows) {
@@ -1725,11 +1768,6 @@ export const actions: Record<string, Handler> = {
       };
 
       // Caixinhas estimadas (patrimônio e alerta de vencimento).
-      const caixinhaRows = await query(
-        "SELECT * FROM caixinhas WHERE user_id = ? ORDER BY id ASC",
-        [user.id], toCaixinhaRow,
-      );
-      const cdi = await fetchCdi();
       const caixinhasEstimated = caixinhaRows.reduce(
         (sum, r) => sum + projectCaixinha(r, cdi, todayKey).estimatedGrossCents, 0,
       );
@@ -1741,15 +1779,6 @@ export const actions: Record<string, Handler> = {
       // e caixinhas R$ 11.950,81 são o mesmo valor, não R$ 23.901,62).
       // Evolução: saldo acumulado do painel no fim de cada um dos
       // últimos 6 meses (até o mês aberto), sem somar caixinha.
-      const monthlyRows = await query(
-        `SELECT substr(date, 1, 7) AS month, type,
-                COALESCE(SUM(amount_cents), 0) AS total
-         FROM transactions
-         WHERE user_id = ? AND status = 'pago'
-         GROUP BY month, type ORDER BY month ASC`,
-        [user.id],
-        (r) => ({ month: String(r.month), type: String(r.type), total: num(r.total) }),
-      );
       const netByMonth = new Map<string, number>();
       for (const r of monthlyRows) {
         netByMonth.set(r.month, (netByMonth.get(r.month) ?? 0)
@@ -1875,27 +1904,6 @@ export const actions: Record<string, Handler> = {
         }
       }
 
-      // Sugestões por descrição conhecida: categoria e forma de pagamento
-      // mais usados para cada descrição do histórico da conta.
-      const suggestionRows = await query(
-        `SELECT description, type, category_id, payment_method, card_label,
-                count(*) AS n
-         FROM transactions
-         WHERE user_id = ? AND trim(description) <> ''
-         GROUP BY lower(trim(description)), type, category_id,
-                  payment_method, card_label
-         ORDER BY n DESC LIMIT 400`,
-        [user.id],
-        (r) => ({
-          description: String(r.description), type: String(r.type),
-          categoryId: num(r.category_id),
-          paymentMethod: (PAYMENT_METHODS as readonly string[])
-            .includes(String(r.payment_method))
-            ? (r.payment_method as PaymentMethod) : null,
-          cardLabel: r.card_label ? String(r.card_label) : null,
-          count: num(r.n),
-        }),
-      );
       const bestSuggestion = new Map<string, (typeof suggestionRows)[number]>();
       for (const r of suggestionRows) {
         const key = `${r.type}:${r.description.trim().toLowerCase()}`;
@@ -2031,25 +2039,27 @@ export const actions: Record<string, Handler> = {
       if (!user) {
         throw new Error("O painel ainda não foi configurado. Crie a conta do administrador para começar.");
       }
-      const cats = await query(
-        "SELECT * FROM categories WHERE user_id = ? ORDER BY sort ASC, id ASC",
-        [user.id], toCatRow,
-      );
+      const [cats, yearRows, yearList] = await Promise.all([
+        query(
+          "SELECT * FROM categories WHERE user_id = ? ORDER BY sort ASC, id ASC",
+          [user.id], toCatRow,
+        ),
+        query(
+          `SELECT * FROM transactions
+           WHERE user_id = ? AND date >= ? AND date <= ?
+           ORDER BY date ASC, id ASC`,
+          [user.id, `${args.year}-01-01`, `${args.year}-12-31`], toTxRow,
+        ),
+        query(
+          `SELECT DISTINCT substr(date, 1, 4) AS y FROM transactions
+           WHERE user_id = ? ORDER BY y DESC`,
+          [user.id],
+          (r) => num(r.y),
+        ),
+      ]);
       const catById = new Map(cats.map((c) => [c.id, c]));
       const investimentosIds = new Set(
         cats.filter((c) => isInvestimentos(c)).map((c) => c.id),
-      );
-      const yearRows = await query(
-        `SELECT * FROM transactions
-         WHERE user_id = ? AND date >= ? AND date <= ?
-         ORDER BY date ASC, id ASC`,
-        [user.id, `${args.year}-01-01`, `${args.year}-12-31`], toTxRow,
-      );
-      const yearList = await query(
-        `SELECT DISTINCT substr(date, 1, 4) AS y FROM transactions
-         WHERE user_id = ? ORDER BY y DESC`,
-        [user.id],
-        (r) => num(r.y),
       );
       const availableYears = [...new Set([args.year, ...yearList])]
         .filter((y) => y >= 1970 && y <= 2100)
@@ -2848,27 +2858,39 @@ export const actions: Record<string, Handler> = {
       if (!user) {
         throw new Error("O painel ainda não foi configurado. Crie a conta do administrador para começar.");
       }
-      const rows = await query(
-        "SELECT * FROM caixinhas WHERE user_id = ? ORDER BY id ASC",
-        [user.id], toCaixinhaRow,
-      );
-      const [cdi, ipca] = await Promise.all([fetchCdi(), fetchIpca()]);
       const today = saoPauloDateKey(Date.now());
-      // Ritmo de aportes: média mensal dos aportes vinculados pagos nos
-      // últimos 6 meses (despesa de Investimentos com caixinha_id).
-      const paceRows = await query(
-        `SELECT caixinha_id, COALESCE(SUM(amount_cents), 0) AS total,
-                count(*) AS n, MIN(date) AS first_date
-         FROM transactions
-         WHERE user_id = ? AND type = 'despesa' AND status = 'pago'
-           AND caixinha_id IS NOT NULL AND date >= ?
-         GROUP BY caixinha_id`,
-        [user.id, addMonthsKey(today, -6)],
-        (r) => ({
-          caixinhaId: num(r.caixinha_id), total: num(r.total),
-          n: num(r.n), firstDate: r.first_date ? String(r.first_date) : null,
-        }),
-      );
+      /* Buscas independentes em paralelo (antes: caixinhas, depois
+         CDI/IPCA no BCB, depois ritmo de aportes, depois saldo — cada
+         ida ao banco/BCB esperando a anterior). */
+      const [rows, cdi, ipca, paceRows, balanceRows] = await Promise.all([
+        query(
+          "SELECT * FROM caixinhas WHERE user_id = ? ORDER BY id ASC",
+          [user.id], toCaixinhaRow,
+        ),
+        fetchCdi(),
+        fetchIpca(),
+        // Ritmo de aportes: média mensal dos aportes vinculados pagos nos
+        // últimos 6 meses (despesa de Investimentos com caixinha_id).
+        query(
+          `SELECT caixinha_id, COALESCE(SUM(amount_cents), 0) AS total,
+                  count(*) AS n, MIN(date) AS first_date
+           FROM transactions
+           WHERE user_id = ? AND type = 'despesa' AND status = 'pago'
+             AND caixinha_id IS NOT NULL AND date >= ?
+           GROUP BY caixinha_id`,
+          [user.id, addMonthsKey(today, -6)],
+          (r) => ({
+            caixinhaId: num(r.caixinha_id), total: num(r.total),
+            n: num(r.n), firstDate: r.first_date ? String(r.first_date) : null,
+          }),
+        ),
+        query(
+          `SELECT type, COALESCE(SUM(amount_cents), 0) AS total FROM transactions
+           WHERE user_id = ? AND status = 'pago' GROUP BY type`,
+          [user.id],
+          (r) => ({ type: String(r.type), total: num(r.total) }),
+        ),
+      ]);
       const paceByCaixinha = new Map(paceRows.map((r) => [r.caixinhaId, r]));
       const caixinhas = rows.map((r) => {
         const p = projectCaixinha(r, cdi, today);
@@ -2929,12 +2951,6 @@ export const actions: Record<string, Handler> = {
       const netCents = caixinhas.reduce((s, c) => s + c.estimatedNetCents, 0);
       const informedGrossCents = rows.reduce((s, r) => s + r.grossCents, 0);
       const informedNetCents = rows.reduce((s, r) => s + r.netCents, 0);
-      const balanceRows = await query(
-        `SELECT type, COALESCE(SUM(amount_cents), 0) AS total FROM transactions
-         WHERE user_id = ? AND status = 'pago' GROUP BY type`,
-        [user.id],
-        (r) => ({ type: String(r.type), total: num(r.total) }),
-      );
       const panelBalanceCents =
         (balanceRows.find((r) => r.type === "receita")?.total ?? 0) -
         (balanceRows.find((r) => r.type === "despesa")?.total ?? 0);
