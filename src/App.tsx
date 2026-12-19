@@ -212,7 +212,7 @@ function Panel() {
   }, [user, view]);
 
   const dash = useQuery({
-    queryKey: ["dashboard", user?.id ?? "publico", month],
+    queryKey: ["dashboard", token ? "auth" : "publico", month],
     queryFn: () => api.getDashboard(token ? { token, month } : { month }),
     enabled: view !== "admin",
   });
@@ -2279,7 +2279,7 @@ function TransactionForm({ month, categories, editing, initial = null, suggestio
   const isInvestimentos = options.find((c) => c.id === selectedCategory)
     ?.name.trim().toLowerCase() === "investimentos";
   const caixinhasQuery = useQuery({
-    queryKey: ["caixinhas", "formulario"],
+    queryKey: ["caixinhas", token ? "auth" : "publico"],
     queryFn: () => api.listCaixinhas({ token }),
     enabled: isInvestimentos && !!token,
   });
@@ -3894,7 +3894,7 @@ function ReportDialog({ month, onClose }: { month: string; onClose: () => void }
   const [period, setPeriod] = useState<"mes" | "ano">("mes");
   const [year, setYear] = useState(() => Number(month.slice(0, 4)) || new Date().getFullYear());
   const dash = useQuery({
-    queryKey: ["dashboard", user?.id ?? "publico", month],
+    queryKey: ["dashboard", token ? "auth" : "publico", month],
     queryFn: () => api.getDashboard(token ? { token, month } : { month }),
   });
   const review = useQuery({
@@ -3903,7 +3903,7 @@ function ReportDialog({ month, onClose }: { month: string; onClose: () => void }
     enabled: period === "ano",
   });
   const caixinhas = useQuery({
-    queryKey: ["caixinhas", user?.id ?? "publico"],
+    queryKey: ["caixinhas", token ? "auth" : "publico"],
     queryFn: () => api.listCaixinhas(token ? { token } : {}),
   });
   const loading = dash.isPending || caixinhas.isPending || (period === "ano" && review.isPending);
@@ -4107,7 +4107,7 @@ function QuickEntryDialog({ categories, suggestions, onClose, onReview }: {
   const { token } = useAuth();
   const [text, setText] = useState("");
   const caixinhasQuery = useQuery({
-    queryKey: ["caixinhas", "rapido"],
+    queryKey: ["caixinhas", token ? "auth" : "publico"],
     queryFn: () => api.listCaixinhas({ token }),
   });
   const caixinhas = caixinhasQuery.data?.caixinhas ?? [];
@@ -4204,7 +4204,7 @@ function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => void }) {
   const [deleting, setDeleting] = useState<CaixinhaOut | null>(null);
 
   const query = useQuery({
-    queryKey: ["caixinhas", user?.id ?? "publico"],
+    queryKey: ["caixinhas", token ? "auth" : "publico"],
     queryFn: () => api.listCaixinhas(token ? { token } : {}),
   });
   const invalidate = () => {
@@ -4884,6 +4884,15 @@ export function App() {
   const auth = useQuery({
     queryKey: ["auth", token],
     queryFn: () => api.getAuthState(token ? { token } : {}),
+  });
+
+  // Dashboard do mês atual em paralelo com a autenticação (antes ele só
+  // começava depois dela, somando as duas esperas). Mesma chave que o
+  // Panel usa, então ele reaproveita esta busca sem repetir a chamada.
+  const initialMonth = currentMonth();
+  useQuery({
+    queryKey: ["dashboard", token ? "auth" : "publico", initialMonth],
+    queryFn: () => api.getDashboard(token ? { token, month: initialMonth } : { month: initialMonth }),
   });
 
   const onAuthed = (newToken: string) => {
