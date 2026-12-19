@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { api, type ApiResponse, type CaixinhaKind, type CaixinhaOut, type CardInvoiceOut, type ImportEntry, type PaymentMethod, type YearReviewOut } from "./api";
 import { parseQuickEntry, type QuickEntryResult } from "./quickEntry";
+import { ErrorCard, ErrorScreen, isKnownPath } from "./ErrorPage";
 
 // Limites dos campos, espelhando a validação do servidor (api/index.ts).
 const FIELDS = {
@@ -362,12 +363,8 @@ function Panel() {
         {view === "ano" && <YearReviewPage onPickMonth={(m) => { changeMonth(m); setView("painel"); }} />}
         {(view === "painel" || view === "lancamentos" || view === "resumo") && dash.isPending && <PanelSkeleton label="Carregando seu painel" />}
         {(view === "painel" || view === "lancamentos" || view === "resumo") && dash.error && (
-          <div className="card mt-8 p-5 text-center">
-            <p className="font-semibold">Não foi possível carregar o painel.</p>
-            <button type="button" onClick={() => dash.refetch()} className="mt-3 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-bold text-[var(--on-accent)]">
-              Tentar de novo
-            </button>
-          </div>
+          <ErrorCard title="Não foi possível carregar o painel."
+            onRetry={() => dash.refetch()} onHome={() => setView("painel")} />
         )}
 
         {(view === "painel" || view === "lancamentos" || view === "resumo") && data && (
@@ -3940,12 +3937,8 @@ function YearReviewPage({ onPickMonth }: { onPickMonth: (month: string) => void 
 
       {query.isPending && <div className="mt-6"><PanelSkeleton label="Montando a revista do ano" /></div>}
       {query.error && (
-        <div className="card mt-6 p-5 text-center">
-          <p className="font-semibold">Não foi possível carregar o ano em revista.</p>
-          <button type="button" onClick={() => query.refetch()} className="mt-3 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-bold text-[var(--on-accent)]">
-            Tentar de novo
-          </button>
-        </div>
+        <ErrorCard title="Não foi possível carregar o ano em revista."
+          onRetry={() => query.refetch()} />
       )}
 
       {data && (
@@ -4455,12 +4448,8 @@ function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => void }) {
 
       {query.isPending && <div className="mt-6"><PanelSkeleton label="Carregando suas caixinhas" /></div>}
       {query.error && (
-        <div className="card mt-6 p-5 text-center">
-          <p className="font-semibold">Não foi possível carregar as caixinhas.</p>
-          <button type="button" onClick={() => query.refetch()} className="mt-3 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-bold text-[var(--on-accent)]">
-            Tentar de novo
-          </button>
-        </div>
+        <ErrorCard title="Não foi possível carregar as caixinhas."
+          onRetry={() => query.refetch()} />
       )}
 
       {data && (
@@ -4974,13 +4963,8 @@ function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
   if (overview.isPending) return <p className="py-16 text-center text-sm text-[var(--dim)]">Carregando o painel admin…</p>;
   if (overview.error || !data) {
     return (
-      <div className="card mt-8 p-5 text-center">
-        <p className="font-semibold">Não foi possível carregar o painel admin.</p>
-        <button type="button" onClick={() => overview.refetch()}
-          className="mt-3 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-bold text-[var(--on-accent)]">
-          Tentar de novo
-        </button>
-      </div>
+      <ErrorCard title="Não foi possível carregar o painel admin."
+        onRetry={() => overview.refetch()} />
     );
   }
 
@@ -5098,9 +5082,15 @@ export function App() {
   });
   const [loginOpen, setLoginOpen] = useState(false);
 
+  // Endereço desconhecido (ex.: /qualquer-coisa): a Vercel entrega esta
+  // mesma página para todo caminho fora de /api, então quem decide é o
+  // cliente — mostra a página de erro 404 sem nem chamar a API.
+  const unknownPath = !isKnownPath(window.location.pathname);
+
   const auth = useQuery({
     queryKey: ["auth", token],
     queryFn: () => api.getAuthState(token ? { token } : {}),
+    enabled: !unknownPath,
   });
 
   // Dashboard do mês atual em paralelo com a autenticação (antes ele só
@@ -5110,6 +5100,7 @@ export function App() {
   useQuery({
     queryKey: ["dashboard", token ? "auth" : "publico", initialMonth],
     queryFn: () => api.getDashboard(token ? { token, month: initialMonth } : { month: initialMonth }),
+    enabled: !unknownPath,
   });
 
   const onAuthed = (newToken: string) => {
@@ -5125,6 +5116,10 @@ export function App() {
     queryClient.clear();
   };
 
+  if (unknownPath) {
+    return <ErrorScreen kind="nao-encontrado" />;
+  }
+
   if (auth.isPending) {
     return (
       <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
@@ -5136,17 +5131,7 @@ export function App() {
   }
 
   if (auth.isError || !auth.data) {
-    return (
-      <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
-        <div className="mx-auto max-w-md px-4 py-24 text-center">
-          <p className="font-semibold">Não foi possível carregar o painel.</p>
-          <button type="button" onClick={() => auth.refetch()}
-            className="mt-3 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-bold text-[var(--on-accent)]">
-            Tentar de novo
-          </button>
-        </div>
-      </div>
-    );
+    return <ErrorScreen kind="carregamento" onRetry={() => auth.refetch()} />;
   }
 
   const { user, isFirstSetup, canRegister } = auth.data;
