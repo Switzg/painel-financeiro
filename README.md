@@ -220,6 +220,11 @@ Erros internos não são expostos ao cliente, a exportação CSV
 neutraliza fórmulas de planilha e o site envia CSP e demais headers
 de segurança (ver `vercel.json`).
 
+Se algo falhar — servidor fora do ar, erro inesperado na tela ou um
+endereço que não existe (404) — o painel mostra uma **página de erro**
+amigável, sem detalhe técnico, com os botões "Tentar de novo" e
+"Voltar ao painel", em vez de tela branca ou vazia.
+
 ## Desenvolvimento local
 
 ```bash
@@ -239,6 +244,7 @@ api/index.ts       Função serverless (POST /api)
 server/actions.ts  Todas as ações (auth, admin, finanças, exportação)
 server/db.ts       Conexão Turso/libSQL + criação automática do schema
 src/App.tsx        Interface do painel
+src/ErrorPage.tsx  Página de erro (carregamento, 404, error boundary)
 src/quickEntry.ts  Lançamento rápido por texto (detecção de campos)
 src/api.ts         Cliente RPC tipado
 src/main.tsx       Entrada do React
