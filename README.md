@@ -195,6 +195,15 @@ produção, pois o disco das funções serverless é temporário.
 > acesso por 10 dias — arquivar não apaga os dados, e usando o painel no
 > dia a dia isso não acontece.
 
+## Carregamento
+
+O painel foi otimizado para abrir rápido mesmo com a função serverless
+fria: o schema é conferido por um marcador no banco (1 consulta, em vez
+de recriar tabelas/índices a cada instância nova), as buscas do
+dashboard/caixinhas/ano em revista rodam em paralelo (não em fila) e a
+interface busca autenticação e dashboard ao mesmo tempo, reaproveitando
+o cache entre abas por 30 segundos.
+
 ## Desenvolvimento local
 
 ```bash
