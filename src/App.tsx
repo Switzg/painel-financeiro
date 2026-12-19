@@ -2780,7 +2780,13 @@ function downloadBlob(content: string, filename: string, mime: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
-const csvEscape = (s: string) => (/[";\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+// Além das aspas, neutraliza fórmula de planilha: célula começando com
+// =, +, -, @ (ou tab/CR) ganha um apóstrofo, para o Excel não executar
+// descrição/categoria importada como fórmula.
+const csvEscape = (s: string) => {
+  const safe = /^[=+\-@\t\r]/.test(s.trimStart()) ? `'${s}` : s;
+  return /[";\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+};
 const xmlEscape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const decimalComma = (cents: number) => (cents / 100).toFixed(2).replace(".", ",");
 const dateBR = (date: string) => {
