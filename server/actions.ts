@@ -958,6 +958,157 @@ function addMonthsKey(key: string, delta: number): string {
   return clampedDate(Math.floor(total / 12), (total % 12) + 1, d);
 }
 
+
+/* ---------------- Parcelamentos abertos ----------------
+   Compras parceladas ainda em andamento: agrupa as parcelas da mesma
+   compra pelo series_id (criado ao lançar parcelado). Lançamentos
+   antigos/importados sem série são agrupados por descrição + nº de
+   parcelas + categoria + forma/cartão, com valor de parcela igual
+   (tolerância de 1 centavo do resto da divisão) e sem repetir o nº
+   da parcela no mesmo grupo — assim duas compras iguais em meses
+   diferentes não viram uma só. Compra quitada (todas pagas) fica de
+   fora. O comprometido soma as parcelas pendentes; as parcelas de
+   faturas anteriores informadas à mão nos cartões (parcelamentos
+   que não estão nos lançamentos) vão numa linha separada, sem
+   misturar com o total do painel. */
+function buildOpenInstallments(
+  rows: TxRow[], catById: Map<number, CatRow>, cards: CardRow[], todayKey: string,
+) {
+  const sorted = [...rows].sort((a, b) =>
+    a.date.localeCompare(b.date)
+    || (a.installmentCurrent ?? 0) - (b.installmentCurrent ?? 0)
+    || a.id - b.id);
+  const groups: TxRow[][] = [];
+  const bySeries = new Map<string, TxRow[]>();
+  const fallback = new Map<string, TxRow[][]>();
+  for (const r of sorted) {
+    if (r.seriesId) {
+      let group = bySeries.get(r.seriesId);
+      if (!group) { group = []; bySeries.set(r.seriesId, group); groups.push(group); }
+      group.push(r);
+      continue;
+    }
+    const key = [
+      normalizeText(r.description), r.installmentTotal ?? 0, r.categoryId,
+      r.paymentMethod ?? "", normalizeCardText(r.cardLabel ?? ""),
+    ].join("|");
+    const candidates = fallback.get(key) ?? [];
+    let group = candidates.find((g) =>
+      Math.abs((g[0]?.amountCents ?? 0) - r.amountCents) <= 1
+      && (r.installmentCurrent === null
+        || !g.some((x) => x.installmentCurrent === r.installmentCurrent)));
+    if (!group) {
+      group = [];
+      candidates.push(group);
+      fallback.set(key, candidates);
+      groups.push(group);
+    }
+    group.push(r);
+  }
+
+  const purchases = groups.flatMap((group) => {
+    const items = [...group].sort((a, b) =>
+      a.date.localeCompare(b.date)
+      || (a.installmentCurrent ?? 0) - (b.installmentCurrent ?? 0)
+      || a.id - b.id);
+    const pending = items.filter((r) => r.status === "pendente");
+    if (pending.length === 0) return []; // quitada: fora da lista
+    const paid = items.filter((r) => r.status === "pago");
+    const first = items[0];
+    const next = pending[0];
+    if (!first || !next) return [];
+    const totalInstallments = Math.max(
+      ...items.map((r) => r.installmentTotal ?? 0), items.length,
+    );
+    const totalCents = items.reduce((sum, r) => sum + r.amountCents, 0);
+    const paidCents = paid.reduce((sum, r) => sum + r.amountCents, 0);
+    const remainingCents = pending.reduce((sum, r) => sum + r.amountCents, 0);
+    const overdue = pending.filter((r) => r.date < todayKey);
+    const cat = catById.get(first.categoryId);
+    const cardId = first.paymentMethod === "Cartão de Crédito"
+      ? attributeCardId(cards, first.cardLabel) : null;
+    return [{
+      /** Chave estável do grupo (série ou primeiro lançamento). */
+      id: first.seriesId ?? `tx-${first.id}`,
+      description: first.description || cat?.name || "Compra parcelada",
+      categoryId: first.categoryId,
+      categoryName: cat?.name ?? "Sem categoria",
+      categoryColor: cat?.color ?? "#64748B",
+      paymentMethod: first.paymentMethod,
+      cardLabel: first.cardLabel,
+      /** Cartão cadastrado dono das parcelas, quando identificado. */
+      cardName: cards.find((c) => c.id === cardId)?.name ?? null,
+      totalCents,
+      monthlyCents: next.amountCents,
+      paidCount: paid.length,
+      remainingCount: pending.length,
+      totalInstallments,
+      recordedCount: items.length,
+      paidCents,
+      remainingCents,
+      nextDueDate: next.date,
+      nextInstallmentCurrent: next.installmentCurrent,
+      lastInstallmentDate: items[items.length - 1]?.date ?? next.date,
+      firstInstallmentDate: first.date,
+      overdueCount: overdue.length,
+      overdueCents: overdue.reduce((sum, r) => sum + r.amountCents, 0),
+      progressPct: totalInstallments > 0
+        ? Math.round((paid.length / totalInstallments) * 1000) / 10 : 0,
+    }];
+  }).sort((a, b) =>
+    a.nextDueDate.localeCompare(b.nextDueDate)
+    || b.remainingCents - a.remainingCents);
+
+  // Comprometido nos próximos 12 meses a partir do mês atual;
+  // parcela pendente já vencida entra no mês atual (é para já).
+  const currentMonth = todayKey.slice(0, 7);
+  const months = Array.from({ length: 12 }, (_, i) => ({
+    month: shiftMonth(currentMonth, i), amountCents: 0, count: 0,
+  }));
+  let beyond12MonthsCents = 0;
+  for (const group of groups) {
+    for (const r of group) {
+      if (r.status !== "pendente") continue;
+      // Só compras em aberto entram (grupo quitado não tem pendente).
+      const month = r.date.slice(0, 7);
+      const idx = months.findIndex((m) => m.month === month);
+      if (idx >= 0) {
+        const cell = months[idx];
+        if (cell) { cell.amountCents += r.amountCents; cell.count += 1; }
+      } else if (month < currentMonth) {
+        const cell = months[0];
+        if (cell) { cell.amountCents += r.amountCents; cell.count += 1; }
+      } else {
+        beyond12MonthsCents += r.amountCents;
+      }
+    }
+  }
+
+  const manualPendingPrevious = cards
+    .filter((c) => c.pendingPreviousCents > 0)
+    .map((c) => ({
+      cardId: c.id, cardName: c.name, amountCents: c.pendingPreviousCents,
+    }));
+  const manualTotal = manualPendingPrevious
+    .reduce((sum, c) => sum + c.amountCents, 0);
+  const totalCommittedCents = purchases
+    .reduce((sum, p) => sum + p.remainingCents, 0);
+  return {
+    purchases,
+    summary: {
+      openCount: purchases.length,
+      totalCommittedCents,
+      overdueCents: purchases.reduce((sum, p) => sum + p.overdueCents, 0),
+      nextDueDate: purchases[0]?.nextDueDate ?? null,
+      months,
+      beyond12MonthsCents,
+      manualPendingPrevious,
+      manualPendingPreviousCents: manualTotal,
+      grandTotalCommittedCents: totalCommittedCents + manualTotal,
+    },
+  };
+}
+
 /* ---------------- Importar fatura/extrato (CSV) com conciliação -----
    Aceita os CSVs comuns: fatura do Nubank (date,category,title,amount,
    valor positivo = compra, negativo = pagamento/estorno), extrato do
@@ -1461,6 +1612,7 @@ export const actions: Record<string, Handler> = {
       const [
         budgetRows, allRows, upcomingRows, totalCount, balanceRows,
         cardRows, creditRows, caixinhaRows, cdi, monthlyRows, suggestionRows,
+        installmentRows,
       ] = await Promise.all([
         // ensureDefaults grava no banco: só na leitura autenticada do dono.
         (readOnly ? Promise.resolve() : ensureDefaults(user.id)).then(() =>
@@ -1533,6 +1685,14 @@ export const actions: Record<string, Handler> = {
             cardLabel: r.card_label ? String(r.card_label) : null,
             count: num(r.n),
           }),
+        ),
+        // Parcelas de compras parceladas (todas, para agrupar as em
+        // aberto); entra na mesma onda paralela, sem fila nova.
+        query(
+          `SELECT * FROM transactions
+           WHERE user_id = ? AND type = 'despesa' AND installment_total > 1
+           ORDER BY date ASC, installment_current ASC, id ASC`,
+          [user.id], toTxRow,
         ),
       ]);
       const cats = await query(
@@ -2020,6 +2180,9 @@ export const actions: Record<string, Handler> = {
         alerts,
         descriptionSuggestions,
         paymentMethodView,
+        openInstallments: buildOpenInstallments(
+          installmentRows, catById, cardRows, todayKey,
+        ),
       };
     },
   ),
