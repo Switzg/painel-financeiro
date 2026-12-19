@@ -51,6 +51,8 @@ const CAIXINHA_KINDS = [
 type CaixinhaKind = (typeof CAIXINHA_KINDS)[number];
 const caixinhaKindEnum = z.enum(CAIXINHA_KINDS, "Tipo de caixinha inválido.");
 const monthRe = /^\d{4}-(0[1-9]|1[0-2])$/;
+const monthField = z.string().regex(monthRe, "Mês inválido.")
+  .refine((m) => { const y = Number(m.slice(0, 4)); return y >= 1970 && y <= 2100; }, "Mês inválido.");
 const dateRe = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 // Vencimento da caixinha: data exata (AAAA-MM-DD, ex.: RDB Planejado
 // vence num dia certo). Valores antigos só com mês (AAAA-MM) continuam
@@ -66,6 +68,11 @@ const maturityField = z.string({ error: "Data de vencimento inválida." })
   .refine(isValidMaturityDate,
     "Data de vencimento inválida. Use uma data real, por exemplo 15/08/2027.")
   .nullable().optional();
+// Teto de valor por lançamento/saldo (R$ 100 milhões): evita valores
+// absurdos que estouram somas e projeções, sem atrapalhar uso real.
+const MAX_CENTS = 10_000_000_000;
+const amountField = (msg: string) =>
+  z.number().int().positive(msg).max(MAX_CENTS, "Valor alto demais. Confira o valor informado.");
 const tokenField = z.string({ error: "Sessão inválida. Entre novamente." })
   .min(1, "Sessão inválida. Entre novamente.").max(200);
 const emailField = z.string().trim().toLowerCase().email("Informe um e-mail válido.").max(160);
@@ -427,7 +434,7 @@ async function count(sql: string, args: (string | number | null)[] = []): Promis
 
 /* ---------------- Autenticação ---------------- */
 
-const PBKDF2_ITERATIONS = 210_000;
+const PBKDF2_ITERATIONS = 600_000; // recomendação OWASP p/ PBKDF2-HMAC-SHA256
 const SESSION_DAYS = 30;
 
 function toBase64(bytes: Uint8Array): string {
@@ -465,14 +472,25 @@ async function verifyPassword(password: string, stored: string): Promise<boolean
   const parts = stored.split("$");
   if (parts.length !== 4 || parts[0] !== "pbkdf2") return false;
   const iterations = Number(parts[1]);
-  if (!Number.isInteger(iterations) || iterations < 1) return false;
-  const expected = fromBase64(parts[3] ?? "");
-  const actual = await pbkdf2(password, fromBase64(parts[2] ?? ""), iterations);
+  if (!Number.isInteger(iterations) || iterations < 1 || iterations > 2_000_000) return false;
+  let expected: Uint8Array; let salt: Uint8Array;
+  try {
+    expected = fromBase64(parts[3] ?? "");
+    salt = fromBase64(parts[2] ?? "");
+  } catch { return false; }
+  if (expected.length !== 32 || salt.length < 8 || salt.length > 64) return false;
+  const actual = await pbkdf2(password, salt, iterations);
   if (actual.length !== expected.length) return false;
   let diff = 0;
   for (let i = 0; i < actual.length; i++) diff |= (actual[i] ?? 0) ^ (expected[i] ?? 0);
   return diff === 0;
 }
+
+// Hash fictício válido: login com e-mail inexistente roda a mesma
+// verificação de senha, para o tempo de resposta não revelar se a
+// conta existe.
+const DUMMY_PASSWORD_HASH =
+  "pbkdf2$600000$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 
 async function sha256Hex(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
@@ -487,6 +505,25 @@ async function createSession(userId: number): Promise<string> {
     [userId, await sha256Hex(token), now + SESSION_DAYS * 24 * 60 * 60 * 1000, now],
   );
   return token;
+}
+
+/* Limite de tentativas: falhas de login por e-mail e por IP, e
+   registros por IP, guardados no banco (instâncias serverless não
+   compartilham memória). Janela de 15 min no login, 1 h no registro. */
+type ActionContext = { ip: string };
+async function countRecentAttempts(key: string, windowMs: number): Promise<number> {
+  const cutoff = Date.now() - windowMs;
+  await exec("DELETE FROM login_attempts WHERE key = ? AND created_at < ?", [key, Date.now() - 24 * 60 * 60 * 1000]);
+  return count(
+    "SELECT count(*) AS n FROM login_attempts WHERE key = ? AND created_at >= ?",
+    [key, cutoff],
+  );
+}
+async function recordAttempt(key: string) {
+  await exec("INSERT INTO login_attempts (key, created_at) VALUES (?, ?)", [key, Date.now()]);
+}
+async function clearAttempts(key: string) {
+  await exec("DELETE FROM login_attempts WHERE key = ?", [key]);
 }
 
 async function userFromToken(token: string | undefined): Promise<UserRow | null> {
@@ -635,9 +672,13 @@ function summarize(rows: TxRow[]) {
 /** Data real no formato AAAA-MM-DD (rejeita 2026-02-31, por exemplo). */
 function isValidDateString(date: string): boolean {
   const [y = 0, m = 0, d = 0] = date.split("-").map(Number);
+  if (y < 1900 || y > 2100) return false;
   const dt = new Date(Date.UTC(y, m - 1, d));
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
 }
+
+const dateField = z.string().regex(dateRe, "Data inválida.")
+  .refine(isValidDateString, "Data inválida.");
 
 // Cores para categorias criadas na importação (mesma paleta da interface).
 const IMPORT_CATEGORY_COLORS = [
@@ -1381,6 +1422,7 @@ function parseStatementCsv(
     const type: "receita" | "despesa" = source === "nubank-fatura"
       ? (signedCents > 0 ? "despesa" : "receita")
       : (signedCents < 0 ? "despesa" : "receita");
+    if (Math.abs(signedCents) > MAX_CENTS) { skippedRows++; continue; }
     rows.push({
       date,
       description: description.replace(/\s+/g, " ").trim().slice(0, 200),
@@ -1400,19 +1442,19 @@ function parseStatementCsv(
 
 /* ---------------- Ações ---------------- */
 
-type Handler = (args: never) => Promise<unknown>;
+type Handler = (args: never, ctx: ActionContext) => Promise<unknown>;
 
 function defineAction<S extends z.ZodTypeAny>(
   schema: S,
-  handler: (args: z.infer<S>) => Promise<unknown>,
+  handler: (args: z.infer<S>, ctx: ActionContext) => Promise<unknown>,
 ): Handler {
-  return async (raw: never) => {
+  return async (raw: never, ctx: ActionContext) => {
     const parsed = schema.safeParse(raw ?? {});
     if (!parsed.success) {
       const first = parsed.error.issues[0];
       throw new Error(first?.message ?? "Dados inválidos.");
     }
-    return handler(parsed.data);
+    return handler(parsed.data, ctx);
   };
 }
 
@@ -1440,7 +1482,12 @@ export const actions: Record<string, Handler> = {
       email: emailField,
       password: passwordField,
     }),
-    async (args) => {
+    async (args, ctx) => {
+      const registerKey = `register:ip:${ctx.ip}`;
+      if ((await countRecentAttempts(registerKey, 60 * 60 * 1000)) >= 10) {
+        throw new Error("Muitas tentativas de registro. Aguarde um pouco e tente de novo.");
+      }
+      await recordAttempt(registerKey);
       const [config, total] = await Promise.all([registrationConfig(), countUsers()]);
       const isFirst = total === 0;
       if (!isFirst && !config.registrationOpen) {
@@ -1454,16 +1501,34 @@ export const actions: Record<string, Handler> = {
       );
       if (existing) throw new Error("Já existe uma conta com esse e-mail. Faça login.");
 
-      const inserted = await queryOne(
-        `INSERT INTO users (name, email, password_hash, role, suspended, created_at)
-         VALUES (?, ?, ?, ?, 0, ?) RETURNING *`,
-        [args.name.trim(), args.email, await hashPassword(args.password),
-          isFirst ? "admin" : "user", Date.now()],
-        toUserRow,
-      );
-      if (!inserted) throw new Error("Não foi possível criar a conta. Tente de novo.");
+      // Inserção atômica: o papel e o limite são decididos no próprio
+      // INSERT, então dois registros simultâneos não viram dois admins
+      // nem furam o limite de contas.
+      let inserted: UserRow | null;
+      try {
+        inserted = await queryOne(
+          `INSERT INTO users (name, email, password_hash, role, suspended, created_at)
+           SELECT ?, ?, ?,
+                  CASE WHEN (SELECT count(*) FROM users) = 0 THEN 'admin' ELSE 'user' END,
+                  0, ?
+           WHERE (SELECT count(*) FROM users) = 0
+              OR (? = 1 AND (SELECT count(*) FROM users) < ?)
+           RETURNING *`,
+          [args.name.trim(), args.email, await hashPassword(args.password),
+            Date.now(), config.registrationOpen ? 1 : 0, config.maxUsers],
+          toUserRow,
+        );
+      } catch (err) {
+        if (err instanceof Error && /unique|constraint/i.test(err.message)) {
+          throw new Error("Já existe uma conta com esse e-mail. Faça login.");
+        }
+        throw err;
+      }
+      if (!inserted) {
+        throw new Error("Os registros estão fechados ou o limite de contas foi atingido. Peça ao administrador para liberar o acesso.");
+      }
 
-      if (isFirst) {
+      if (inserted.role === "admin") {
         // Lançamentos/categorias de antes do login passam a ser do admin,
         // para ninguém perder o que já foi lançado.
         await exec("UPDATE categories SET user_id = ? WHERE user_id IS NULL", [inserted.id]);
@@ -1478,14 +1543,37 @@ export const actions: Record<string, Handler> = {
 
   login: defineAction(
     z.object({ email: emailField, password: z.string().min(1, "Informe a senha.").max(200) }),
-    async (args) => {
+    async (args, ctx) => {
+      const emailKey = `login:email:${args.email}`;
+      const ipKey = `login:ip:${ctx.ip}`;
+      const [emailFails, ipFails] = await Promise.all([
+        countRecentAttempts(emailKey, 15 * 60 * 1000),
+        countRecentAttempts(ipKey, 15 * 60 * 1000),
+      ]);
+      if (emailFails >= 10 || ipFails >= 30) {
+        throw new Error("Muitas tentativas de login. Aguarde 15 minutos e tente de novo.");
+      }
       const user = await queryOne(
         "SELECT * FROM users WHERE email = ?", [args.email], toUserRow,
       );
-      if (!user || !(await verifyPassword(args.password, user.passwordHash))) {
+      // E-mail inexistente verifica contra hash fictício: mesmo tempo
+      // de resposta e mesma mensagem, sem revelar se a conta existe.
+      const passwordOk = await verifyPassword(
+        args.password, user?.passwordHash ?? DUMMY_PASSWORD_HASH,
+      );
+      if (!user || !passwordOk) {
+        await Promise.all([recordAttempt(emailKey), recordAttempt(ipKey)]);
         throw new Error("E-mail ou senha incorretos.");
       }
       if (user.suspended) throw new Error("Esta conta está suspensa. Fale com o administrador.");
+      await clearAttempts(emailKey);
+      // Hash antigo (menos iterações) é refeito no padrão atual.
+      const storedIterations = Number(user.passwordHash.split("$")[1]);
+      if (!Number.isInteger(storedIterations) || storedIterations < PBKDF2_ITERATIONS) {
+        await exec("UPDATE users SET password_hash = ? WHERE id = ?",
+          [await hashPassword(args.password), user.id]);
+      }
+      await exec("DELETE FROM sessions WHERE expires_at < ?", [Date.now()]);
       const token = await createSession(user.id);
       return { token, user: toUserOut(user) };
     },
@@ -1585,7 +1673,7 @@ export const actions: Record<string, Handler> = {
      conta, e-mail, hash de senha ou token sai daqui. */
 
   getDashboard: defineAction(
-    z.object({ token: z.string().max(200).optional(), month: z.string().regex(monthRe) }),
+    z.object({ token: z.string().max(200).optional(), month: monthField }),
     async (args) => {
       const sessionUser = await userFromToken(args.token);
       const user = sessionUser ?? (await publicOwner());
@@ -1622,7 +1710,9 @@ export const actions: Record<string, Handler> = {
         // ensureDefaults grava no banco: só na leitura autenticada do dono.
         (readOnly ? Promise.resolve() : ensureDefaults(user.id)).then(() =>
           query(
-            "SELECT category_id, amount_cents FROM budgets", [],
+            `SELECT b.category_id, b.amount_cents FROM budgets b
+             JOIN categories c ON c.id = b.category_id WHERE c.user_id = ?`,
+            [user.id],
             (r) => ({ categoryId: num(r.category_id), amountCents: num(r.amount_cents) }),
           )),
         query(
@@ -2329,8 +2419,8 @@ export const actions: Record<string, Handler> = {
     z.object({
       token: tokenField,
       type: typeEnum,
-      amountCents: z.number().int().positive("Informe um valor maior que zero."),
-      date: z.string().regex(dateRe, "Data inválida."),
+      amountCents: amountField("Informe um valor maior que zero."),
+      date: dateField,
       categoryId: z.number().int().positive(),
       description: z.string().trim().max(140).default(""),
       recurring: z.boolean().default(false),
@@ -2349,7 +2439,7 @@ export const actions: Record<string, Handler> = {
 
       const parcelado = args.installments > 1;
       const seriesId = args.recurring || parcelado
-        ? `s-${Date.now()}-${Math.random().toString(36).slice(2, 9)}` : null;
+        ? `s-${crypto.randomUUID()}` : null;
       const now = Date.now();
 
       type NewTx = {
@@ -2416,8 +2506,8 @@ export const actions: Record<string, Handler> = {
       token: tokenField,
       id: z.number().int().positive(),
       type: typeEnum,
-      amountCents: z.number().int().positive("Informe um valor maior que zero."),
-      date: z.string().regex(dateRe, "Data inválida."),
+      amountCents: amountField("Informe um valor maior que zero."),
+      date: dateField,
       categoryId: z.number().int().positive(),
       description: z.string().trim().max(140).default(""),
       recurring: z.boolean().default(false),
@@ -2528,8 +2618,8 @@ export const actions: Record<string, Handler> = {
       categoryId: z.number().int().positive().nullable().optional(),
       type: z.enum(["todos", "receita", "despesa"]).default("todos"),
       descriptionContains: z.string().trim().max(140).default(""),
-      startMonth: z.string().regex(monthRe, "Mês inicial inválido.").nullable().optional(),
-      endMonth: z.string().regex(monthRe, "Mês final inválido.").nullable().optional(),
+      startMonth: monthField.nullable().optional(),
+      endMonth: monthField.nullable().optional(),
     }),
     async (args) => {
       const user = await requireUser(args.token);
@@ -2613,7 +2703,7 @@ export const actions: Record<string, Handler> = {
     z.object({
       token: tokenField,
       categoryId: z.number().int().positive(),
-      amountCents: z.number().int().positive("Informe um valor maior que zero.").nullable(),
+      amountCents: amountField("Informe um valor maior que zero.").nullable(),
     }),
     async (args) => {
       const user = await requireUser(args.token);
@@ -2685,7 +2775,7 @@ export const actions: Record<string, Handler> = {
   exportTransactions: defineAction(
     z.object({
       token: tokenField, period: z.enum(["mes", "tudo"]),
-      month: z.string().regex(monthRe),
+      month: monthField,
     }),
     async (args) => {
       const user = await requireUser(args.token);
@@ -2740,7 +2830,7 @@ export const actions: Record<string, Handler> = {
         type: typeEnum,
         category: z.string().trim().min(1, "Categoria vazia em um lançamento do arquivo.").max(60),
         description: z.string().trim().max(200).default(""),
-        amountCents: z.number().int().positive("Valor inválido em um lançamento do arquivo."),
+        amountCents: amountField("Valor inválido em um lançamento do arquivo."),
         paymentMethod: paymentMethodEnum.nullable().optional(),
         cardLabel: z.string().trim().max(60).nullable().optional(),
       })).min(1, "O arquivo não tem lançamentos para importar.")
@@ -2802,6 +2892,14 @@ export const actions: Record<string, Handler> = {
         receita: cats.filter((c) => c.type === "receita").length,
         despesa: cats.filter((c) => c.type === "despesa").length,
       };
+      const missingCategories = new Set(
+        args.entries
+          .map((e) => `${e.type}:${e.category.trim().toLowerCase()}`)
+          .filter((k) => !catByKey.has(k)),
+      );
+      if (missingCategories.size > 200) {
+        throw new Error("O arquivo criaria categorias demais (máximo de 200 novas por importação). Confira o arquivo.");
+      }
       let categoriesCreated = 0;
       const now = Date.now();
       for (const e of args.entries) {
@@ -2936,16 +3034,24 @@ export const actions: Record<string, Handler> = {
       // iguais precisam de cópias existentes para casar todas).
       type Pair = { rowIdx: number; existingIdx: number; score: number };
       const pairs: Pair[] = [];
+      const existingByTypeAmount = new Map<string, number[]>();
+      existing.forEach((e, existingIdx) => {
+        const k = `${e.type}:${e.amountCents}`;
+        const list = existingByTypeAmount.get(k) ?? [];
+        list.push(existingIdx);
+        existingByTypeAmount.set(k, list);
+      });
       parsed.rows.forEach((row, rowIdx) => {
-        existing.forEach((e, existingIdx) => {
-          if (e.type !== row.type || e.amountCents !== row.amountCents) return;
+        for (const existingIdx of existingByTypeAmount.get(`${row.type}:${row.amountCents}`) ?? []) {
+          const e = existing[existingIdx];
+          if (!e) continue;
           const dayDiff = Math.abs(diffDaysKey(row.date, e.date));
           if (dayDiff > 4) return;
           const dateScore = [50, 40, 30, 20, 10][dayDiff] ?? 0;
           const score = dateScore
             + Math.round(descriptionSimilarity(row.description, e.description) * 50);
           if (score >= 50) pairs.push({ rowIdx, existingIdx, score });
-        });
+        }
       });
       pairs.sort((a, b) => b.score - a.score);
       const matchedByRow = new Map<number, { existing: (typeof existing)[number]; score: number }>();
@@ -3191,10 +3297,11 @@ export const actions: Record<string, Handler> = {
         .max(31, "Dia de fechamento inválido."),
       dueDay: z.number().int().min(1, "Dia de vencimento inválido.")
         .max(31, "Dia de vencimento inválido."),
-      limitCents: z.number().int().positive("Informe um limite maior que zero.")
+      limitCents: amountField("Informe um limite maior que zero.")
         .nullable().optional(),
       pendingPreviousCents: z.number().int()
-        .min(0, "Parcelas pendentes não podem ser negativas.").default(0),
+        .min(0, "Parcelas pendentes não podem ser negativas.")
+        .max(MAX_CENTS, "Valor alto demais. Confira o valor informado.").default(0),
       closingDayNextInvoice: z.boolean().default(false),
     }),
     async (args) => {
@@ -3227,10 +3334,11 @@ export const actions: Record<string, Handler> = {
         .max(31, "Dia de fechamento inválido."),
       dueDay: z.number().int().min(1, "Dia de vencimento inválido.")
         .max(31, "Dia de vencimento inválido."),
-      limitCents: z.number().int().positive("Informe um limite maior que zero.")
+      limitCents: amountField("Informe um limite maior que zero.")
         .nullable().optional(),
       pendingPreviousCents: z.number().int()
-        .min(0, "Parcelas pendentes não podem ser negativas.").default(0),
+        .min(0, "Parcelas pendentes não podem ser negativas.")
+        .max(MAX_CENTS, "Valor alto demais. Confira o valor informado.").default(0),
       closingDayNextInvoice: z.boolean().default(false),
     }),
     async (args) => {
@@ -3274,11 +3382,11 @@ export const actions: Record<string, Handler> = {
       kind: caixinhaKindEnum,
       cdiPercent: z.number().min(0, "Percentual do CDI inválido.").max(1000)
         .nullable().optional(),
-      grossCents: z.number().int().min(0, "Informe o valor bruto (pode ser zero)."),
-      netCents: z.number().int().min(0, "Informe o valor líquido (pode ser zero)."),
+      grossCents: z.number().int().min(0, "Informe o valor bruto (pode ser zero).").max(MAX_CENTS, "Valor alto demais. Confira o valor informado."),
+      netCents: z.number().int().min(0, "Informe o valor líquido (pode ser zero).").max(MAX_CENTS, "Valor alto demais. Confira o valor informado."),
       goalCents: z.number({ error: "Informe um valor de objetivo válido, por exemplo 50.000,00." })
         .int("Informe um valor de objetivo válido, por exemplo 50.000,00.")
-        .positive("Informe um valor de objetivo maior que zero.")
+        .positive("Informe um valor de objetivo maior que zero.").max(MAX_CENTS, "Valor alto demais. Confira o valor informado.")
         .nullable().optional(),
       maturityDate: maturityField,
     }),
@@ -3307,11 +3415,11 @@ export const actions: Record<string, Handler> = {
       kind: caixinhaKindEnum,
       cdiPercent: z.number().min(0, "Percentual do CDI inválido.").max(1000)
         .nullable().optional(),
-      grossCents: z.number().int().min(0, "Informe o valor bruto (pode ser zero)."),
-      netCents: z.number().int().min(0, "Informe o valor líquido (pode ser zero)."),
+      grossCents: z.number().int().min(0, "Informe o valor bruto (pode ser zero).").max(MAX_CENTS, "Valor alto demais. Confira o valor informado."),
+      netCents: z.number().int().min(0, "Informe o valor líquido (pode ser zero).").max(MAX_CENTS, "Valor alto demais. Confira o valor informado."),
       goalCents: z.number({ error: "Informe um valor de objetivo válido, por exemplo 50.000,00." })
         .int("Informe um valor de objetivo válido, por exemplo 50.000,00.")
-        .positive("Informe um valor de objetivo maior que zero.")
+        .positive("Informe um valor de objetivo maior que zero.").max(MAX_CENTS, "Valor alto demais. Confira o valor informado.")
         .nullable().optional(),
       maturityDate: maturityField,
     }),
@@ -3355,9 +3463,11 @@ export const actions: Record<string, Handler> = {
 };
 
 /** Executa uma ação pelo nome, garantindo o schema antes. */
-export async function runAction(action: string, args: unknown): Promise<unknown> {
+export async function runAction(
+  action: string, args: unknown, ctx: ActionContext = { ip: "desconhecido" },
+): Promise<unknown> {
   const handler = actions[action];
   if (!handler) throw new Error("Ação desconhecida.");
   await ensureSchema();
-  return handler(args as never);
+  return handler(args as never, ctx);
 }

@@ -10,6 +10,11 @@ export function db(): Client {
   if (!client) {
     const url = process.env.TURSO_DATABASE_URL;
     const authToken = process.env.TURSO_AUTH_TOKEN;
+    if (!url && process.env.VERCEL) {
+      // Em produção, sem Turso configurado, falhar fechado em vez de
+      // gravar num arquivo efêmero da instância (dados sumiriam).
+      throw new Error("Banco de dados não configurado.");
+    }
     client = url
       ? createClient({ url, authToken })
       : createClient({ url: "file:local.db" });
@@ -138,6 +143,14 @@ const SCHEMA_STATEMENTS = [
     updated_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_cards_user ON cards(user_id, id)`,
+  // Tentativas de login/registro para o limite anti força bruta
+  // (chave = login:email:..., login:ip:... ou register:ip:...).
+  `CREATE TABLE IF NOT EXISTS login_attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    key TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_login_attempts_key ON login_attempts(key, created_at)`,
 ];
 
 // Colunas acrescentadas depois da primeira versão: em bancos que já
@@ -226,7 +239,7 @@ async function finishSchemaSetup() {
 // maior parte do atraso ao abrir o painel. Com o marcador, a instância
 // fria faz 1 consulta e segue. Ao mudar o schema, suba a versão do
 // marcador para a preparação completa rodar de novo uma vez.
-const SCHEMA_MARKER = "schema_ready_v2";
+const SCHEMA_MARKER = "schema_ready_v3";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {
