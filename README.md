@@ -117,7 +117,11 @@ alertas e o **calendário financeiro** do mês, com entrou/saiu por dia,
 fechamento e vencimento das faturas e os lançamentos do dia ao tocar
 nele), **Lançamentos** (histórico com filtros, a pagar/receber e
 orçamento por categoria), **Resumo** (indicadores, resumo do mês,
-patrimônio, faturas dos cartões, gráficos, categorias e a visão por
+patrimônio, faturas dos cartões, **parcelamentos abertos** (compras
+parceladas em andamento na aba Resumo: parcelas pagas/faltantes, valor
+que falta, próxima parcela, quando termina, comprometido nos próximos
+12 meses e, em linha separada, as parcelas de faturas anteriores
+informadas à mão nos cartões), gráficos, categorias e a visão por
 forma de pagamento), **Caixinhas**
 e **Ano em revista**. No cabeçalho ficam só os botões principais —
 **Novo lançamento** e **Entrar** para visitante. Lançamento rápido, relatório, importar, exportar,
