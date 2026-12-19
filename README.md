@@ -208,6 +208,18 @@ dashboard/caixinhas/ano em revista rodam em paralelo (não em fila) e a
 interface busca autenticação e dashboard ao mesmo tempo, reaproveitando
 o cache entre abas por 30 segundos.
 
+## Segurança
+
+Senhas com PBKDF2-HMAC-SHA256 (600 mil iterações, salt por conta);
+sessões com token aleatório de 32 bytes (no banco fica só o SHA-256,
+validade de 30 dias). Login tem limite de tentativas por e-mail e por
+IP (15 min) e registro por IP (1 h). Toda escrita exige sessão e só
+alcança os dados da própria conta; a visualização pública é somente
+leitura dos dados do administrador, como configurado pelo dono.
+Erros internos não são expostos ao cliente, a exportação CSV
+neutraliza fórmulas de planilha e o site envia CSP e demais headers
+de segurança (ver `vercel.json`).
+
 ## Desenvolvimento local
 
 ```bash
