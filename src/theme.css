@@ -37,11 +37,17 @@
   --border: #d5dde8;
   --accent: #0b2340;
   --on-accent: #ffffff;
+  /* Identidade (marinho) separada das cores semânticas: âmbar fica só
+     para atenção/vencimento; roxo só para fechamento de fatura. */
+  --brand: #0b2340;
+  --brand-soft: #e3ebf5;
   --amber: #c26d04;
   --amber-soft: #fdf0dd;
   --income: #0b7a6b;
   --expense: #bc3f0e;
   --warn: #b45309;
+  --closing: #6d28d9;
+  --closing-soft: #ede9fe;
   --hero: #0b2340;
   --hero-2: #12335c;
   --radius: 16px;
@@ -62,11 +68,15 @@
     --border: #22374f;
     --accent: #f2a81d;
     --on-accent: #1d1304;
+    --brand: #8fb8e8;
+    --brand-soft: #16283f;
     --amber: #f2a81d;
     --amber-soft: #2b2110;
     --income: #2dd4bf;
     --expense: #fb923c;
     --warn: #fbbf24;
+    --closing: #c4b5fd;
+    --closing-soft: #2a2145;
     --hero: #0d2748;
     --hero-2: #16406f;
   }
@@ -77,19 +87,76 @@ body { font-family: var(--font-sans); -webkit-text-size-adjust: 100%; }
 img, svg, video { max-width: 100%; }
 .num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; letter-spacing: -0.015em; }
 
+/* Rótulo pequeno espaçado acima dos números principais. */
+.eyebrow {
+  font-size: 11px; font-weight: 800; text-transform: uppercase;
+  letter-spacing: 0.14em;
+}
+
+/* Níveis de cartão: apoio (.card) discreto, lista (.card-list) plano
+   e destaque (.hero-panel) com gradiente e sombra — nem tudo com o
+   mesmo peso visual. */
 .card {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  box-shadow: 0 1px 2px rgb(11 35 64 / 0.05), 0 8px 24px -18px rgb(11 35 64 / 0.35);
+  box-shadow: 0 1px 2px rgb(11 35 64 / 0.04), 0 10px 28px -22px rgb(11 35 64 / 0.4);
+}
+.card-list {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: none;
 }
 
 .hero-panel {
   background:
-    radial-gradient(560px 260px at 88% -30%, rgb(242 168 29 / 0.32), transparent 62%),
-    radial-gradient(480px 300px at -10% 115%, rgb(20 184 166 / 0.20), transparent 60%),
-    linear-gradient(135deg, var(--hero) 0%, var(--hero-2) 100%);
+    radial-gradient(560px 260px at 88% -30%, rgb(242 168 29 / 0.30), transparent 62%),
+    radial-gradient(480px 300px at -10% 115%, rgb(45 212 191 / 0.18), transparent 60%),
+    linear-gradient(145deg, var(--hero) 0%, var(--hero-2) 100%);
+  border: 1px solid rgb(255 255 255 / 0.08);
+  box-shadow: 0 22px 44px -18px rgb(4 18 36 / 0.55);
   color: #f4f8fc;
+}
+
+/* Barras de gráfico: cantos arredondados e altura animada ao trocar
+   de mês/período. */
+.chart-bar {
+  border-radius: 6px 6px 2px 2px;
+  transition: height 0.55s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.3s ease;
+}
+.chart-track {
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+}
+.bar-fill { transition: width 0.55s cubic-bezier(0.22, 1, 0.36, 1); }
+
+/* Troca de aba/mês: entrada suave, sem deslocar o layout. */
+@keyframes view-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+.view-enter { animation: view-in 0.32s ease both; }
+
+/* Skeleton de carregamento no lugar de tela vazia/texto solto. */
+@keyframes skeleton-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+.skeleton {
+  background: var(--surface-alt);
+  border-radius: var(--radius);
+  animation: skeleton-pulse 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .view-enter, .skeleton { animation: none; }
+  .chart-bar, .bar-fill { transition: none; }
+}
+
+/* Foco visível consistente para teclado. */
+:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
 }
 
 /* Áreas roláveis contidas (histórico, orçamento): rolagem fina e discreta. */

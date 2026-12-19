@@ -162,6 +162,22 @@ function pctChange(current: number, previous: number): number | null {
   return Math.round(((current - previous) / Math.abs(previous)) * 100);
 }
 
+/* Skeleton de carregamento: blocos no formato do conteúdo, em vez
+   de tela vazia enquanto os dados chegam. */
+function PanelSkeleton({ label }: { label: string }) {
+  return (
+    <div role="status" aria-label={label} className="view-enter">
+      <div className="skeleton h-44 sm:h-52" aria-hidden />
+      <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4" aria-hidden>
+        <div className="skeleton h-24" /><div className="skeleton h-24" />
+        <div className="skeleton h-24" /><div className="skeleton h-24" />
+      </div>
+      <div className="skeleton mt-4 h-64" aria-hidden />
+      <span className="sr-only">{label}</span>
+    </div>
+  );
+}
+
 function Panel() {
   const { token, user, logout, requireLogin } = useAuth();
   usePrivacy(); // re-renderiza a árvore quando o olho alterna (fmt lê a flag)
@@ -299,7 +315,7 @@ function Panel() {
             </button>
             {month !== currentMonth() && (
               <button type="button" onClick={() => changeMonth(currentMonth())}
-                className="min-h-11 rounded-full border border-[var(--amber)] px-3 py-2 text-xs font-bold text-[var(--amber)]">
+                className="min-h-11 rounded-full border border-[var(--brand)] px-3 py-2 text-xs font-bold text-[var(--brand)]">
                 Hoje
               </button>
             )}
@@ -307,13 +323,13 @@ function Panel() {
           <div className="flex w-full items-center gap-2 sm:ml-auto sm:w-auto">
             {!user && (
               <button type="button" onClick={requireLogin}
-                className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-full border border-[var(--amber)] bg-[var(--amber-soft)] px-4 py-2 text-sm font-extrabold sm:flex-none">
+                className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-full border border-[var(--brand)] bg-[var(--brand-soft)] px-4 py-2 text-sm font-extrabold sm:flex-none">
                 <Lock size={16} /> Entrar
               </button>
             )}
             <PrivacyEyeButton />
             <button type="button" onClick={() => setActionsOpen(true)} aria-haspopup="dialog"
-              className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-bold hover:border-[var(--amber)] sm:flex-none">
+              className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-bold hover:border-[var(--brand)] sm:flex-none">
               <LayoutGrid size={16} /> Mais ações
             </button>
             <button type="button" onClick={openAdd}
@@ -324,9 +340,9 @@ function Panel() {
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-[88rem] px-3 pb-28 pt-5 sm:px-6 sm:pb-12">
+      <main className="mx-auto w-full max-w-[88rem] px-3 pb-[calc(env(safe-area-inset-bottom)+7.5rem)] pt-5 sm:px-6 sm:pb-12">
         {/* Abas principais: painel do mês e caixinhas guardadas no banco. */}
-        <nav aria-label="Seções do painel" className="mb-5 flex w-full gap-0 overflow-x-auto rounded-full border border-[var(--border)] bg-[var(--surface)] p-1 text-sm font-bold sm:w-max sm:max-w-full">
+        <nav aria-label="Seções do painel" className="mb-5 hidden w-max max-w-full gap-0 overflow-x-auto rounded-full border border-[var(--border)] bg-[var(--surface)] p-1 text-sm font-bold sm:flex">
           {([
             ["painel", Wallet, "Painel"],
             ["lancamentos", Receipt, "Lançamentos"],
@@ -340,10 +356,11 @@ function Panel() {
             </button>
           ))}
         </nav>
+        <div key={view} className="view-enter">
         {view === "admin" && user?.role === "admin" && <AdminPanel showNotice={showNotice} />}
         {view === "caixinhas" && <CaixinhasPage showNotice={showNotice} />}
         {view === "ano" && <YearReviewPage onPickMonth={(m) => { changeMonth(m); setView("painel"); }} />}
-        {(view === "painel" || view === "lancamentos" || view === "resumo") && dash.isPending && <p className="py-16 text-center text-sm text-[var(--dim)]">Carregando seu painel…</p>}
+        {(view === "painel" || view === "lancamentos" || view === "resumo") && dash.isPending && <PanelSkeleton label="Carregando seu painel" />}
         {(view === "painel" || view === "lancamentos" || view === "resumo") && dash.error && (
           <div className="card mt-8 p-5 text-center">
             <p className="font-semibold">Não foi possível carregar o painel.</p>
@@ -376,7 +393,7 @@ function Panel() {
 
             {view === "lancamentos" && (
             <div className="grid min-w-0 items-start gap-4 sm:gap-6 lg:grid-cols-12">
-              <section className="card min-w-0 p-3.5 sm:p-5 lg:col-span-7" aria-label="Lançamentos do mês">
+              <section className="card-list min-w-0 p-3.5 sm:p-5 lg:col-span-7" aria-label="Lançamentos do mês">
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="text-lg font-black tracking-tight">Lançamentos</h2>
                   <span className="num text-xs text-[var(--dim)]">
@@ -428,7 +445,7 @@ function Panel() {
                     <option value="menor">Menor valor</option>
                   </select>
                   {hasFilters && (
-                    <button type="button" onClick={clearFilters} className="text-xs font-extrabold text-[var(--amber)]">
+                    <button type="button" onClick={clearFilters} className="text-xs font-extrabold text-[var(--brand)]">
                       Limpar filtros
                     </button>
                   )}
@@ -475,7 +492,7 @@ function Panel() {
                         {historyVisible > HISTORY_STEP && (
                           <button type="button"
                             onClick={() => { setHistoryVisible(HISTORY_STEP); scrollHistoryTop(); }}
-                            className="rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold text-[var(--dim)] hover:border-[var(--amber)] hover:text-[var(--text)]">
+                            className="rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold text-[var(--dim)] hover:border-[var(--brand)] hover:text-[var(--text)]">
                             Recolher
                           </button>
                         )}
@@ -532,17 +549,43 @@ function Panel() {
             )}
           </>
         )}
+        </div>
       </main>
 
-      {(view === "painel" || view === "lancamentos") && (
-      <button type="button" onClick={openAdd} aria-label="Novo lançamento"
-        className="fixed bottom-[calc(env(safe-area-inset-bottom)+1.25rem)] right-4 z-30 inline-flex min-h-12 items-center gap-2 rounded-full bg-[var(--accent)] px-5 py-3.5 text-sm font-extrabold text-[var(--on-accent)] shadow-lg sm:hidden">
-        <Plus size={18} /> Lançar
-      </button>
-      )}
+      {/* Navegação inferior do celular: seções principais e botão
+          central de lançar; no desktop valem as abas do topo. */}
+      <nav aria-label="Navegação principal"
+        className="fixed inset-x-0 bottom-0 z-30 border-t border-[var(--border)] bg-[var(--surface)]/95 pb-safe backdrop-blur sm:hidden">
+        <div className="mx-auto grid max-w-md grid-cols-5 items-end px-2 pb-1.5 pt-1">
+          {([
+            ["painel", Wallet, "Painel"],
+            ["lancamentos", Receipt, "Lançamentos"],
+          ] as const).map(([v, Icon, label]) => (
+            <button key={v} type="button" onClick={() => setView(v)} aria-pressed={view === v}
+              className={`flex min-h-12 flex-col items-center justify-center gap-0.5 rounded-2xl px-1 py-1 text-[10px] font-extrabold ${view === v ? "text-[var(--text)]" : "text-[var(--dim)]"}`}>
+              <Icon size={20} aria-hidden /> {label}
+            </button>
+          ))}
+          <div className="flex justify-center">
+            <button type="button" onClick={openAdd} aria-label="Novo lançamento"
+              className="-mt-7 grid h-14 w-14 place-items-center rounded-full bg-gradient-to-b from-[#f6c453] to-[#e8a317] text-[#231600] shadow-[0_12px_26px_-8px_rgb(232_163_23/0.65)] ring-4 ring-[var(--bg)]">
+              <Plus size={26} strokeWidth={2.75} aria-hidden />
+            </button>
+          </div>
+          <button type="button" onClick={() => setView("caixinhas")} aria-pressed={view === "caixinhas"}
+            className={`flex min-h-12 flex-col items-center justify-center gap-0.5 rounded-2xl px-1 py-1 text-[10px] font-extrabold ${view === "caixinhas" ? "text-[var(--text)]" : "text-[var(--dim)]"}`}>
+            <PiggyBank size={20} aria-hidden /> Caixinhas
+          </button>
+          <button type="button" onClick={() => setActionsOpen(true)} aria-haspopup="dialog"
+            aria-pressed={view === "resumo" || view === "ano" || view === "admin"}
+            className={`flex min-h-12 flex-col items-center justify-center gap-0.5 rounded-2xl px-1 py-1 text-[10px] font-extrabold ${view === "resumo" || view === "ano" || view === "admin" ? "text-[var(--text)]" : "text-[var(--dim)]"}`}>
+            <LayoutGrid size={20} aria-hidden /> Mais
+          </button>
+        </div>
+      </nav>
 
       {notice && (
-        <p role="status" className="fixed bottom-[calc(env(safe-area-inset-bottom)+6rem)] left-1/2 z-50 w-max max-w-[92vw] -translate-x-1/2 rounded-2xl bg-[var(--text)] px-4 py-2.5 text-center text-sm font-semibold text-[var(--bg)] shadow-lg sm:bottom-6">
+        <p role="status" className="fixed bottom-[calc(env(safe-area-inset-bottom)+6.5rem)] left-1/2 z-50 w-max max-w-[92vw] -translate-x-1/2 rounded-2xl bg-[var(--text)] px-4 py-2.5 text-center text-sm font-semibold text-[var(--bg)] shadow-lg sm:bottom-6">
           {notice}
         </p>
       )}
@@ -576,6 +619,7 @@ function Panel() {
         <ActionsModal
           user={user} view={view}
           onClose={() => setActionsOpen(false)}
+          onNavigate={(v) => { setActionsOpen(false); setView(v); }}
           onQuick={() => { setActionsOpen(false); openQuick(); }}
           onReport={() => { setActionsOpen(false); setReportOpen(true); }}
           onImport={() => { setActionsOpen(false); openImport(); }}
@@ -616,7 +660,7 @@ function PrivacyEyeButton() {
     <button type="button" onClick={toggle} aria-pressed={hidden}
       aria-label={hidden ? "Mostrar valores" : "Esconder valores"}
       title={hidden ? "Mostrar valores" : "Esconder valores"}
-      className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--amber)]">
+      className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--brand)]">
       {hidden ? <EyeOff size={17} /> : <Eye size={17} />}
     </button>
   );
@@ -679,7 +723,7 @@ function MonthSummaryCard({ data, month }: { data: Dashboard; month: string }) {
   return (
     <section aria-label="Resumo do mês" className="card min-w-0 p-4 sm:p-5">
       <h2 className="inline-flex items-center gap-2 text-base font-black tracking-tight">
-        <Sparkles size={17} className="text-[var(--amber)]" /> Resumo de {monthLabel(month).toLowerCase()}
+        <Sparkles size={17} className="text-[var(--brand)]" /> Resumo de {monthLabel(month).toLowerCase()}
       </h2>
       <dl className="mt-2 divide-y divide-[var(--border)] text-sm">
         <div className={row}>
@@ -747,9 +791,9 @@ function PatrimonyCard({ data }: { data: Dashboard }) {
   return (
     <section aria-label="Patrimônio total" className="card min-w-0 p-4 sm:p-5">
       <h2 className="inline-flex items-center gap-2 text-base font-black tracking-tight">
-        <Landmark size={17} className="text-[var(--amber)]" /> Patrimônio total
+        <Landmark size={17} className="text-[var(--brand)]" /> Patrimônio total
       </h2>
-      <p className={`num mt-2 break-words text-3xl font-semibold leading-none ${p.totalCents < 0 ? "text-[var(--expense)]" : ""}`}>
+      <p className={`num mt-3 break-words text-4xl font-semibold leading-none tracking-tight ${p.totalCents < 0 ? "text-[var(--expense)]" : ""}`}>
         {fmt(p.totalCents)}
       </p>
       <p className="mt-1.5 text-xs font-semibold text-[var(--dim)]">
@@ -759,8 +803,8 @@ function PatrimonyCard({ data }: { data: Dashboard }) {
       <div className="mt-3" role="img"
         aria-label={`Composição: ${fmt(p.caixinhasCents)} guardados em caixinhas e ${fmt(p.availableCents)} fora delas`}>
         <div className="flex h-2.5 overflow-hidden rounded-full bg-[var(--surface-alt)]">
-          <span className="h-full bg-[var(--amber)]" style={{ width: `${investedPct}%` }} />
-          <span className="h-full bg-[var(--income)]" style={{ width: `${100 - investedPct}%` }} />
+          <span className="bar-fill h-full bg-gradient-to-r from-[var(--income)] to-[#2dd4bf]" style={{ width: `${investedPct}%` }} />
+          <span className="bar-fill h-full bg-[var(--brand)] opacity-35" style={{ width: `${100 - investedPct}%` }} />
         </div>
         <dl className="mt-2 space-y-1 text-xs font-semibold">
           <div className="flex items-baseline justify-between gap-2">
@@ -775,14 +819,18 @@ function PatrimonyCard({ data }: { data: Dashboard }) {
       </div>
       <div className="mt-4 grid grid-cols-6 items-end gap-1.5" role="img"
         aria-label="Evolução do patrimônio nos últimos 6 meses">
-        {p.evolution.map((e) => {
+        {p.evolution.map((e, i) => {
           const [, m = 1] = e.month.split("-").map(Number);
           const h = Math.max(3, (Math.abs(e.totalCents) / max) * 64);
           return (
             <div key={e.month} className="flex flex-col items-center gap-1"
               title={`${monthLabel(e.month)}: ${fmt(e.totalCents)}`}>
-              <span className="flex h-16 items-end">
-                <span className={`w-3 rounded-t sm:w-4 ${e.totalCents < 0 ? "bg-[var(--expense)]" : "bg-[var(--amber)]"}`}
+              <span className="chart-track flex h-16 items-end">
+                <span className={`chart-bar w-3 sm:w-4 ${e.totalCents < 0
+                  ? "bg-[var(--expense)]"
+                  : i === p.evolution.length - 1
+                    ? "bg-gradient-to-b from-[#f6c453] to-[#d9930d]"
+                    : "bg-[var(--brand)] opacity-30"}`}
                   style={{ height: `${h}px` }} />
               </span>
               <span className="text-[10px] font-extrabold capitalize text-[var(--dim)]">
@@ -821,6 +869,7 @@ function FinancialCalendar({ data, month, onEdit, onDelete, onToggle }: {
     }
     return map;
   }, [cal.events]);
+  const maxMovement = Math.max(1, ...cal.days.map((d) => d.incomeCents + d.expenseCents));
   const selectedDay = cal.days.find((d) => d.date === selected) ?? null;
   const selectedTx = selected
     ? data.transactions.filter((t) => t.date === selected) : [];
@@ -831,14 +880,14 @@ function FinancialCalendar({ data, month, onEdit, onDelete, onToggle }: {
       className="card mt-4 min-w-0 p-3.5 sm:p-5">
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="inline-flex items-center gap-2 text-base font-black tracking-tight">
-          <CalendarRange size={17} className="text-[var(--amber)]" />
+          <CalendarRange size={17} className="text-[var(--brand)]" />
           Calendário de {monthLabel(month).toLowerCase()}
         </h2>
         <ul className="ml-auto flex flex-wrap gap-x-3 gap-y-1 text-[11px] font-bold text-[var(--dim)]"
           aria-label="Legenda do calendário">
-          <li><span aria-hidden className="mr-1 text-[#2dd4bf]">●</span>entrou</li>
-          <li><span aria-hidden className="mr-1 text-[#fb923c]">●</span>saiu</li>
-          <li><span aria-hidden className="mr-1 text-[#a78bfa]">●</span>fechamento</li>
+          <li><span aria-hidden className="mr-1 text-[var(--income)]">●</span>entrou</li>
+          <li><span aria-hidden className="mr-1 text-[var(--expense)]">●</span>saiu</li>
+          <li><span aria-hidden className="mr-1 text-[var(--closing)]">●</span>fechamento</li>
           <li><span aria-hidden className="mr-1 text-[var(--amber)]">●</span>vencimento</li>
         </ul>
       </div>
@@ -862,14 +911,25 @@ function FinancialCalendar({ data, month, onEdit, onDelete, onToggle }: {
             ...events.map((e) => e.kind === "fechamento"
               ? `fecha fatura ${e.cardName}` : `vence fatura ${e.cardName}`),
           ].filter(Boolean).join(", ");
+          // Mapa de calor: quanto maior o movimento do dia, mais
+          // saturado o fundo — verde-azulado se entrou mais, laranja
+          // se saiu mais. Etiquetas de fatura mantêm as cores próprias.
+          const movement = day.incomeCents + day.expenseCents;
+          const heat = movement > 0 ? Math.round(10 + (movement / maxMovement) * 34) : 0;
+          const heatColor = day.incomeCents >= day.expenseCents ? "var(--income)" : "var(--expense)";
           return (
             <button key={day.date} type="button"
               onClick={() => setSelected(isSelected ? null : day.date)}
               aria-pressed={isSelected} aria-label={labelParts}
+              style={isSelected ? undefined : {
+                background: heat > 0
+                  ? `color-mix(in srgb, ${heatColor} ${heat}%, var(--surface-alt))`
+                  : "var(--surface-alt)",
+              }}
               className={`min-h-[3.6rem] min-w-0 rounded-xl border p-1 text-left align-top transition-colors sm:min-h-[4.6rem] sm:p-1.5 ${
                 isSelected
-                  ? "border-[var(--amber)] bg-[var(--amber-soft)]"
-                  : "border-[var(--border)] bg-[var(--surface-alt)] hover:border-[var(--amber)]"
+                  ? "border-[var(--brand)] bg-[var(--brand-soft)]"
+                  : "border-[var(--border)] hover:border-[var(--brand)]"
               } ${isToday ? "outline outline-2 outline-[var(--amber)]" : ""}`}>
               <span className={`num text-xs font-black ${isToday ? "text-[var(--amber)]" : ""}`}>
                 {dayNum}{isToday ? " · hoje" : ""}
@@ -963,10 +1023,10 @@ function CardsCard({ data, onChanged, showNotice }: {
   return (
     <section aria-label="Faturas dos cartões" className="card min-w-0 p-4 sm:p-5">
       <div className="flex items-center gap-2">
-        <Receipt size={17} className="text-[var(--amber)]" />
+        <Receipt size={17} className="text-[var(--brand)]" />
         <h2 className="text-base font-black tracking-tight">Faturas dos cartões</h2>
         <button type="button" onClick={() => openForm(null)}
-          className="ml-auto inline-flex min-h-9 items-center gap-1 rounded-full border border-[var(--border)] px-3 py-1.5 text-xs font-extrabold hover:border-[var(--amber)]">
+          className="ml-auto inline-flex min-h-9 items-center gap-1 rounded-full border border-[var(--border)] px-3 py-1.5 text-xs font-extrabold hover:border-[var(--brand)]">
           <Plus size={12} /> Adicionar cartão
         </button>
       </div>
@@ -989,14 +1049,14 @@ function CardsCard({ data, onChanged, showNotice }: {
               {inv.matchText ? `lançamentos “${inv.matchText}”` : "demais lançamentos"}
             </span>
             {inv.closingDayNextInvoice && (
-              <span className="shrink-0 rounded-full bg-[var(--amber-soft)] px-2 py-0.5 text-[10px] font-extrabold text-[var(--warn)]">
+              <span className="shrink-0 rounded-full bg-[var(--closing-soft)] px-2 py-0.5 text-[10px] font-extrabold text-[var(--closing)]">
                 dia do fechamento → próxima fatura
               </span>
             )}
             <span className="ml-auto flex shrink-0 gap-1">
               <button type="button" onClick={() => openForm(inv)}
                 aria-label={`Editar cartão ${inv.name}`}
-                className="grid h-9 w-9 place-items-center rounded-full border border-[var(--border)] hover:border-[var(--amber)]">
+                className="grid h-9 w-9 place-items-center rounded-full border border-[var(--border)] hover:border-[var(--brand)]">
                 <Pencil size={13} />
               </button>
               <button type="button"
@@ -1008,10 +1068,10 @@ function CardsCard({ data, onChanged, showNotice }: {
             </span>
           </div>
 
-          <p className="mt-1.5 text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">
+          <p className="eyebrow mt-2 text-[var(--warn)]">
             A pagar (aproximado)
           </p>
-          <p className="num break-words text-3xl font-semibold leading-none">{fmt(inv.approxPayableCents)}</p>
+          <p className="num mt-1 break-words text-[2rem] font-semibold leading-none tracking-tight">{fmt(inv.approxPayableCents)}</p>
           <p className="mt-1.5 text-xs font-semibold text-[var(--dim)]">
             {inv.payableClosed ? "fatura fechada" : "fatura atual"} {fmt(inv.payableTotalCents)}
             {inv.pendingPreviousCents > 0
@@ -1047,7 +1107,7 @@ function CardsCard({ data, onChanged, showNotice }: {
                 </div>
                 <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-[var(--surface-alt)]"
                   role="img" aria-label={`Limite do cartão ${inv.name}: ${inv.usagePct ?? 0}% usado`}>
-                  <div className="h-full rounded-full transition-all"
+                  <div className="bar-fill h-full rounded-full"
                     style={{
                       width: `${Math.min(100, inv.usagePct ?? 0)}%`,
                       background: (inv.usagePct ?? 0) >= 90
@@ -1059,7 +1119,7 @@ function CardsCard({ data, onChanged, showNotice }: {
             )}
           </dl>
           {inv.nearClosing && inv.cycleTotalCents > 0 && (
-            <p className="mt-3 rounded-xl bg-[var(--amber-soft)] px-3 py-2 text-xs font-extrabold text-[var(--warn)]">
+            <p className="mt-3 rounded-xl bg-[var(--closing-soft)] px-3 py-2 text-xs font-extrabold text-[var(--closing)]">
               A fatura {inv.name} está perto de fechar — {inv.closingDayNextInvoice ? "compras no dia do fechamento já vão para a próxima" : "compras de agora já caem nela"}
               {inv.daysToClose > 0
                 ? ` (fecha em ${inv.daysToClose} ${inv.daysToClose === 1 ? "dia" : "dias"})` : ""}.
@@ -1148,7 +1208,7 @@ function CardFormModal({ editing, onClose, onSaved }: {
     setError("");
     save.mutate();
   };
-  const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--amber)]";
+  const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--brand)]";
   const labelCls = "block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]";
 
   return (
@@ -1207,7 +1267,7 @@ function CardFormModal({ editing, onClose, onSaved }: {
           <input type="checkbox" checked={closingDayNextInvoice}
             onChange={(e) => setClosingDayNextInvoice(e.target.checked)}
             aria-label="Compras no dia do fechamento vão para a próxima fatura"
-            className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--amber)]" />
+            className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--brand)]" />
           <span className="text-sm font-bold">
             Compras no dia do fechamento vão para a próxima fatura
             <span className="block text-[11px] font-semibold text-[var(--dim)]">
@@ -1252,18 +1312,18 @@ function SummaryHero({ data, month, onAdd, readOnly = false }: { data: Dashboard
   const comprometido = projection.receitasProjetadas > 0
     ? Math.min(100, Math.round((projection.despesasProjetadas / projection.receitasProjetadas) * 100)) : null;
   return (
-    <section aria-label="Resumo do mês" className="hero-panel overflow-hidden rounded-[calc(var(--radius)+8px)] shadow-lg">
-      <div className="px-4 py-6 sm:px-8 sm:py-7">
+    <section aria-label="Resumo do mês" className="hero-panel overflow-hidden rounded-[calc(var(--radius)+10px)]">
+      <div className="px-5 py-7 sm:px-9 sm:py-9">
         <div className="flex flex-wrap items-start gap-x-8 gap-y-4">
           <div className="min-w-0">
-            <p className="text-xs font-extrabold uppercase tracking-[0.16em] opacity-75">Saldo realizado · {monthLabel(month)}</p>
-            <p className={`num mt-1 break-words text-4xl font-semibold leading-none min-[420px]:text-[2.6rem] sm:text-6xl ${saldo < 0 ? "text-[#fdba74]" : ""}`}>
+            <p className="eyebrow opacity-75">Saldo realizado · {monthLabel(month)}</p>
+            <p className={`num mt-2 break-words text-[2.75rem] font-semibold leading-none tracking-tight min-[420px]:text-5xl sm:text-[4.25rem] ${saldo < 0 ? "text-[#fdba74]" : ""}`}>
               {fmt(saldo)}
             </p>
-            <p className="mt-2"><DeltaChip current={saldo} previous={previous.saldo} /></p>
+            <p className="mt-3"><DeltaChip current={saldo} previous={previous.saldo} /></p>
           </div>
           <div className="grid w-full grid-cols-1 gap-3 min-[420px]:grid-cols-2 lg:ml-auto lg:w-auto">
-          <div className="min-w-0 rounded-2xl bg-white/10 px-4 py-3 backdrop-blur-sm">
+          <div className="min-w-0 rounded-2xl border border-white/10 bg-white/[0.07] px-4 py-3.5 backdrop-blur-sm">
             <p className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wide opacity-80">
               <Wallet size={13} /> Saldo total · todos os meses
             </p>
@@ -1274,7 +1334,7 @@ function SummaryHero({ data, month, onAdd, readOnly = false }: { data: Dashboard
               entrou {fmt(data.totalBalance.receitas)} · saiu {fmt(data.totalBalance.despesas)}
             </p>
           </div>
-          <div className="min-w-0 rounded-2xl bg-white/10 px-4 py-3 backdrop-blur-sm">
+          <div className="min-w-0 rounded-2xl border border-white/10 bg-white/[0.07] px-4 py-3.5 backdrop-blur-sm">
             <p className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wide opacity-80">
               <Gauge size={13} /> Projeção de fechamento
             </p>
@@ -1290,28 +1350,28 @@ function SummaryHero({ data, month, onAdd, readOnly = false }: { data: Dashboard
           </div>
         </div>
 
-        <div className="mt-6 grid grid-cols-2 gap-x-3 gap-y-4 border-t border-white/15 pt-4 sm:grid-cols-4 sm:gap-4">
+        <div className="mt-7 grid grid-cols-2 gap-x-3 gap-y-5 border-t border-white/15 pt-5 sm:grid-cols-4 sm:gap-5">
           <div>
             <p className="inline-flex items-center gap-1 text-xs font-extrabold uppercase tracking-wide opacity-80">
-              <ArrowUpRight size={14} /> Entrou
+              <ArrowUpRight size={14} className="text-[#2dd4bf]" /> Entrou
             </p>
             <p className="num mt-1 break-words text-lg font-semibold min-[420px]:text-xl sm:text-2xl">{fmt(receitas)}</p>
             <DeltaChip current={receitas} previous={previous.receitas} />
           </div>
           <div>
             <p className="inline-flex items-center gap-1 text-xs font-extrabold uppercase tracking-wide opacity-80">
-              <ArrowDownRight size={14} /> Saiu
+              <ArrowDownRight size={14} className="text-[#fb923c]" /> Saiu
             </p>
             <p className="num mt-1 break-words text-lg font-semibold min-[420px]:text-xl sm:text-2xl">{fmt(despesas)}</p>
             <DeltaChip current={despesas} previous={previous.despesas} invert />
           </div>
           <div>
-            <p className="text-xs font-extrabold uppercase tracking-wide opacity-80">A receber</p>
+            <p className="eyebrow opacity-80">A receber</p>
             <p className="num mt-1 break-words text-lg font-semibold min-[420px]:text-xl sm:text-2xl">{fmt(pending.aReceber)}</p>
             <p className="text-[11px] font-semibold opacity-70">pendente no mês</p>
           </div>
           <div>
-            <p className="text-xs font-extrabold uppercase tracking-wide opacity-80">A pagar</p>
+            <p className="eyebrow text-[#fcd34d]">A pagar</p>
             <p className="num mt-1 break-words text-lg font-semibold min-[420px]:text-xl sm:text-2xl">{fmt(pending.aPagar)}</p>
             <p className="text-[11px] font-semibold opacity-70">pendente no mês</p>
           </div>
@@ -1321,7 +1381,7 @@ function SummaryHero({ data, month, onAdd, readOnly = false }: { data: Dashboard
           <div className="mt-5">
             <div className="h-2 overflow-hidden rounded-full bg-white/15" role="img"
               aria-label={`Despesas projetadas comprometem ${comprometido}% da renda projetada`}>
-              <div className="h-full rounded-full bg-gradient-to-r from-[#f2a81d] to-[#fb923c] transition-all"
+              <div className="h-full rounded-full bar-fill bg-gradient-to-r from-[#fb923c] to-[var(--expense)]"
                 style={{ width: `${comprometido}%` }} />
             </div>
             <p className="mt-2 text-xs font-semibold opacity-90">
@@ -1476,7 +1536,7 @@ function TxList({ items, showDate = false, flat = false, onEdit, onDelete, onTog
 function EmptyMonth({ month, totalCount, onAdd, readOnly = false }: { month: string; totalCount: number; onAdd: () => void; readOnly?: boolean }) {
   return (
     <div className="mt-4 rounded-[var(--radius)] border border-dashed border-[var(--border)] px-6 py-10 text-center">
-      <Wallet className="mx-auto text-[var(--amber)]" size={34} />
+      <Wallet className="mx-auto text-[var(--brand)]" size={34} />
       <p className="mt-3 font-black">
         {totalCount === 0 ? "Nada lançado ainda" : `Nenhum lançamento em ${monthLabel(month)}`}
       </p>
@@ -1502,7 +1562,7 @@ function UpcomingPanel({ data, onEdit, onToggle }: {
   return (
     <section aria-label="Contas a pagar e receber" className="card min-w-0 p-4 sm:p-5">
       <div className="flex items-center gap-2">
-        <CalendarClock size={18} className="text-[var(--amber)]" />
+        <CalendarClock size={18} className="text-[var(--brand)]" />
         <h2 className="text-base font-black tracking-tight">A pagar e a receber</h2>
         {overdue.length > 0 && (
           <span className="ml-auto rounded-full bg-[var(--expense)] px-2 py-0.5 text-[11px] font-extrabold text-white">
@@ -1590,7 +1650,7 @@ function BudgetPanel({ data, onChanged, showNotice }: {
         Meta mensal para {cat.name} (R$)
         <input aria-label={`Meta mensal para ${cat.name}`} inputMode="decimal" value={value} autoFocus
           onChange={(e) => setValue(e.target.value)} placeholder="0,00"
-          className="num mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-base font-semibold text-[var(--text)] outline-none focus:border-[var(--amber)]" />
+          className="num mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-base font-semibold text-[var(--text)] outline-none focus:border-[var(--brand)]" />
       </label>
       {error && <p role="alert" className="mt-1.5 text-xs font-bold text-[var(--expense)]">{error}</p>}
       <div className="mt-2 flex flex-wrap gap-2">
@@ -1616,7 +1676,7 @@ function BudgetPanel({ data, onChanged, showNotice }: {
   return (
     <section aria-label="Orçamento por categoria" className="card min-w-0 p-4 sm:p-5">
       <div className="flex items-center gap-2">
-        <Target size={18} className="text-[var(--amber)]" />
+        <Target size={18} className="text-[var(--brand)]" />
         <h2 className="text-base font-black tracking-tight">Orçamento por categoria</h2>
       </div>
       <p className="mt-1 text-xs text-[var(--dim)]">
@@ -1647,7 +1707,7 @@ function BudgetPanel({ data, onChanged, showNotice }: {
               </div>
               <div className="ml-[18px] mt-1.5 h-2 overflow-hidden rounded-full bg-[var(--surface-alt)]"
                 role="img" aria-label={`${cat.name}: ${pct}% da meta usada`}>
-                <div className="h-full rounded-full transition-all"
+                <div className="bar-fill h-full rounded-full"
                   style={{ width: `${Math.min(100, pct)}%`, background: over ? "var(--expense)" : pct >= 80 ? "var(--amber)" : cat.color }} />
               </div>
               <p className={`ml-[18px] mt-1 text-[11px] font-semibold ${over ? "text-[var(--expense)]" : "text-[var(--dim)]"}`}>
@@ -1666,7 +1726,7 @@ function BudgetPanel({ data, onChanged, showNotice }: {
             {withoutBudget.map((cat) => (
               <li key={cat.id} className={editingId === cat.id ? "w-full" : undefined}>
                 <button type="button" onClick={() => startEdit(cat)} aria-label={`Definir meta para ${cat.name}`}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-dashed border-[var(--border)] px-2.5 py-1.5 text-xs font-bold text-[var(--dim)] hover:border-[var(--amber)] hover:text-[var(--text)]">
+                  className="inline-flex items-center gap-1.5 rounded-full border border-dashed border-[var(--border)] px-2.5 py-1.5 text-xs font-bold text-[var(--dim)] hover:border-[var(--brand)] hover:text-[var(--text)]">
                   <span className="h-2 w-2 rounded-full" style={{ background: cat.color }} aria-hidden />
                   {cat.name} · definir meta
                 </button>
@@ -1736,7 +1796,7 @@ function CategoryChart({ data, onPickCategory }: { data: Dashboard; onPickCatego
                     <span className="num font-semibold">{fmt(c.totalCents)}</span>
                   </span>
                   <span className="ml-[18px] mt-1 block h-1.5 overflow-hidden rounded-full bg-[var(--surface-alt)]">
-                    <span className="block h-full rounded-full" style={{ width: `${(c.totalCents / max) * 100}%`, background: c.color }} />
+                    <span className="bar-fill block h-full rounded-full" style={{ width: `${(c.totalCents / max) * 100}%`, background: c.color }} />
                   </span>
                 </button>
               </li>
@@ -1762,7 +1822,7 @@ function EvolutionChart({ data, month, onPickMonth }: { data: Dashboard; month: 
       {!hasAny ? (
         <p className="py-8 text-center text-sm text-[var(--dim)]">O gráfico aparece conforme você lança.</p>
       ) : (
-        <div className="mt-4 grid grid-cols-6 items-end gap-1 sm:gap-2">
+        <div className="mt-4 grid grid-cols-6 items-end gap-1 sm:gap-2" key={month}>
           {data.evolution.map((e) => {
             const [, m = 1] = e.month.split("-").map(Number);
             const selected = e.month === month;
@@ -1770,9 +1830,9 @@ function EvolutionChart({ data, month, onPickMonth }: { data: Dashboard; month: 
               <button key={e.month} type="button" onClick={() => onPickMonth(e.month)}
                 aria-label={`${monthLabel(e.month)}: entrou ${fmt(e.receitas)}, saiu ${fmt(e.despesas)}, saldo ${fmt(e.saldo)}`}
                 className={`flex flex-col items-center gap-1.5 rounded-lg px-1 pb-1 pt-2 ${selected ? "bg-[var(--surface-alt)]" : ""}`}>
-                <span className="flex h-28 items-end gap-1">
-                  <span className="w-2.5 rounded-t bg-[var(--income)] sm:w-3" style={{ height: `${Math.max(2, (e.receitas / max) * 112)}px` }} />
-                  <span className="w-2.5 rounded-t bg-[var(--expense)] sm:w-3" style={{ height: `${Math.max(2, (e.despesas / max) * 112)}px` }} />
+                <span className="chart-track flex h-28 items-end gap-1">
+                  <span className={`chart-bar w-2.5 bg-[var(--income)] sm:w-3 ${selected ? "" : "opacity-40"}`} style={{ height: `${Math.max(2, (e.receitas / max) * 112)}px` }} />
+                  <span className={`chart-bar w-2.5 bg-[var(--expense)] sm:w-3 ${selected ? "" : "opacity-40"}`} style={{ height: `${Math.max(2, (e.despesas / max) * 112)}px` }} />
                 </span>
                 <span className={`text-[11px] font-extrabold capitalize ${selected ? "text-[var(--text)]" : "text-[var(--dim)]"}`}>
                   {MESES_CURTOS[m - 1]}
@@ -1818,8 +1878,10 @@ function YearView({ data, month, onPickMonth }: { data: Dashboard; month: string
               <button key={m.month} type="button" onClick={() => onPickMonth(m.month)}
                 aria-label={`${monthLabel(m.month)}: saldo ${fmt(m.saldo)}`}
                 className={`flex flex-col items-center gap-1 rounded-md px-0.5 pb-1 pt-1.5 ${selected ? "bg-[var(--surface-alt)]" : ""}`}>
-                <span className="flex h-[84px] items-end">
-                  <span className={`w-2.5 rounded-t sm:w-3.5 ${m.saldo < 0 ? "bg-[var(--expense)]" : "bg-[var(--income)]"}`}
+                <span className="chart-track flex h-[84px] items-end">
+                  <span className={`chart-bar w-2.5 sm:w-3.5 ${selected
+                    ? "bg-gradient-to-b from-[#f6c453] to-[#d9930d]"
+                    : m.saldo < 0 ? "bg-[var(--expense)] opacity-45" : "bg-[var(--income)] opacity-45"}`}
                     style={{ height: `${h}px` }} />
                 </span>
                 <span className={`text-[10px] font-extrabold capitalize ${selected ? "text-[var(--text)]" : "text-[var(--dim)]"}`}>
@@ -1868,7 +1930,7 @@ function PaymentMethodCard({ data, month }: { data: Dashboard; month: string }) 
     <section aria-label="Visão por forma de pagamento" className="card min-w-0 p-4 sm:p-5">
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="inline-flex items-center gap-2 text-base font-black tracking-tight">
-          <Wallet size={17} className="text-[var(--amber)]" /> Por forma de pagamento
+          <Wallet size={17} className="text-[var(--brand)]" /> Por forma de pagamento
         </h2>
         <div className="ml-auto flex rounded-full border border-[var(--border)] p-0.5 text-xs font-bold">
           {(["despesa", "receita"] as const).map((k) => (
@@ -1906,7 +1968,7 @@ function PaymentMethodCard({ data, month }: { data: Dashboard; month: string }) 
                   <span className="num font-semibold">{fmt(valueOf(m))}</span>
                 </div>
                 <span className="ml-[18px] mt-1 block h-1.5 overflow-hidden rounded-full bg-[var(--surface-alt)]">
-                  <span className="block h-full rounded-full"
+                  <span className="bar-fill block h-full rounded-full"
                     style={{ width: `${(valueOf(m) / max) * 100}%`, background: color }} />
                 </span>
                 <div className="ml-[18px] mt-1.5 flex items-end gap-1.5" aria-label={`Mês a mês de ${m.label}`}>
@@ -1915,11 +1977,12 @@ function PaymentMethodCard({ data, month }: { data: Dashboard; month: string }) 
                     return (
                       <span key={c.month} className="flex flex-col items-center gap-0.5"
                         title={`${monthLabel(c.month)}: ${fmt(v)}`}>
-                        <span className="flex h-8 items-end">
-                          <span className="w-3 rounded-t sm:w-4"
+                        <span className="chart-track flex h-8 items-end">
+                          <span className="chart-bar w-3 sm:w-4"
                             style={{
                               height: `${Math.max(2, (v / monthMax) * 32)}px`,
                               background: v > 0 ? color : "var(--surface-alt)",
+                              opacity: c.month === lastMonth || v === 0 ? 1 : 0.4,
                             }} />
                         </span>
                         <span className="text-[9px] font-extrabold capitalize text-[var(--dim)]">
@@ -1992,7 +2055,7 @@ function CategoriesPanel({ categories, onChanged, showNotice }: {
             Nome
             <input {...FIELDS.addCategory.name} aria-label="Nome da categoria" value={name} onChange={(e) => setName(e.target.value)}
               placeholder="Ex.: Streaming, Academia…"
-              className="mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-sm font-semibold text-[var(--text)] outline-none focus:border-[var(--amber)]" />
+              className="mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-sm font-semibold text-[var(--text)] outline-none focus:border-[var(--brand)]" />
           </label>
           <div>
             <p className="text-xs font-extrabold text-[var(--dim)]">Cor</p>
@@ -2042,38 +2105,50 @@ function CategoriesPanel({ categories, onChanged, showNotice }: {
    visíveis (Novo lançamento, abas e Entrar); o resto vive aqui, agrupado.
    Permissões iguais às de antes — visitante que tenta escrever cai no
    login pelas mesmas funções openImport/openBulkDelete/openExport. */
-function ActionsModal({ user, view, onClose, onQuick, onReport, onImport, onStatement, onBulkDelete, onExport, onAdmin, onLogout }: {
+function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onImport, onStatement, onBulkDelete, onExport, onAdmin, onLogout }: {
   user: AuthUser; view: string; onClose: () => void;
+  onNavigate: (v: "resumo" | "ano") => void;
   onQuick: () => void; onReport: () => void;
   onImport: () => void; onStatement: () => void; onBulkDelete: () => void; onExport: () => void;
   onAdmin: () => void; onLogout: () => void;
 }) {
-  const item = "flex min-h-12 w-full items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-left text-sm font-extrabold hover:border-[var(--amber)]";
+  const item = "flex min-h-12 w-full items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-left text-sm font-extrabold hover:border-[var(--brand)]";
   const hint = "block text-xs font-semibold text-[var(--dim)]";
   const group = "text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]";
   return (
     <Modal title="Mais ações" onClose={onClose}>
       <div className="space-y-5">
+        <div className="space-y-2 sm:hidden">
+          <p className={group}>Seções</p>
+          <button type="button" onClick={() => onNavigate("resumo")} className={item} aria-pressed={view === "resumo"}>
+            <Gauge size={18} className="shrink-0 text-[var(--brand)]" />
+            <span>Resumo<span className={hint}>Indicadores, patrimônio, faturas e gráficos</span></span>
+          </button>
+          <button type="button" onClick={() => onNavigate("ano")} className={item} aria-pressed={view === "ano"}>
+            <CalendarRange size={18} className="shrink-0 text-[var(--brand)]" />
+            <span>Ano em revista<span className={hint}>O fechamento do ano, mês a mês</span></span>
+          </button>
+        </div>
         <div className="space-y-2">
           <p className={group}>Lançamentos</p>
           <button type="button" onClick={onQuick} className={item}>
-            <Zap size={18} className="shrink-0 text-[var(--amber)]" />
+            <Zap size={18} className="shrink-0 text-[var(--brand)]" />
             <span>Lançamento rápido por texto<span className={hint}>Digite “99 food 45,90 pix” e o painel preenche o formulário</span></span>
           </button>
           <button type="button" onClick={onReport} className={item}>
-            <FileText size={18} className="shrink-0 text-[var(--amber)]" />
+            <FileText size={18} className="shrink-0 text-[var(--brand)]" />
             <span>Relatório para imprimir (PDF)<span className={hint}>Resumo do mês ou do ano, categorias, caixinhas e faturas</span></span>
           </button>
           <button type="button" onClick={onImport} className={item}>
-            <Upload size={18} className="shrink-0 text-[var(--amber)]" />
+            <Upload size={18} className="shrink-0 text-[var(--brand)]" />
             <span>Importar lançamentos<span className={hint}>Arquivo JSON com seu histórico; reimportar atualiza sem duplicar</span></span>
           </button>
           <button type="button" onClick={onStatement} className={item}>
-            <Receipt size={18} className="shrink-0 text-[var(--amber)]" />
+            <Receipt size={18} className="shrink-0 text-[var(--brand)]" />
             <span>Importar fatura/extrato (CSV)<span className={hint}>Nubank ou Itaú: confere o que já está lançado e importa só o que falta</span></span>
           </button>
           <button type="button" onClick={onExport} className={item}>
-            <Download size={18} className="shrink-0 text-[var(--amber)]" />
+            <Download size={18} className="shrink-0 text-[var(--brand)]" />
             <span>Exportar planilha<span className={hint}>Excel ou CSV do mês aberto ou de todo o histórico</span></span>
           </button>
           <button type="button" onClick={onBulkDelete} className={`${item} hover:border-[var(--expense)] hover:text-[var(--expense)]`}>
@@ -2092,14 +2167,14 @@ function ActionsModal({ user, view, onClose, onQuick, onReport, onImport, onStat
               </p>
               {user.role === "admin" && (
                 <button type="button" onClick={onAdmin} className={item} aria-pressed={view === "admin"}>
-                  <ShieldCheck size={18} className="shrink-0 text-[var(--amber)]" />
+                  <ShieldCheck size={18} className="shrink-0 text-[var(--brand)]" />
                   <span>{view === "admin" ? "Voltar ao painel" : "Painel admin"}
                     <span className={hint}>{view === "admin" ? "Sair da administração de contas" : "Registros, limite de contas e usuários"}</span>
                   </span>
                 </button>
               )}
               <button type="button" onClick={onLogout} className={item}>
-                <LogOut size={18} className="shrink-0 text-[var(--amber)]" />
+                <LogOut size={18} className="shrink-0 text-[var(--brand)]" />
                 <span>Sair<span className={hint}>Volta para a visualização pública somente leitura</span></span>
               </button>
             </>
@@ -2255,7 +2330,7 @@ function TransactionForm({ month, categories, editing, initial = null, suggestio
     save.mutate(cents);
   };
 
-  const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--amber)]";
+  const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--brand)]";
   const labelCls = "block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]";
 
   return (
@@ -2343,7 +2418,7 @@ function TransactionForm({ month, categories, editing, initial = null, suggestio
             className={inputCls} />
         </label>
         {suggestionHint && (
-          <p className="-mt-2 inline-flex items-center gap-1.5 text-xs font-bold text-[var(--amber)]" aria-live="polite">
+          <p className="-mt-2 inline-flex items-center gap-1.5 text-xs font-bold text-[var(--brand)]" aria-live="polite">
             <Sparkles size={13} /> {suggestionHint}
           </p>
         )}
@@ -2388,7 +2463,7 @@ function TransactionForm({ month, categories, editing, initial = null, suggestio
                   Parcelas
                   <input {...FIELDS.addTransaction.installments} aria-label="Número de parcelas" value={installments}
                     onChange={(e) => setInstallments(Math.min(48, Math.max(2, Number(e.target.value) || 2)))}
-                    className="num w-20 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-2 text-base font-semibold outline-none focus:border-[var(--amber)]" />
+                    className="num w-20 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-2 text-base font-semibold outline-none focus:border-[var(--brand)]" />
                 </label>
                 <p className="num text-sm font-semibold text-[var(--dim)]">
                   {perInstallment !== null ? `${installments}x de ${fmt(perInstallment)}` : "informe o valor total"}
@@ -2606,7 +2681,7 @@ function ExportDialog({ month, onClose, showNotice }: {
   });
 
   const optionCls = (active: boolean) =>
-    `flex-1 rounded-xl border px-3 py-3 text-left text-sm ${active ? "border-[var(--amber)] bg-[var(--surface-alt)]" : "border-[var(--border)]"}`;
+    `flex-1 rounded-xl border px-3 py-3 text-left text-sm ${active ? "border-[var(--brand)] bg-[var(--surface-alt)]" : "border-[var(--border)]"}`;
 
   return (
     <Modal title="Exportar planilha" onClose={onClose}>
@@ -2790,7 +2865,7 @@ function ImportDialog({ onClose, onImported }: {
         lançamentos iguais têm categoria, forma de pagamento e cartão atualizados.
       </p>
 
-      <label className="mt-4 flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--border)] px-4 py-5 text-sm font-extrabold hover:border-[var(--amber)]">
+      <label className="mt-4 flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--border)] px-4 py-5 text-sm font-extrabold hover:border-[var(--brand)]">
         <Upload size={17} />
         {preview ? "Escolher outro arquivo" : "Escolher arquivo .json"}
         <input type="file" accept=".json,application/json" className="sr-only"
@@ -2929,7 +3004,7 @@ function StatementImportDialog({ categories, onClose, onImported }: {
       return { ...prev, [index]: { ...current, ...patch } };
     });
 
-  const inputCls = "min-h-10 min-w-0 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-xs font-bold outline-none focus:border-[var(--amber)]";
+  const inputCls = "min-h-10 min-w-0 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-xs font-bold outline-none focus:border-[var(--brand)]";
 
   return (
     <Modal title="Importar fatura/extrato (CSV)" onClose={onClose} wide>
@@ -2944,7 +3019,7 @@ function StatementImportDialog({ categories, onClose, onImported }: {
           Tipo de arquivo
           <select aria-label="Tipo de arquivo" value={source}
             onChange={(e) => setSource(e.target.value as StatementSourceChoice)}
-            className="mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-sm font-semibold normal-case tracking-normal text-[var(--text)] outline-none focus:border-[var(--amber)]">
+            className="mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-sm font-semibold normal-case tracking-normal text-[var(--text)] outline-none focus:border-[var(--brand)]">
             <option value="auto">Detectar automaticamente</option>
             <option value="nubank-fatura">Fatura do Nubank (CSV)</option>
             <option value="nubank-extrato">Extrato do Nubank (CSV)</option>
@@ -2952,7 +3027,7 @@ function StatementImportDialog({ categories, onClose, onImported }: {
             <option value="generico">Outro CSV (data, descrição, valor)</option>
           </select>
         </label>
-        <label className="flex cursor-pointer items-center justify-center gap-2 self-end rounded-xl border border-dashed border-[var(--border)] px-4 py-3 text-sm font-extrabold hover:border-[var(--amber)]">
+        <label className="flex cursor-pointer items-center justify-center gap-2 self-end rounded-xl border border-dashed border-[var(--border)] px-4 py-3 text-sm font-extrabold hover:border-[var(--brand)]">
           <Upload size={16} />
           {fileName ? "Escolher outro arquivo" : "Escolher arquivo .csv"}
           <input type="file" accept=".csv,.txt,text/csv,text/plain" className="sr-only"
@@ -2968,12 +3043,12 @@ function StatementImportDialog({ categories, onClose, onImported }: {
           onChange={(e) => { setText(e.target.value); setResult(null); }}
           rows={5} spellCheck={false}
           placeholder={"date,category,title,amount\n2026-12-10,alimentação,IFOOD,45.90"}
-          className="num mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-xs font-semibold normal-case tracking-normal text-[var(--text)] outline-none focus:border-[var(--amber)]" />
+          className="num mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-xs font-semibold normal-case tracking-normal text-[var(--text)] outline-none focus:border-[var(--brand)]" />
       </label>
 
       <button type="button" disabled={!text.trim() || parse.isPending}
         onClick={() => { setError(""); parse.mutate(); }}
-        className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-full border border-[var(--amber)] bg-[var(--amber-soft)] py-3 text-sm font-black disabled:opacity-60">
+        className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-full border border-[var(--brand)] bg-[var(--brand-soft)] py-3 text-sm font-black disabled:opacity-60">
         <Search size={16} />
         {parse.isPending ? "Conferindo…" : "Conferir e conciliar"}
       </button>
@@ -3002,7 +3077,7 @@ function StatementImportDialog({ categories, onClose, onImported }: {
                       checked={draft?.checked ?? false}
                       onChange={(e) => setDraft(row.index, { checked: e.target.checked })}
                       aria-label={`Importar ${row.description || "lançamento"} de ${dateBR(row.date)}`}
-                      className="mt-1 h-5 w-5 shrink-0 accent-[var(--amber)]" />
+                      className="mt-1 h-5 w-5 shrink-0 accent-[var(--brand)]" />
                     <div className="min-w-0 flex-1">
                       <p className="flex flex-wrap items-baseline gap-x-2 text-sm">
                         <span className="num text-xs font-bold text-[var(--dim)]">{dateBR(row.date)}</span>
@@ -3153,7 +3228,7 @@ function BulkDeleteDialog({ categories, onClose, onDone }: {
     });
   };
 
-  const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--amber)]";
+  const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--brand)]";
   const labelCls = "block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]";
 
   return (
@@ -3207,7 +3282,7 @@ function BulkDeleteDialog({ categories, onClose, onDone }: {
 
       <button type="button" disabled={search.isPending}
         onClick={() => { setError(""); search.mutate(); }}
-        className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-full border border-[var(--amber)] bg-[var(--amber-soft)] py-3 text-sm font-black disabled:opacity-60">
+        className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-full border border-[var(--brand)] bg-[var(--brand-soft)] py-3 text-sm font-black disabled:opacity-60">
         <Search size={16} /> {search.isPending ? "Buscando…" : "Buscar lançamentos"}
       </button>
 
@@ -3231,7 +3306,7 @@ function BulkDeleteDialog({ categories, onClose, onDone }: {
                   )}
                 </p>
                 <span className="ml-auto flex gap-3 text-xs font-extrabold">
-                  <button type="button" className="text-[var(--amber)]"
+                  <button type="button" className="text-[var(--brand)]"
                     onClick={() => setSelected(new Set(candidates.map((t) => t.id)))}>
                     Marcar todos
                   </button>
@@ -3354,7 +3429,7 @@ function AuthForm({ isFirstSetup, canRegister, onAuthed, intro }: {
     submit.mutate();
   };
 
-  const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3.5 py-3 text-base font-semibold outline-none focus:border-[var(--amber)]";
+  const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3.5 py-3 text-base font-semibold outline-none focus:border-[var(--brand)]";
   const labelCls = "block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]";
 
   return (
@@ -3520,9 +3595,9 @@ function CaixinhaGoalProgress({ grossCents, goalCents }: {
     <div className="mt-4 border-t border-[var(--border)] pt-3">
       <div className="flex items-baseline justify-between gap-2">
         <p className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
-          <Target size={13} className="text-[var(--amber)]" /> Objetivo/meta
+          <Target size={13} className="text-[var(--brand)]" /> Objetivo/meta
         </p>
-        <p className="num text-sm font-extrabold text-[var(--amber)]">
+        <p className="num text-sm font-extrabold text-[var(--brand)]">
           {fmtGoalPercent(grossCents, goalCents)}
         </p>
       </div>
@@ -3530,7 +3605,7 @@ function CaixinhaGoalProgress({ grossCents, goalCents }: {
         role="progressbar" aria-valuemin={0} aria-valuemax={100}
         aria-valuenow={Math.round(Math.min(100, Math.max(0, pct)))}
         aria-label={`Progresso do objetivo: ${fmtGoalPercent(grossCents, goalCents)}`}>
-        <div className="h-full rounded-full bg-[var(--amber)] transition-[width]"
+        <div className="bar-fill h-full rounded-full bg-gradient-to-r from-[var(--income)] to-[#2dd4bf]"
           style={{ width: `${Math.min(100, Math.max(0, pct))}%` }} />
       </div>
       <p className="mt-2 text-sm font-semibold">
@@ -3626,7 +3701,7 @@ function YearReviewPage({ onPickMonth }: { onPickMonth: (month: string) => void 
       <div className="flex flex-wrap items-center gap-3">
         <div>
           <h2 className="inline-flex items-center gap-2 text-xl font-black tracking-tight">
-            <CalendarRange size={22} className="text-[var(--amber)]" /> Ano em revista
+            <CalendarRange size={22} className="text-[var(--brand)]" /> Ano em revista
           </h2>
           <p className="text-sm text-[var(--dim)]">
             {data?.readOnly
@@ -3646,7 +3721,7 @@ function YearReviewPage({ onPickMonth }: { onPickMonth: (month: string) => void 
         </label>
       </div>
 
-      {query.isPending && <p className="py-16 text-center text-sm text-[var(--dim)]">Montando a revista do ano…</p>}
+      {query.isPending && <div className="mt-6"><PanelSkeleton label="Montando a revista do ano" /></div>}
       {query.error && (
         <div className="card mt-6 p-5 text-center">
           <p className="font-semibold">Não foi possível carregar o ano em revista.</p>
@@ -3658,9 +3733,9 @@ function YearReviewPage({ onPickMonth }: { onPickMonth: (month: string) => void 
 
       {data && (
         <>
-          <div className="hero-panel mt-6 overflow-hidden rounded-[calc(var(--radius)+8px)] shadow-lg">
-            <div className="px-4 py-6 sm:px-8 sm:py-7">
-              <p className="text-xs font-extrabold uppercase tracking-[0.16em] opacity-75">
+          <div className="hero-panel mt-6 overflow-hidden rounded-[calc(var(--radius)+10px)]">
+            <div className="px-5 py-7 sm:px-9 sm:py-9">
+              <p className="eyebrow opacity-75">
                 Saldo realizado de {data.year}
               </p>
               <p className="num mt-1 break-words text-4xl font-semibold leading-none min-[420px]:text-[2.6rem] sm:text-5xl">
@@ -3692,7 +3767,7 @@ function YearReviewPage({ onPickMonth }: { onPickMonth: (month: string) => void 
           <div className="mt-4 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
             <section aria-label="Melhor e pior mês" className="card min-w-0 p-4 sm:p-5">
               <h3 className="inline-flex items-center gap-2 text-base font-black tracking-tight">
-                <Trophy size={17} className="text-[var(--amber)]" /> Melhor e pior mês
+                <Trophy size={17} className="text-[var(--brand)]" /> Melhor e pior mês
               </h3>
               {data.bestMonth && data.worstMonth ? (
                 <div className="mt-3 space-y-3 text-sm">
@@ -3714,7 +3789,7 @@ function YearReviewPage({ onPickMonth }: { onPickMonth: (month: string) => void 
 
             <section aria-label="Categorias campeãs" className="card min-w-0 p-4 sm:p-5">
               <h3 className="inline-flex items-center gap-2 text-base font-black tracking-tight">
-                <Sparkles size={17} className="text-[var(--amber)]" /> Categorias campeãs
+                <Sparkles size={17} className="text-[var(--brand)]" /> Categorias campeãs
               </h3>
               <div className="mt-3 space-y-3 text-sm">
                 {data.championExpenseCategory && (
@@ -3747,7 +3822,7 @@ function YearReviewPage({ onPickMonth }: { onPickMonth: (month: string) => void 
 
             <section aria-label="Maior despesa do ano" className="card min-w-0 p-4 sm:p-5 md:col-span-2 xl:col-span-2">
               <h3 className="inline-flex items-center gap-2 text-base font-black tracking-tight">
-                <Receipt size={17} className="text-[var(--amber)]" /> Maior despesa do ano
+                <Receipt size={17} className="text-[var(--brand)]" /> Maior despesa do ano
               </h3>
               {data.biggestExpense ? (
                 <p className="mt-3 text-sm">
@@ -3778,9 +3853,9 @@ function YearReviewPage({ onPickMonth }: { onPickMonth: (month: string) => void 
                     aria-label={`${monthLabel(m.month)}: entrou ${fmt(m.receitas)}, saiu ${fmt(m.despesas)}, saldo ${fmt(m.saldo)}`}
                     className="flex min-w-0 flex-col items-center gap-1.5 rounded-lg px-0.5 pb-1 pt-2 hover:bg-[var(--surface-alt)]">
                     <span className="flex h-32 items-end gap-0.5 sm:gap-1">
-                      <span className="w-2 rounded-t bg-[var(--income)] sm:w-3"
+                      <span className="chart-bar w-2 bg-[var(--income)] sm:w-3"
                         style={{ height: `${Math.max(2, (m.receitas / maxBar) * 128)}px` }} />
-                      <span className="w-2 rounded-t bg-[var(--expense)] sm:w-3"
+                      <span className="chart-bar w-2 bg-[var(--expense)] sm:w-3"
                         style={{ height: `${Math.max(2, (m.despesas / maxBar) * 128)}px` }} />
                     </span>
                     <span className="text-[11px] font-extrabold capitalize text-[var(--dim)]">
@@ -3853,7 +3928,7 @@ function ReportDialog({ month, onClose }: { month: string; onClose: () => void }
       .map((c) => ({ name: c.name, totalCents: c.totalCents, count: c.count }))
     : (review.data?.topIncomeCategories ?? []);
   const optionCls = (active: boolean) =>
-    `flex-1 rounded-xl border px-3 py-3 text-left text-sm ${active ? "border-[var(--amber)] bg-[var(--surface-alt)]" : "border-[var(--border)]"}`;
+    `flex-1 rounded-xl border px-3 py-3 text-left text-sm ${active ? "border-[var(--brand)] bg-[var(--surface-alt)]" : "border-[var(--border)]"}`;
 
   const table = (title: string, rows: { name: string; totalCents: number; count: number }[]) => (
     <div className="print-block">
@@ -4065,12 +4140,12 @@ function QuickEntryDialog({ categories, suggestions, onClose, onReview }: {
             if (e.key === "Enter" && parsed?.amountCents) { e.preventDefault(); onReview(parsed); }
           }}
           placeholder="Ex.: mercado 230 cartão nubank"
-          className="mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-3 text-base font-semibold outline-none focus:border-[var(--amber)]" />
+          className="mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-3 text-base font-semibold outline-none focus:border-[var(--brand)]" />
       </label>
       <div className="mt-2 flex flex-wrap gap-1.5">
         {examples.map((ex) => (
           <button key={ex} type="button" onClick={() => setText(ex)}
-            className="rounded-full border border-[var(--border)] px-2.5 py-1.5 text-xs font-bold text-[var(--dim)] hover:border-[var(--amber)] hover:text-[var(--text)]">
+            className="rounded-full border border-[var(--border)] px-2.5 py-1.5 text-xs font-bold text-[var(--dim)] hover:border-[var(--brand)] hover:text-[var(--text)]">
             {ex}
           </button>
         ))}
@@ -4098,7 +4173,7 @@ function QuickEntryDialog({ categories, suggestions, onClose, onReview }: {
           {parsed.detected.length > 0 && (
             <div className="mt-2 flex flex-wrap gap-1.5">
               {parsed.detected.map((d) => (
-                <span key={d} className="inline-flex items-center gap-1 rounded-full bg-[var(--surface)] px-2 py-1 text-[11px] font-extrabold text-[var(--amber)]">
+                <span key={d} className="inline-flex items-center gap-1 rounded-full bg-[var(--surface)] px-2 py-1 text-[11px] font-extrabold text-[var(--brand)]">
                   <Sparkles size={11} /> {d}
                 </span>
               ))}
@@ -4147,7 +4222,7 @@ function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => void }) {
       <div className="flex flex-wrap items-center gap-3">
         <div>
           <h2 className="inline-flex items-center gap-2 text-xl font-black tracking-tight">
-            <PiggyBank size={22} className="text-[var(--amber)]" /> Caixinhas
+            <PiggyBank size={22} className="text-[var(--brand)]" /> Caixinhas
           </h2>
           <p className="text-sm text-[var(--dim)]">
             {readOnly
@@ -4161,7 +4236,7 @@ function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => void }) {
         </button>
       </div>
 
-      {query.isPending && <p className="py-16 text-center text-sm text-[var(--dim)]">Carregando suas caixinhas…</p>}
+      {query.isPending && <div className="mt-6"><PanelSkeleton label="Carregando suas caixinhas" /></div>}
       {query.error && (
         <div className="card mt-6 p-5 text-center">
           <p className="font-semibold">Não foi possível carregar as caixinhas.</p>
@@ -4173,11 +4248,11 @@ function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => void }) {
 
       {data && (
         <>
-          <div className="hero-panel mt-6 overflow-hidden rounded-[calc(var(--radius)+8px)] shadow-lg">
-            <div className="px-4 py-6 sm:px-8 sm:py-7">
+          <div className="hero-panel mt-6 overflow-hidden rounded-[calc(var(--radius)+10px)]">
+            <div className="px-5 py-7 sm:px-9 sm:py-9">
               <div className="flex flex-wrap items-start gap-x-8 gap-y-4">
                 <div>
-                  <p className="text-xs font-extrabold uppercase tracking-[0.16em] opacity-75">Total bruto nas caixinhas · estimativa de hoje</p>
+                  <p className="eyebrow opacity-75">Total bruto nas caixinhas · estimativa de hoje</p>
                   <p className="num mt-1 break-words text-4xl font-semibold leading-none min-[420px]:text-[2.6rem] sm:text-5xl">{fmt(data.totals.grossCents)}</p>
                   <p className="mt-2 text-sm font-semibold opacity-90">
                     líquido estimado {fmt(data.totals.netCents)}
@@ -4188,7 +4263,7 @@ function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => void }) {
                   </p>
                 </div>
                 <div className="grid w-full grid-cols-1 gap-3 min-[420px]:grid-cols-2 lg:ml-auto lg:w-auto">
-                  <div className="min-w-0 rounded-2xl bg-white/10 px-4 py-3 backdrop-blur-sm">
+                  <div className="min-w-0 rounded-2xl border border-white/10 bg-white/[0.07] px-4 py-3.5 backdrop-blur-sm">
                     <p className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wide opacity-80">
                       <Wallet size={13} /> Saldo acumulado do painel
                     </p>
@@ -4214,7 +4289,7 @@ function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => void }) {
           {data.caixinhas.length > 0 && (
             <section aria-label="Projeção das caixinhas" className="card mt-4 min-w-0 p-4 sm:p-5">
               <h3 className="inline-flex items-center gap-2 text-base font-black tracking-tight">
-                <TrendingUp size={17} className="text-[var(--amber)]" /> Projeção só com rendimento
+                <TrendingUp size={17} className="text-[var(--brand)]" /> Projeção só com rendimento
               </h3>
               <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
                 Sem aportes novos, mantendo o CDI de hoje e o percentual de cada caixinha.
@@ -4240,7 +4315,7 @@ function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => void }) {
           {data.realYieldTotals && (
             <section aria-label="Rendimento real das caixinhas" className="card mt-4 min-w-0 p-4 sm:p-5">
               <h3 className="inline-flex items-center gap-2 text-base font-black tracking-tight">
-                <TrendingUp size={17} className="text-[var(--amber)]" /> Rendimento real (acima da inflação)
+                <TrendingUp size={17} className="text-[var(--brand)]" /> Rendimento real (acima da inflação)
               </h3>
               <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
                 IPCA acumulado de 12 meses: <span className="num font-bold text-[var(--text)]">{fmtRate(data.ipca.rate12mPercent, 2)}</span>
@@ -4271,7 +4346,7 @@ function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => void }) {
                     −{fmt(data.realYieldTotals.inflationErosion12Cents)} em 12 meses
                   </p>
                 </div>
-                <div className="min-w-0 rounded-2xl bg-[var(--amber-soft)] px-3 py-3 text-center">
+                <div className="min-w-0 rounded-2xl bg-[var(--brand-soft)] px-3 py-3 text-center">
                   <p className="text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">Ganho real</p>
                   <p className={`num mt-1 break-words text-base font-semibold sm:text-xl ${data.realYieldTotals.realPercent < 0 ? "text-[var(--expense)]" : "text-[var(--income)]"}`}>
                     {data.realYieldTotals.realPercent >= 0 ? "+" : ""}{fmtRate(data.realYieldTotals.realPercent, 2)} a.a.
@@ -4291,7 +4366,7 @@ function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => void }) {
 
           {data.caixinhas.length === 0 ? (
             <div className="card mt-6 border-dashed p-8 text-center">
-              <PiggyBank size={32} className="mx-auto text-[var(--amber)]" />
+              <PiggyBank size={32} className="mx-auto text-[var(--brand)]" />
               <p className="mt-3 font-bold">Nenhuma caixinha ainda.</p>
               <p className="mx-auto mt-1 max-w-md text-sm text-[var(--dim)]">
                 {readOnly
@@ -4308,7 +4383,7 @@ function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => void }) {
               {data.caixinhas.map((c) => (
                 <article key={c.id} className="card flex min-w-0 flex-col p-4 sm:p-5">
                   <div className="flex items-start gap-2">
-                    <span className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-[var(--amber-soft)] text-[var(--amber)]">
+                    <span className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-[var(--brand-soft)] text-[var(--brand)]">
                       <PiggyBank size={20} />
                     </span>
                     <div className="min-w-0">
@@ -4319,7 +4394,7 @@ function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => void }) {
                     </div>
                     <div className="ml-auto flex shrink-0 gap-1">
                       <button type="button" onClick={() => openEdit(c)} aria-label={`Editar caixinha ${c.name}`}
-                        className="grid h-10 w-10 place-items-center rounded-full border border-[var(--border)] hover:border-[var(--amber)]">
+                        className="grid h-10 w-10 place-items-center rounded-full border border-[var(--border)] hover:border-[var(--brand)]">
                         <Pencil size={15} />
                       </button>
                       <button type="button" onClick={() => openDelete(c)} aria-label={`Excluir caixinha ${c.name}`}
@@ -4499,7 +4574,7 @@ function CaixinhaForm({ editing, onClose, onSaved }: {
     save.mutate();
   };
 
-  const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--amber)]";
+  const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--brand)]";
   const labelCls = "block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]";
 
   return (
@@ -4698,7 +4773,7 @@ function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
     <div className="space-y-6">
       <section aria-label="Registros e acessos" className="card min-w-0 p-4 sm:p-5">
         <div className="flex items-center gap-2">
-          <ShieldCheck size={18} className="text-[var(--amber)]" />
+          <ShieldCheck size={18} className="text-[var(--brand)]" />
           <h2 className="text-lg font-black tracking-tight">Registros e acessos</h2>
           <span className="num ml-auto text-xs font-semibold text-[var(--dim)]">
             {data.users.length} de {data.maxUsers} conta{data.maxUsers === 1 ? "" : "s"}
@@ -4726,7 +4801,7 @@ function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
             <input {...FIELDS.adminUpdateRegistration.maxUsers} aria-label="Limite de contas"
               value={maxUsers}
               onChange={(e) => setMaxUsers(Math.max(1, Number(e.target.value) || 1))}
-              className="num mt-1 w-28 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-base font-semibold text-[var(--text)] outline-none focus:border-[var(--amber)]" />
+              className="num mt-1 w-28 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-base font-semibold text-[var(--text)] outline-none focus:border-[var(--brand)]" />
           </label>
           <button type="button" disabled={busy} onClick={() => saveSettings.mutate()}
             className="rounded-full bg-[var(--accent)] px-5 py-3 text-sm font-black text-[var(--on-accent)] disabled:opacity-60">
@@ -4742,7 +4817,7 @@ function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
 
       <section aria-label="Usuários" className="card min-w-0 p-4 sm:p-5">
         <div className="flex items-center gap-2">
-          <Users size={18} className="text-[var(--amber)]" />
+          <Users size={18} className="text-[var(--brand)]" />
           <h2 className="text-lg font-black tracking-tight">Usuários</h2>
         </div>
         {error && <p role="alert" className="mt-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
@@ -4753,7 +4828,7 @@ function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
                 <p className="flex flex-wrap items-center gap-2 text-sm font-black">
                   <span className="break-words">{u.name}</span>
                   {u.id === user?.id && <span className="text-[11px] font-extrabold text-[var(--dim)]">(você)</span>}
-                  <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${u.role === "admin" ? "bg-[var(--amber-soft)] text-[var(--warn)]" : "bg-[var(--surface-alt)] text-[var(--dim)]"}`}>
+                  <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${u.role === "admin" ? "bg-[var(--brand-soft)] text-[var(--brand)]" : "bg-[var(--surface-alt)] text-[var(--dim)]"}`}>
                     {u.role === "admin" ? "admin" : "usuário"}
                   </span>
                   {u.suspended && (
@@ -4771,7 +4846,7 @@ function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
                     <button type="button" disabled={busy}
                       onClick={() => setRole.mutate({ userId: u.id, role: u.role === "admin" ? "user" : "admin" })}
                       aria-label={u.role === "admin" ? `Rebaixar ${u.name} para usuário` : `Promover ${u.name} a admin`}
-                      className="rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold hover:border-[var(--amber)] disabled:opacity-60">
+                      className="rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold hover:border-[var(--brand)] disabled:opacity-60">
                       {u.role === "admin" ? "Rebaixar" : "Promover a admin"}
                     </button>
                     <button type="button" disabled={busy}
@@ -4827,7 +4902,9 @@ export function App() {
   if (auth.isPending) {
     return (
       <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
-        <p className="py-24 text-center text-sm text-[var(--dim)]">Carregando…</p>
+        <div className="mx-auto w-full max-w-[88rem] px-3 pt-8 sm:px-6">
+          <PanelSkeleton label="Carregando o painel" />
+        </div>
       </div>
     );
   }
