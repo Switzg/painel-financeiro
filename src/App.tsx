@@ -3997,7 +3997,7 @@ function AuthScreen({ isFirstSetup, canRegister, onAuthed }: {
           <p className="mt-2 text-sm opacity-90">
             {isFirstSetup
               ? "Primeira configuração: crie a conta do administrador. Os lançamentos que já existem passam para ela."
-              : "Entre para lançar, editar e exportar. A visualização do painel é pública, sem login."}
+              : "Entre para ver e lançar. Sem login, ninguém vê seus dados."}
           </p>
         </section>
 
@@ -6113,6 +6113,7 @@ const AUDIT_LABELS: Record<string, string> = {
   usuario_papel: "Papel de usuário alterado",
   usuario_suspenso: "Usuário suspenso", usuario_reativado: "Usuário reativado",
   visao_publica_mascara: "Máscara da visão pública",
+  visao_publica: "Visão pública ligada/desligada",
   backup_conectar_inicio: "Backup: conexão iniciada",
   backup_desconectado: "Backup desconectado",
   backup_senha_definida: "Senha do backup definida",
@@ -6165,6 +6166,17 @@ function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
       showNotice(masked
         ? "Valores mascarados na visão pública (visitante vê •••)."
         : "Valores visíveis na visão pública de novo.");
+    },
+    onError: fail,
+  });
+  const setPublicView = useMutation({
+    mutationFn: (enabled: boolean) => api.adminSetPublicView({ token, enabled }),
+    onSuccess: (_r, enabled) => {
+      setError(""); refresh();
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      showNotice(enabled
+        ? "Visão pública ligada: visitante vê o painel somente leitura."
+        : "Visão pública desligada: só entra quem tem login.");
     },
     onError: fail,
   });
@@ -6294,11 +6306,25 @@ function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
           <h2 className="text-lg font-black tracking-tight">Visão pública</h2>
         </div>
         <p className="mt-1 text-sm text-[var(--dim)]">
-          Quem abre o link sem entrar vê o painel somente leitura. Com a máscara
-          ligada, o visitante vê ••• no lugar dos valores (o servidor nem envia
-          os números); logado, você vê tudo normal.
+          Desligada (padrão), ninguém vê nada sem login. Ligada, quem abre o
+          link sem entrar vê o painel somente leitura; com a máscara, o
+          visitante vê ••• no lugar dos valores. Logado, você vê tudo normal.
         </p>
         <label className="mt-4 flex w-full max-w-full cursor-pointer items-center gap-3 rounded-xl bg-[var(--surface-alt)] px-4 py-3">
+          <input type="checkbox" checked={data.publicViewEnabled}
+            disabled={setPublicView.isPending}
+            onChange={(e) => setPublicView.mutate(e.target.checked)}
+            aria-label="Ligar a visão pública" className="h-5 w-5 shrink-0 accent-[#D97706]" />
+          <span className="min-w-0 flex-1 break-words text-sm font-black">
+            {data.publicViewEnabled ? "Visão pública ligada" : "Visão pública desligada"}
+            <span className="block text-xs font-semibold text-[var(--dim)]">
+              {data.publicViewEnabled
+                ? "Visitante sem login vê o painel somente leitura."
+                : "Sem login, ninguém vê o painel. É o modo seguro."}
+            </span>
+          </span>
+        </label>
+        <label className="mt-2 flex w-full max-w-full cursor-pointer items-center gap-3 rounded-xl bg-[var(--surface-alt)] px-4 py-3">
           <input type="checkbox" checked={data.publicMaskValues}
             disabled={setMask.isPending}
             onChange={(e) => setMask.mutate(e.target.checked)}
@@ -6428,9 +6454,15 @@ export function App() {
     return <ErrorScreen kind="carregamento" onRetry={() => auth.refetch()} />;
   }
 
-  const { user, isFirstSetup, canRegister } = auth.data;
+  const { user, isFirstSetup, canRegister, publicViewEnabled } = auth.data;
   if (isFirstSetup) {
     return <AuthScreen isFirstSetup canRegister={canRegister} onAuthed={onAuthed} />;
+  }
+
+  // Visão pública desligada e sem sessão: tela de login limpa,
+  // sem nenhum dado do painel.
+  if (!user && !publicViewEnabled) {
+    return <AuthScreen isFirstSetup={false} canRegister={canRegister} onAuthed={onAuthed} />;
   }
 
   // Token guardado mas inválido/expirado: trata como visitante.
