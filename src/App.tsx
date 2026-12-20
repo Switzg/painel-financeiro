@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, type F
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDownRight, ArrowUpRight, Bell, CalendarClock, CalendarRange, Check, ChevronLeft, ChevronRight,
-  CreditCard, Download, Eye, EyeOff, FileText, Gauge, Landmark, Lock, LogOut, Pencil, PiggyBank,
+  Cloud, CreditCard, Download, Eye, EyeOff, FileText, Gauge, Landmark, Lock, LogOut, Pencil, PiggyBank,
   Layers, Plus, Printer, Receipt, Repeat, Search, Sparkles, Trophy, Zap,
   LayoutGrid, ShieldCheck, SlidersHorizontal, Target, Trash2, TrendingDown, TrendingUp,
   Upload, UserPlus, Users, Wallet, X,
@@ -222,6 +222,22 @@ function Panel() {
     setNotice(msg);
     window.setTimeout(() => setNotice(""), 4200);
   };
+
+  // Retorno da autorização do OneDrive (?onedrive=conectado|erro):
+  // avisa, abre o painel admin e limpa o parâmetro da URL.
+  useEffect(() => {
+    const param = new URLSearchParams(window.location.search).get("onedrive");
+    if (!param) return;
+    window.history.replaceState(null, "", window.location.pathname);
+    if (param === "conectado") {
+      showNotice("OneDrive conectado. Defina a senha de backup para ativar.");
+      if (user?.role === "admin") setView("admin");
+    } else {
+      showNotice("Não foi possível conectar o OneDrive. Tente de novo no painel admin.");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
 
   const toggleStatus = useMutation({
     mutationFn: (tx: Tx) => api.setTransactionStatus({ token, id: tx.id, status: tx.status === "pago" ? "pendente" : "pago" }),
@@ -4915,6 +4931,259 @@ function CaixinhaDeleteConfirm({ caixinha, onClose, onDone }: {
   );
 }
 
+/* ---------------- Backup automático no OneDrive ----------------
+   Só o administrador vê e usa. O arquivo semanal vai criptografado
+   para a pasta do aplicativo no OneDrive (Apps > Painel Financeiro >
+   backups), guardando os 12 mais recentes. A senha de backup é a que
+   abre os arquivos na restauração: se esquecer, os backups antigos
+   ficam ilegíveis. */
+
+function BackupSection({ showNotice }: { showNotice: (m: string) => void }) {
+  const { token, user } = useAuth();
+  const queryClient = useQueryClient();
+  const [error, setError] = useState("");
+  const [password, setPassword] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [restorePassword, setRestorePassword] = useState("");
+  const [restoreFile, setRestoreFile] = useState<{ name: string; content: string } | null>(null);
+  const [confirmRestore, setConfirmRestore] = useState(false);
+
+  const status = useQuery({
+    queryKey: ["backup", user?.id],
+    queryFn: () => api.backupStatus({ token }),
+  });
+  const data = status.data;
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ["backup"] });
+  const fail = (e: unknown) => setError(e instanceof Error ? e.message : "Não foi possível concluir.");
+  const done = (msg: string) => { setError(""); refresh(); showNotice(msg); };
+
+  const connect = useMutation({
+    mutationFn: () => api.backupConnectStart({ token }),
+    onSuccess: (r) => { window.location.href = r.authorizeUrl; },
+    onError: fail,
+  });
+  const disconnect = useMutation({
+    mutationFn: () => api.backupDisconnect({ token }),
+    onSuccess: () => done("OneDrive desconectado."),
+    onError: fail,
+  });
+  const setPasswordMutation = useMutation({
+    mutationFn: (reset: boolean) => api.backupSetPassword({
+      token, password,
+      currentPassword: currentPassword || undefined,
+      reset: reset || undefined,
+    }),
+    onSuccess: () => {
+      setPassword(""); setCurrentPassword("");
+      done("Senha de backup salva. Guarde-a bem: sem ela, os arquivos não abrem.");
+    },
+    onError: fail,
+  });
+  const backupNow = useMutation({
+    mutationFn: () => api.backupNow({ token }),
+    onSuccess: (r) => done(`Backup enviado ao OneDrive: ${r.fileName}`),
+    onError: fail,
+  });
+  const download = useMutation({
+    mutationFn: () => api.backupDownload({ token }),
+    onSuccess: (r) => {
+      const blob = new Blob([r.content], { type: "application/octet-stream" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = r.fileName; a.click();
+      URL.revokeObjectURL(url);
+      done("Arquivo de backup baixado (criptografado).");
+    },
+    onError: fail,
+  });
+  const restore = useMutation({
+    mutationFn: () => api.backupRestore({
+      token,
+      fileContent: restoreFile?.content ?? "",
+      password: restorePassword,
+      confirm: true,
+    }),
+    onSuccess: (r) => {
+      setRestoreFile(null); setRestorePassword(""); setConfirmRestore(false);
+      queryClient.invalidateQueries();
+      done(`Backup restaurado: ${r.transactions} lançamentos, ${r.categories} categorias, ${r.caixinhas} caixinhas e ${r.cards} cartões.`);
+    },
+    onError: fail,
+  });
+
+  const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--brand)]";
+  const btnCls = "rounded-full bg-[var(--accent)] px-5 py-3 text-sm font-black text-[var(--on-accent)] disabled:opacity-60";
+  const btnGhostCls = "rounded-full border border-[var(--border)] px-4 py-2.5 text-xs font-extrabold hover:border-[var(--brand)] disabled:opacity-60";
+  const busy = connect.isPending || disconnect.isPending || setPasswordMutation.isPending
+    || backupNow.isPending || download.isPending || restore.isPending;
+
+  return (
+    <section aria-label="Backup automático no OneDrive" className="card min-w-0 p-4 sm:p-5">
+      <div className="flex items-center gap-2">
+        <Cloud size={18} className="text-[var(--brand)]" />
+        <h2 className="text-lg font-black tracking-tight">Backup automático no OneDrive</h2>
+        {data?.connected && (
+          <span className="ml-auto rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--brand)]">
+            conectado
+          </span>
+        )}
+      </div>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Toda semana (domingo de madrugada) o painel envia uma cópia completa dos seus dados,
+        criptografada com a sua senha de backup, para a pasta do aplicativo no seu OneDrive
+        (Apps → Painel Financeiro → backups), guardando os {data?.retention ?? 12} mais recentes.
+        O painel só enxerga essa pasta, nunca o restante do seu OneDrive.
+      </p>
+
+      {status.isPending && <p className="mt-3 text-sm text-[var(--dim)]">Carregando o status do backup…</p>}
+      {status.error && (
+        <ErrorCard title="Não foi possível carregar o status do backup." onRetry={() => status.refetch()} />
+      )}
+      {error && <p role="alert" className="mt-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+
+      {data && (
+        <div className="mt-4 space-y-5">
+          {(!data.clientConfigured || !data.serverKeyConfigured || !data.cronConfigured) && (
+            <p className="rounded-lg bg-[var(--amber-soft)] px-3 py-2.5 text-xs font-bold text-[var(--warn)]">
+              Configuração do servidor incompleta:
+              {!data.clientConfigured && " faltam as credenciais do aplicativo Microsoft (ONEDRIVE_CLIENT_ID/SECRET);"}
+              {!data.serverKeyConfigured && " falta a chave de criptografia (BACKUP_ENCRYPTION_KEY);"}
+              {!data.cronConfigured && " falta o segredo do agendamento (CRON_SECRET);"}
+              {" "}veja o guia de configuração no README do projeto.
+            </p>
+          )}
+
+          <div className="flex flex-wrap items-center gap-3">
+            {data.connected ? (
+              <>
+                <p className="text-sm font-bold">
+                  {data.accountName ?? "Conta Microsoft"}
+                  {data.connectedAt && (
+                    <span className="block text-xs font-semibold text-[var(--dim)]">
+                      conectado em {new Date(data.connectedAt).toLocaleDateString("pt-BR")}
+                    </span>
+                  )}
+                </p>
+                <button type="button" disabled={busy} onClick={() => disconnect.mutate()} className={btnGhostCls}>
+                  Desconectar
+                </button>
+              </>
+            ) : (
+              <button type="button" disabled={busy || !data.clientConfigured}
+                onClick={() => connect.mutate()} className={btnCls}>
+                {connect.isPending ? "Abrindo a Microsoft…" : "Conectar OneDrive"}
+              </button>
+            )}
+            <p className="text-xs font-semibold text-[var(--dim)]">
+              {data.lastBackupAt
+                ? `Último backup: ${new Date(data.lastBackupAt).toLocaleString("pt-BR")}` +
+                  (data.lastBackupStatus === "ok" && data.lastBackupFile ? ` (${data.lastBackupFile})` : "") +
+                  (data.lastBackupStatus === "erro" ? ` — falhou: ${data.lastBackupError ?? ""}` : "") +
+                  (data.lastBackupStatus === "ignorado" ? ` — ignorado: ${data.lastBackupError ?? ""}` : "")
+                : "Nenhum backup feito ainda."}
+            </p>
+          </div>
+
+          <div>
+            <h3 className="text-sm font-black">
+              Senha de backup {data.passwordSet ? "(já definida)" : "(ainda não definida)"}
+            </h3>
+            <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
+              É a senha que abre os arquivos de backup na restauração. Guarde-a fora do painel:
+              se esquecer, os backups antigos ficam ilegíveis.
+            </p>
+            <div className="mt-2 flex flex-wrap items-end gap-3">
+              {data.passwordSet && (
+                <label className="block min-w-44 flex-1 text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
+                  Senha atual
+                  <input type="password" autoComplete="current-password" value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)} className={inputCls} />
+                </label>
+              )}
+              <label className="block min-w-44 flex-1 text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
+                {data.passwordSet ? "Nova senha (mín. 10 caracteres)" : "Senha (mín. 10 caracteres)"}
+                <input type="password" autoComplete="new-password" value={password}
+                  onChange={(e) => setPassword(e.target.value)} className={inputCls} />
+              </label>
+              <button type="button" disabled={busy || password.length < 10}
+                onClick={() => setPasswordMutation.mutate(false)} className={btnCls}>
+                {data.passwordSet ? "Trocar senha" : "Definir senha"}
+              </button>
+            </div>
+            {data.passwordSet && (
+              <button type="button" disabled={busy || password.length < 10}
+                onClick={() => {
+                  if (window.confirm("Redefinir sem a senha atual gera uma chave nova: os backups antigos ficam ilegíveis. Continuar?")) {
+                    setPasswordMutation.mutate(true);
+                  }
+                }}
+                className="mt-2 text-xs font-extrabold text-[var(--expense)] underline">
+                Esqueci a senha: redefinir (backups antigos deixam de abrir)
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap gap-3">
+            <button type="button" disabled={busy || !data.connected || !data.passwordSet}
+              onClick={() => backupNow.mutate()} className={btnCls}>
+              {backupNow.isPending ? "Enviando…" : "Fazer backup agora"}
+            </button>
+            <button type="button" disabled={busy || !data.passwordSet}
+              onClick={() => download.mutate()} className={btnGhostCls}>
+              Baixar arquivo de backup
+            </button>
+          </div>
+
+          <div>
+            <h3 className="text-sm font-black">Restaurar um backup</h3>
+            <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
+              Escolha um arquivo painel-backup-AAAA-MM-DD.json.enc do OneDrive e informe a senha
+              de backup da época dele. A restauração substitui lançamentos, categorias,
+              orçamentos, caixinhas e cartões atuais pelos do arquivo.
+            </p>
+            <div className="mt-2 flex flex-wrap items-end gap-3">
+              <label className="block min-w-52 flex-1 text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
+                Arquivo de backup
+                <input type="file" accept=".enc,.json" className={inputCls}
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) { setRestoreFile(null); return; }
+                    if (file.size > 3_500_000) { setError("Arquivo de backup grande demais."); return; }
+                    setRestoreFile({ name: file.name, content: await file.text() });
+                  }} />
+              </label>
+              <label className="block min-w-44 flex-1 text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
+                Senha de backup
+                <input type="password" autoComplete="off" value={restorePassword}
+                  onChange={(e) => setRestorePassword(e.target.value)} className={inputCls} />
+              </label>
+            </div>
+            {restoreFile && (
+              <label className="mt-3 flex cursor-pointer items-start gap-3 rounded-xl bg-[var(--surface-alt)] px-4 py-3">
+                <input type="checkbox" checked={confirmRestore}
+                  onChange={(e) => setConfirmRestore(e.target.checked)}
+                  aria-label="Confirmar restauração" className="mt-0.5 h-5 w-5 accent-[#D97706]" />
+                <span className="text-sm font-black">
+                  Substituir os dados atuais pelos de {restoreFile.name}
+                  <span className="block text-xs font-semibold text-[var(--dim)]">
+                    Lançamentos, categorias, orçamentos, caixinhas e cartões atuais serão apagados e trocados pelos do backup. Não dá para desfazer.
+                  </span>
+                </span>
+              </label>
+            )}
+            <button type="button"
+              disabled={busy || !restoreFile || !restorePassword || !confirmRestore}
+              onClick={() => restore.mutate()}
+              className="mt-3 rounded-full bg-[var(--expense)] px-5 py-3 text-sm font-black text-white disabled:opacity-60">
+              {restore.isPending ? "Restaurando…" : "Restaurar backup"}
+            </button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
 function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
   const { token, user } = useAuth();
   const queryClient = useQueryClient();
@@ -5066,6 +5335,8 @@ function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
           Cada conta enxerga apenas os próprios lançamentos, categorias e orçamentos. Suspender encerra as sessões da conta na hora.
         </p>
       </section>
+
+      <BackupSection showNotice={showNotice} />
     </div>
   );
 }

@@ -344,6 +344,25 @@ export type StatementRowOut = {
   matched: { id: number; date: string; description: string; score: number } | null;
 };
 
+/** Status do backup automático no OneDrive (só admin enxerga). */
+export type BackupStatusOut = {
+  /** Credenciais do aplicativo Microsoft cadastradas no servidor. */
+  clientConfigured: boolean;
+  serverKeyConfigured: boolean;
+  cronConfigured: boolean;
+  redirectUri: string;
+  connected: boolean;
+  accountName: string | null;
+  connectedAt: string | null;
+  passwordSet: boolean;
+  passwordSetAt: string | null;
+  lastBackupAt: string | null;
+  lastBackupFile: string | null;
+  lastBackupStatus: string | null;
+  lastBackupError: string | null;
+  retention: number;
+};
+
 /** Mapa ação -> { args, result }, espelhando o servidor em api/index.ts. */
 export interface Actions {
   getAuthState: {
@@ -381,6 +400,34 @@ export interface Actions {
   adminSetUserSuspended: {
     args: { token: string; userId: number; suspended: boolean };
     result: { ok: boolean };
+  };
+  backupStatus: { args: { token: string }; result: BackupStatusOut };
+  backupConnectStart: {
+    args: { token: string };
+    result: { authorizeUrl: string };
+  };
+  backupDisconnect: { args: { token: string }; result: { ok: boolean } };
+  backupSetPassword: {
+    args: {
+      token: string; password: string;
+      currentPassword?: string; reset?: boolean;
+    };
+    result: { ok: boolean; newKey: boolean };
+  };
+  backupNow: {
+    args: { token: string };
+    result: { ok: boolean; fileName: string; sizeBytes: number; deletedOld: number };
+  };
+  backupDownload: {
+    args: { token: string };
+    result: { fileName: string; content: string };
+  };
+  backupRestore: {
+    args: { token: string; fileContent: string; password: string; confirm: true };
+    result: {
+      ok: boolean; transactions: number; categories: number;
+      caixinhas: number; cards: number;
+    };
   };
   getDashboard: { args: { token?: string; month: string }; result: DashboardOut };
   getYearReview: { args: { token?: string; year: number }; result: YearReviewOut };
