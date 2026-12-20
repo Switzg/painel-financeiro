@@ -421,7 +421,7 @@ function Panel() {
                   <span className="num text-xs text-[var(--dim)]">
                     {filteredTx.length}{hasFilters ? ` de ${data.summary.count}` : ""} no mês
                   </span>
-                  <div className="ml-auto flex rounded-full border border-[var(--border)] bg-[var(--surface)] p-0.5 text-xs font-bold">
+                  <div className="seg ml-auto flex rounded-full border border-[var(--border)] bg-[var(--surface)] p-0.5 text-xs font-bold">
                     {(["todos", "receita", "despesa"] as const).map((f) => (
                       <button key={f} type="button" onClick={() => { setTypeFilter(f); resetHistory(); }} aria-pressed={typeFilter === f}
                         className={`rounded-full px-2.5 py-1.5 sm:px-3 ${typeFilter === f ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--dim)]"}`}>
@@ -445,7 +445,7 @@ function Panel() {
                   <span className="inline-flex items-center gap-1 text-xs font-bold text-[var(--dim)]">
                     <SlidersHorizontal size={13} /> Filtrar
                   </span>
-                  <div className="flex rounded-full border border-[var(--border)] bg-[var(--surface)] p-0.5 text-xs font-bold">
+                  <div className="seg flex rounded-full border border-[var(--border)] bg-[var(--surface)] p-0.5 text-xs font-bold">
                     {([["todos", "Pagos e pendentes"], ["pago", "Pagos"], ["pendente", "Pendentes"]] as const).map(([f, label]) => (
                       <button key={f} type="button" onClick={() => { setStatusFilter(f); resetHistory(); }} aria-pressed={statusFilter === f}
                         className={`rounded-full px-2.5 py-1.5 ${statusFilter === f ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--dim)]"}`}>
@@ -1785,7 +1785,7 @@ function CategoryChart({ data, onPickCategory }: { data: Dashboard; onPickCatego
     <section aria-label="Totais por categoria" className="card min-w-0 p-4 sm:p-5">
       <div className="flex items-center gap-2">
         <h2 className="text-base font-black tracking-tight">Por categoria</h2>
-        <div className="ml-auto flex rounded-full border border-[var(--border)] p-0.5 text-xs font-bold">
+        <div className="seg ml-auto flex rounded-full border border-[var(--border)] p-0.5 text-xs font-bold">
           {(["despesa", "receita"] as const).map((k) => (
             <button key={k} type="button" onClick={() => setKind(k)} aria-pressed={kind === k}
               className={`rounded-full px-3 py-1.5 ${kind === k ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--dim)]"}`}>
@@ -1958,7 +1958,7 @@ function PaymentMethodCard({ data, month }: { data: Dashboard; month: string }) 
         <h2 className="inline-flex items-center gap-2 text-base font-black tracking-tight">
           <Wallet size={17} className="text-[var(--brand)]" /> Por forma de pagamento
         </h2>
-        <div className="ml-auto flex rounded-full border border-[var(--border)] p-0.5 text-xs font-bold">
+        <div className="seg ml-auto flex rounded-full border border-[var(--border)] p-0.5 text-xs font-bold">
           {(["despesa", "receita"] as const).map((k) => (
             <button key={k} type="button" onClick={() => setKind(k)} aria-pressed={kind === k}
               className={`rounded-full px-3 py-1.5 ${kind === k ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--dim)]"}`}>
