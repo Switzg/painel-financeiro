@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { db, ensureSchema } from "./db.js";
+import { richTextPlain, sanitizeRichHtml } from "./richText.js";
 import {
   disconnectOneDrive, downloadBackup, getBackupStatus, restoreBackup,
   runBackup, setBackupPassword, startOneDriveConnect,
@@ -2477,6 +2478,28 @@ function bannerOut(r: Record<string, unknown>) {
   };
 }
 
+/** Registra visualização/clique único por conta e devolve o total de
+    contas distintas. Recarregar não conta de novo (PK da tabela). */
+async function trackEngagement(
+  kind: "news" | "banner", itemId: number, userId: number,
+  action: "view" | "click",
+): Promise<number> {
+  await exec(
+    `INSERT OR IGNORE INTO content_engagement
+       (kind, item_id, user_id, action, created_at) VALUES (?, ?, ?, ?, ?)`,
+    [kind, itemId, userId, action, Date.now()],
+  );
+  const total = await count(
+    `SELECT count(*) AS n FROM content_engagement
+     WHERE kind = ? AND item_id = ? AND action = ?`,
+    [kind, itemId, action],
+  );
+  const table = kind === "news" ? "news" : "banners";
+  const column = action === "view" ? "views" : "clicks";
+  await exec(`UPDATE ${table} SET ${column} = ? WHERE id = ?`, [total, itemId]);
+  return total;
+}
+
 const REPORT_STATUSES = ["pendente", "em_analise", "resolvida", "rejeitada"] as const;
 type ReportStatus = (typeof REPORT_STATUSES)[number];
 
@@ -2585,6 +2608,7 @@ async function deleteUserCascade(target: UserRow) {
     stmt("DELETE FROM passkey_credentials WHERE user_id = ?"),
     stmt("DELETE FROM webauthn_challenges WHERE user_id = ?"),
     stmt("DELETE FROM notifications WHERE user_id = ?"),
+    stmt("DELETE FROM content_engagement WHERE user_id = ?"),
     stmt("DELETE FROM user_goals WHERE user_id = ?"),
     stmt("DELETE FROM user_preferences WHERE user_id = ?"),
     stmt("DELETE FROM subscription_payments WHERE user_id = ?"),
@@ -7017,13 +7041,13 @@ export const actions: Record<string, Handler> = {
     async (args) => {
       const user = await requireUser(args.token);
       const rows = await query(
-        `UPDATE news SET views = views + 1
-         WHERE id = ? AND (published = 1 OR ? = 'admin')
-         RETURNING *`,
+        `SELECT * FROM news
+         WHERE id = ? AND (published = 1 OR ? = 'admin')`,
         [args.id, user.role], newsOut,
       );
       const item = rows[0];
       if (!item) throw new Error("Notícia não encontrada.");
+      item.views = await trackEngagement("news", item.id, user.id, "view");
       if (item.authorId) {
         const author = await queryOne(
           "SELECT name FROM users WHERE id = ?", [item.authorId],
@@ -7055,7 +7079,7 @@ export const actions: Record<string, Handler> = {
       id: z.number().int().positive().nullable().optional(),
       title: z.string().trim().min(3, "Informe o título da notícia.").max(160),
       summary: z.string().trim().max(300).optional(),
-      body: z.string().trim().min(1, "Escreva o texto da notícia.").max(20000),
+      body: z.string().trim().min(1, "Escreva o texto da notícia.").max(60000),
       category: z.string().trim().max(60).optional(),
       imageUrl: z.string().trim().max(500).nullable().optional(),
       published: z.boolean().default(false),
@@ -7064,6 +7088,10 @@ export const actions: Record<string, Handler> = {
     async (args, ctx) => {
       const admin = await requireAdmin(args.token);
       const imageUrl = cleanUrl(args.imageUrl, "Imagem da notícia");
+      const body = sanitizeRichHtml(args.body);
+      if (!richTextPlain(body)) {
+        throw new Error("Escreva o texto da notícia.");
+      }
       const summary = args.summary?.trim() ?? "";
       const category = args.category?.trim() || "geral";
       const now = Date.now();
@@ -7080,7 +7108,7 @@ export const actions: Record<string, Handler> = {
           `UPDATE news SET title = ?, summary = ?, body = ?, category = ?,
                   image_url = ?, published = ?, featured = ?, updated_at = ?
            WHERE id = ?`,
-          [args.title, summary, args.body, category, imageUrl,
+          [args.title, summary, body, category, imageUrl,
            args.published ? 1 : 0, args.featured ? 1 : 0, now, args.id],
         );
         id = args.id;
@@ -7090,7 +7118,7 @@ export const actions: Record<string, Handler> = {
              (title, summary, body, category, image_url, published,
               featured, views, author_id, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?) RETURNING id`,
-          [args.title, summary, args.body, category, imageUrl,
+          [args.title, summary, body, category, imageUrl,
            args.published ? 1 : 0, args.featured ? 1 : 0, admin.id, now, now],
           (r) => num(r.id),
         );
@@ -7117,6 +7145,10 @@ export const actions: Record<string, Handler> = {
     z.object({ token: tokenField, id: z.number().int().positive() }),
     async (args, ctx) => {
       const admin = await requireAdmin(args.token);
+      await exec(
+        "DELETE FROM content_engagement WHERE kind = 'news' AND item_id = ?",
+        [args.id],
+      );
       const rows = await query(
         "DELETE FROM news WHERE id = ? RETURNING title", [args.id],
         (r) => String(r.title),
@@ -7147,15 +7179,14 @@ export const actions: Record<string, Handler> = {
       kind: z.enum(["view", "click"]),
     }),
     async (args) => {
-      await requireUser(args.token);
-      const column = args.kind === "view" ? "views" : "clicks";
+      const user = await requireUser(args.token);
       const rows = await query(
-        `UPDATE banners SET ${column} = ${column} + 1
-         WHERE id = ? AND active = 1 RETURNING id`,
+        "SELECT id FROM banners WHERE id = ? AND active = 1",
         [args.id], (r) => num(r.id),
       );
       if (rows.length === 0) throw new Error("Banner não encontrado.");
-      return { ok: true };
+      const total = await trackEngagement("banner", args.id, user.id, args.kind);
+      return { ok: true, total };
     },
   ),
 
@@ -7223,6 +7254,10 @@ export const actions: Record<string, Handler> = {
     z.object({ token: tokenField, id: z.number().int().positive() }),
     async (args, ctx) => {
       const admin = await requireAdmin(args.token);
+      await exec(
+        "DELETE FROM content_engagement WHERE kind = 'banner' AND item_id = ?",
+        [args.id],
+      );
       const rows = await query(
         "DELETE FROM banners WHERE id = ? RETURNING title", [args.id],
         (r) => String(r.title),

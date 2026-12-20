@@ -460,6 +460,19 @@ const SCHEMA_STATEMENTS = [
     created_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_sub_payments_user ON subscription_payments(user_id, created_at DESC)`,
+  // ---- Schema v11: visualizações/cliques únicos por conta. ----
+  // Uma linha por (tipo, item, conta, ação): recarregar a página não
+  // conta de novo; o contador é o nº de contas distintas.
+  `CREATE TABLE IF NOT EXISTS content_engagement (
+    kind TEXT NOT NULL CHECK (kind IN ('news', 'banner')),
+    item_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    action TEXT NOT NULL CHECK (action IN ('view', 'click')),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (kind, item_id, user_id, action)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_content_engagement_item
+     ON content_engagement(kind, item_id, action)`,
 ];
 
 // Colunas acrescentadas depois da primeira versão: em bancos que já
@@ -635,6 +648,11 @@ async function finishSchemaSetup() {
       // Prioridade de suporte dos planos padrão já existentes.
       "UPDATE plans SET support_priority = 'media' WHERE lower(name) = 'pro' AND support_priority = 'baixa'",
       "UPDATE plans SET support_priority = 'alta' WHERE lower(name) = 'business' AND support_priority = 'baixa'",
+      // Contadores antigos contavam cada recarregamento; a partir da
+      // v11 valem só contas distintas (content_engagement), então os
+      // números legados são zerados uma vez para não inflar.
+      "UPDATE news SET views = (SELECT count(*) FROM content_engagement e WHERE e.kind = 'news' AND e.item_id = news.id AND e.action = 'view')",
+      "UPDATE banners SET views = (SELECT count(*) FROM content_engagement e WHERE e.kind = 'banner' AND e.item_id = banners.id AND e.action = 'view'), clicks = (SELECT count(*) FROM content_engagement e WHERE e.kind = 'banner' AND e.item_id = banners.id AND e.action = 'click')",
       `INSERT INTO app_settings (key, value) VALUES ('${SCHEMA_MARKER}', '1')
        ON CONFLICT(key) DO UPDATE SET value = '1'`,
     ],
@@ -648,7 +666,7 @@ async function finishSchemaSetup() {
 // maior parte do atraso ao abrir o painel. Com o marcador, a instância
 // fria faz 1 consulta e segue. Ao mudar o schema, suba a versão do
 // marcador para a preparação completa rodar de novo uma vez.
-const SCHEMA_MARKER = "schema_ready_v10";
+const SCHEMA_MARKER = "schema_ready_v11";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {
