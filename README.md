@@ -291,6 +291,20 @@ Erros internos não são expostos ao cliente, a exportação CSV
 neutraliza fórmulas de planilha e o site envia CSP e demais headers
 de segurança (ver `vercel.json`).
 
+**Verificação em duas etapas (2FA/TOTP), opcional por conta**: em
+Mais ações → Conta (ou no painel admin), a pessoa ativa com a senha,
+escaneia o QR code no aplicativo autenticador (Microsoft/Google
+Authenticator, Authy — gratuito; o QR é desenhado localmente, sem
+serviço externo) e confirma com o código de 6 dígitos. Na ativação
+são gerados 10 códigos de recuperação de uso único, mostrados uma
+única vez (no banco fica só o SHA-256 de cada um). Com o 2FA ativo, o
+login vira duas etapas: e-mail+senha certos devolvem um desafio de
+5 minutos (máx. 5 tentativas, contando também no limite de login) e a
+sessão só nasce após o código do autenticador ou um de recuperação;
+código já usado não vale de novo. O segredo TOTP só aparece na
+ativação — nunca retorna depois, nem em backup/exportação.
+Desativar exige senha + código válido e encerra as outras sessões.
+
 Se algo falhar — servidor fora do ar, erro inesperado na tela ou um
 endereço que não existe (404) — o painel mostra uma **página de erro**
 amigável, sem detalhe técnico, com os botões "Tentar de novo" e
