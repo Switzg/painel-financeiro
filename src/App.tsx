@@ -9,11 +9,14 @@ import {
   Upload, UserPlus, Users, Wallet, X,
   ArrowLeft, AtSign, BadgeCheck, BarChart3, Crown, ExternalLink, Flag, Image as ImageIcon,
   Megaphone, MessageSquare, Newspaper, Pause, Play, Send, Star, Tag, Terminal, Ticket, Wrench,
+  AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, Code2, Heading1, Heading2, Heading3,
+  Italic, Link2, List, ListOrdered, Quote, RemoveFormatting, Strikethrough, Underline,
 } from "lucide-react";
 import { api, type ApiResponse, type CaixinhaKind, type CaixinhaOut, type CardInvoiceOut, type ImportEntry, type PaymentMethod, type SubscriptionStatus, type SiteSettingsOut, type TicketOut, type TicketPriority, type YearReviewOut } from "./api";
 import { parseQuickEntry, type QuickEntryResult } from "./quickEntry";
 import qrcode from "qrcode-generator";
 import { ErrorCard, ErrorScreen, isKnownPath } from "./ErrorPage";
+import { richTextPlain, sanitizeRichHtml } from "../server/richText";
 
 // Limites dos campos, espelhando a validação do servidor (api/index.ts).
 const FIELDS = {
@@ -8771,6 +8774,150 @@ function safeHttpUrl(raw: string | null | undefined): string | null {
   } catch { return null; }
 }
 
+/* Imagem externa com fallback: se a URL falhar (404, hotlink
+   bloqueado), mostra o ícone no lugar em vez de imagem quebrada.
+   referrerPolicy evita bloqueio por hotlink em vários CDNs. */
+function SafeImage({ src, alt = "", className, fallback }: {
+  src: string | null | undefined; alt?: string; className?: string;
+  fallback?: ReactNode;
+}) {
+  const url = safeHttpUrl(src);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => { setFailed(false); }, [url]);
+  if (!url || failed) return <>{fallback ?? null}</>;
+  return (
+    <img src={url} alt={alt} loading="lazy" referrerPolicy="no-referrer"
+      onError={() => setFailed(true)} className={className} />
+  );
+}
+
+/* Corpo do aviso renderizado: HTML sempre sanitizado (allowlist). */
+function RichBody({ html, className = "" }: { html: string; className?: string }) {
+  const clean = useMemo(() => sanitizeRichHtml(html || ""), [html]);
+  return (
+    <div className={`rich-body ${className}`}
+      dangerouslySetInnerHTML={{ __html: clean }} />
+  );
+}
+
+const RICH_COLORS = [
+  "#f5b921", "#e8a317", "#ffffff", "#cbd5e1", "#94a3b8", "#f87171",
+  "#fb923c", "#facc15", "#4ade80", "#2dd4bf", "#38bdf8", "#818cf8",
+  "#e879f9", "#0b1f3a",
+];
+
+/* Editor rico do Texto completo (estilo Quill do veja.zip, próprio):
+   barra de ferramentas + área editável + prévia ao vivo ao lado.
+   O HTML sai sanitizado no servidor ao salvar. */
+function RichTextEditor({ value, onChange }: {
+  value: string; onChange: (html: string) => void;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [linkOpen, setLinkOpen] = useState(false);
+  const [linkUrl, setLinkUrl] = useState("");
+  const [imageOpen, setImageOpen] = useState(false);
+  const [imageUrl, setImageUrl] = useState("");
+  const lastEmitted = useRef<string>("");
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const incoming = sanitizeRichHtml(value || "");
+    if (incoming !== lastEmitted.current && el.innerHTML !== incoming) {
+      el.innerHTML = incoming;
+      lastEmitted.current = incoming;
+    }
+  }, [value]);
+  const emit = () => {
+    const html = ref.current?.innerHTML ?? "";
+    lastEmitted.current = sanitizeRichHtml(html);
+    onChange(html);
+  };
+  const exec = (command: string, arg?: string) => {
+    ref.current?.focus();
+    document.execCommand(command, false, arg);
+    emit();
+  };
+  const insertLink = () => {
+    const url = safeHttpUrl(linkUrl);
+    if (url) exec("createLink", url);
+    setLinkOpen(false); setLinkUrl("");
+  };
+  const insertImage = () => {
+    const url = safeHttpUrl(imageUrl);
+    if (url) exec("insertImage", url);
+    setImageOpen(false); setImageUrl("");
+  };
+  const btn = "grid h-9 w-9 shrink-0 place-items-center rounded-lg text-[var(--dim)] hover:bg-[var(--surface)] hover:text-[var(--text)]";
+  const tools: { label: string; icon: ReactNode; run: () => void }[] = [
+    { label: "Título grande", icon: <Heading1 size={16} aria-hidden />, run: () => exec("formatBlock", "h1") },
+    { label: "Título médio", icon: <Heading2 size={16} aria-hidden />, run: () => exec("formatBlock", "h2") },
+    { label: "Título pequeno", icon: <Heading3 size={16} aria-hidden />, run: () => exec("formatBlock", "h3") },
+    { label: "Parágrafo", icon: <span className="text-xs font-black" aria-hidden>P</span>, run: () => exec("formatBlock", "p") },
+    { label: "Negrito", icon: <Bold size={16} aria-hidden />, run: () => exec("bold") },
+    { label: "Itálico", icon: <Italic size={16} aria-hidden />, run: () => exec("italic") },
+    { label: "Sublinhado", icon: <Underline size={16} aria-hidden />, run: () => exec("underline") },
+    { label: "Riscado", icon: <Strikethrough size={16} aria-hidden />, run: () => exec("strikeThrough") },
+    { label: "Lista com marcadores", icon: <List size={16} aria-hidden />, run: () => exec("insertUnorderedList") },
+    { label: "Lista numerada", icon: <ListOrdered size={16} aria-hidden />, run: () => exec("insertOrderedList") },
+    { label: "Citação", icon: <Quote size={16} aria-hidden />, run: () => exec("formatBlock", "blockquote") },
+    { label: "Código", icon: <Code2 size={16} aria-hidden />, run: () => exec("formatBlock", "pre") },
+    { label: "Alinhar à esquerda", icon: <AlignLeft size={16} aria-hidden />, run: () => exec("justifyLeft") },
+    { label: "Centralizar", icon: <AlignCenter size={16} aria-hidden />, run: () => exec("justifyCenter") },
+    { label: "Alinhar à direita", icon: <AlignRight size={16} aria-hidden />, run: () => exec("justifyRight") },
+    { label: "Justificar", icon: <AlignJustify size={16} aria-hidden />, run: () => exec("justifyFull") },
+    { label: "Inserir link", icon: <Link2 size={16} aria-hidden />, run: () => { setImageOpen(false); setLinkOpen((v) => !v); } },
+    { label: "Inserir imagem", icon: <ImageIcon size={16} aria-hidden />, run: () => { setLinkOpen(false); setImageOpen((v) => !v); } },
+    { label: "Limpar formatação", icon: <RemoveFormatting size={16} aria-hidden />, run: () => exec("removeFormat") },
+  ];
+  return (
+    <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg)]">
+      <div className="flex flex-wrap items-center gap-0.5 border-b border-[var(--border)] bg-[var(--surface-alt)] px-2 py-1.5"
+        role="toolbar" aria-label="Formatação do texto">
+        {tools.map((t) => (
+          <button key={t.label} type="button" title={t.label} aria-label={t.label}
+            className={btn}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={t.run}>{t.icon}</button>
+        ))}
+        <span className="mx-1 h-6 w-px bg-[var(--border)]" aria-hidden />
+        <span className="flex flex-wrap items-center gap-1" aria-label="Cor do texto">
+          {RICH_COLORS.map((c) => (
+            <button key={c} type="button" title={`Cor ${c}`} aria-label={`Cor do texto ${c}`}
+              className="h-5 w-5 shrink-0 rounded-full border border-black/30"
+              style={{ backgroundColor: c }}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => exec("foreColor", c)} />
+          ))}
+        </span>
+      </div>
+      {linkOpen && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] px-3 py-2">
+          <input value={linkUrl} onChange={(e) => setLinkUrl(e.target.value)}
+            placeholder="https://…" inputMode="url" aria-label="Endereço do link"
+            className={`${X_INPUT} mt-0 min-w-0 flex-1`} />
+          <button type="button" className={X_PRIMARY} onClick={insertLink}>Inserir link</button>
+        </div>
+      )}
+      {imageOpen && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] px-3 py-2">
+          <input value={imageUrl} onChange={(e) => setImageUrl(e.target.value)}
+            placeholder="https://…/imagem.jpg" inputMode="url" aria-label="Endereço da imagem"
+            className={`${X_INPUT} mt-0 min-w-0 flex-1`} />
+          <button type="button" className={X_PRIMARY} onClick={insertImage}>Inserir imagem</button>
+        </div>
+      )}
+      <div ref={ref} contentEditable suppressContentEditableWarning
+        role="textbox" aria-multiline="true" aria-label="Texto completo do aviso"
+        data-placeholder="Escreva o conteúdo do aviso aqui…"
+        onInput={emit} onBlur={emit}
+        className="rich-body rich-editor min-h-56 px-4 py-3 text-sm font-semibold" />
+      <p className="border-t border-[var(--border)] px-3 py-1.5 text-[11px] font-semibold text-[var(--dim)]">
+        {richTextPlain(value).length} caracteres · a prévia ao lado mostra como o membro vê
+      </p>
+    </div>
+  );
+}
+
 /* Mesmas chaves de SocialLinks em src/api.ts. */
 const SOCIAL_FIELDS = [
   { key: "instagram", label: "Instagram", placeholder: "https://instagram.com/seuusuario" },
@@ -9088,7 +9235,7 @@ function BannersStrip() {
   const content = (
     <>
       {image && (
-        <img src={image} alt="" loading="lazy"
+        <SafeImage src={image} alt=""
           className="absolute inset-0 h-full w-full object-cover" />
       )}
       <span className="absolute inset-0 bg-gradient-to-r from-[#0e2a47]/95 via-[#0e2a47]/80 to-[#0e2a47]/35" aria-hidden />
@@ -9185,10 +9332,8 @@ function NewsModal({ initialId, onClose }: {
           )}
           {readItem && (
             <article>
-              {safeHttpUrl(readItem.imageUrl) && (
-                <img src={safeHttpUrl(readItem.imageUrl) as string} alt=""
-                  className="mb-4 max-h-64 w-full rounded-3xl object-cover" />
-              )}
+              <SafeImage src={readItem.imageUrl} alt=""
+                className="mb-4 max-h-64 w-full rounded-3xl object-cover" />
               <p className="flex flex-wrap items-center gap-1.5">
                 {readItem.featured && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-[var(--amber-soft)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--warn)]">
@@ -9208,11 +9353,8 @@ function NewsModal({ initialId, onClose }: {
               {readItem.summary && (
                 <p className="mt-1 break-words text-sm font-bold text-[var(--dim)]">{readItem.summary}</p>
               )}
-              <div className="mt-3 space-y-3 text-sm font-semibold leading-relaxed">
-                {(readItem.body || readItem.summary).split(/\n{2,}/).map((para, i) => (
-                  <p key={i} className="whitespace-pre-wrap break-words">{para}</p>
-                ))}
-              </div>
+              <RichBody html={readItem.body || readItem.summary}
+                className="mt-3 text-sm font-semibold" />
             </article>
           )}
         </div>
@@ -9233,14 +9375,13 @@ function NewsModal({ initialId, onClose }: {
               <li key={n.id}>
                 <button type="button" onClick={() => setSelected(n.id)}
                   className="flex w-full items-start gap-3 rounded-2xl border border-[var(--border)] px-4 py-3 text-left hover:border-[var(--brand)]">
-                  {safeHttpUrl(n.imageUrl) ? (
-                    <img src={safeHttpUrl(n.imageUrl) as string} alt="" loading="lazy"
-                      className="h-14 w-14 shrink-0 rounded-2xl object-cover" />
-                  ) : (
-                    <span className="grid h-14 w-14 shrink-0 place-items-center rounded-2xl bg-[var(--brand-soft)] text-[var(--brand)]">
-                      <Newspaper size={22} aria-hidden />
-                    </span>
-                  )}
+                  <SafeImage src={n.imageUrl} alt=""
+                    className="h-14 w-14 shrink-0 rounded-2xl object-cover"
+                    fallback={(
+                      <span className="grid h-14 w-14 shrink-0 place-items-center rounded-2xl bg-[var(--brand-soft)] text-[var(--brand)]">
+                        <Newspaper size={22} aria-hidden />
+                      </span>
+                    )} />
                   <span className="min-w-0 flex-1">
                     <span className="flex flex-wrap items-center gap-1.5 text-sm font-black">
                       <span className="break-words">{n.title}</span>
@@ -9876,7 +10017,7 @@ function AdminNewsSection({ showNotice }: { showNotice: (m: string) => void }) {
   const save = useMutation({
     mutationFn: () => apiX.adminNewsSave({
       token, id: editing?.id, title: title.trim(), summary: summary.trim(),
-      body: body.trim(), category: category.trim(),
+      body, category: category.trim(),
       imageUrl: imageUrl.trim() || null, published, featured,
     }),
     onSuccess: () => {
@@ -9922,11 +10063,32 @@ function AdminNewsSection({ showNotice }: { showNotice: (m: string) => void }) {
               <input value={summary} maxLength={300} onChange={(e) => setSummary(e.target.value)}
                 placeholder="Uma linha que aparece na lista" className={X_INPUT} />
             </label>
-            <label className={`${X_LABEL} sm:col-span-2`}>Texto completo
-              <textarea value={body} rows={6} maxLength={10000}
-                onChange={(e) => setBody(e.target.value)}
-                className={`${X_INPUT} normal-case tracking-normal`} />
-            </label>
+            <div className="sm:col-span-2">
+              <span className={X_LABEL}>Texto completo</span>
+              <div className="mt-1 grid gap-3 lg:grid-cols-2">
+                <RichTextEditor value={body} onChange={setBody} />
+                <div aria-label="Pré-visualização do aviso"
+                  className="min-w-0 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
+                  <p className="mb-2 text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">
+                    Pré-visualização · atualização em tempo real
+                  </p>
+                  <SafeImage src={imageUrl} alt="Prévia da imagem do aviso"
+                    className="mb-3 max-h-48 w-full rounded-2xl object-cover" />
+                  {category.trim() && (
+                    <span className="rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--brand)]">
+                      {category.trim()}
+                    </span>
+                  )}
+                  <h3 className="mt-2 break-words text-xl font-black tracking-tight">
+                    {title.trim() || "Título do aviso"}
+                  </h3>
+                  {summary.trim() && (
+                    <p className="mt-1 break-words text-sm font-bold text-[var(--dim)]">{summary.trim()}</p>
+                  )}
+                  <RichBody html={body} className="mt-3 text-sm font-semibold" />
+                </div>
+              </div>
+            </div>
             <label className={X_LABEL}>Categoria
               <input value={category} maxLength={60} onChange={(e) => setCategory(e.target.value)}
                 placeholder="Ex.: Novidades" className={X_INPUT} />
@@ -9949,9 +10111,10 @@ function AdminNewsSection({ showNotice }: { showNotice: (m: string) => void }) {
               Destaque (topo da lista)
             </label>
           </div>
-          {safeHttpUrl(imageUrl) && (
-            <img src={safeHttpUrl(imageUrl) as string} alt="Prévia da imagem do aviso"
-              className="mt-3 max-h-40 w-full rounded-2xl object-cover" />
+          {imageUrl.trim() && !safeHttpUrl(imageUrl) && (
+            <p className="mt-3 text-xs font-bold text-[var(--expense)]">
+              Endereço de imagem inválido — use um link https direto da imagem.
+            </p>
           )}
           <div className="mt-3 flex flex-wrap gap-2">
             <button type="submit" disabled={save.isPending || !title.trim()} className={X_PRIMARY}>
@@ -9969,6 +10132,13 @@ function AdminNewsSection({ showNotice }: { showNotice: (m: string) => void }) {
       <ul className="mt-3 divide-y divide-[var(--border)]">
         {(list.data?.news ?? []).map((n) => (
           <li key={n.id} className="flex flex-wrap items-center gap-2 py-3">
+            <SafeImage src={n.imageUrl} alt=""
+              className="h-12 w-20 shrink-0 rounded-xl object-cover"
+              fallback={(
+                <span className="grid h-12 w-20 shrink-0 place-items-center rounded-xl bg-[var(--brand-soft)] text-[var(--brand)]">
+                  <Newspaper size={18} aria-hidden />
+                </span>
+              )} />
             <div className="min-w-0 flex-1">
               <p className="flex flex-wrap items-center gap-1.5 text-sm font-black">
                 <span className="break-words">{n.title}</span>
@@ -10119,10 +10289,20 @@ function AdminBannersSection({ showNotice }: { showNotice: (m: string) => void }
               Ativo (visível no painel)
             </label>
           </div>
-          {safeHttpUrl(imageUrl) && (
-            <img src={safeHttpUrl(imageUrl) as string} alt="Prévia da imagem do banner"
-              className="mt-3 max-h-40 w-full rounded-2xl object-cover" />
-          )}
+          {safeHttpUrl(imageUrl) ? (
+            <SafeImage src={imageUrl} alt="Prévia da imagem do banner"
+              className="mt-3 max-h-40 w-full rounded-2xl object-cover"
+              fallback={(
+                <p className="mt-3 text-xs font-bold text-[var(--expense)]">
+                  Não foi possível carregar esta imagem. Confira se o link é direto
+                  (termina em .jpg/.png/.webp) e público.
+                </p>
+              )} />
+          ) : imageUrl.trim() ? (
+            <p className="mt-3 text-xs font-bold text-[var(--expense)]">
+              Endereço de imagem inválido — use um link https direto da imagem.
+            </p>
+          ) : null}
           <div className="mt-3 flex flex-wrap gap-2">
             <button type="submit" disabled={save.isPending || !title.trim()} className={X_PRIMARY}>
               {save.isPending ? "Salvando…" : editing ? "Salvar banner" : "Criar banner"}
@@ -10141,14 +10321,13 @@ function AdminBannersSection({ showNotice }: { showNotice: (m: string) => void }
           .sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0))
           .map((b) => (
           <li key={b.id} className="flex flex-wrap items-center gap-2 py-3">
-            {safeHttpUrl(b.imageUrl) ? (
-              <img src={safeHttpUrl(b.imageUrl) as string} alt="" loading="lazy"
-                className="h-12 w-20 shrink-0 rounded-xl object-cover" />
-            ) : (
-              <span className="grid h-12 w-20 shrink-0 place-items-center rounded-xl bg-[var(--brand-soft)] text-[var(--brand)]">
-                <ImageIcon size={18} aria-hidden />
-              </span>
-            )}
+            <SafeImage src={b.imageUrl} alt=""
+              className="h-12 w-20 shrink-0 rounded-xl object-cover"
+              fallback={(
+                <span className="grid h-12 w-20 shrink-0 place-items-center rounded-xl bg-[var(--brand-soft)] text-[var(--brand)]">
+                  <ImageIcon size={18} aria-hidden />
+                </span>
+              )} />
             <div className="min-w-0 flex-1">
               <p className="flex flex-wrap items-center gap-1.5 text-sm font-black">
                 <span className="break-words">{b.title}</span>
