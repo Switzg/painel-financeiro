@@ -33,6 +33,14 @@ const SCHEMA_STATEMENTS = [
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT 'user',
     suspended INTEGER NOT NULL DEFAULT 0,
+    -- 2FA (TOTP) opcional por conta: segredo só no servidor, nunca
+    -- retornado depois da ativação nem incluído em backup/exportação.
+    totp_secret TEXT,
+    totp_enabled INTEGER NOT NULL DEFAULT 0,
+    totp_pending_secret TEXT,
+    totp_pending_expires_at INTEGER,
+    totp_last_counter INTEGER,
+    totp_enabled_at INTEGER,
     created_at INTEGER NOT NULL
   )`,
   `CREATE TABLE IF NOT EXISTS sessions (
@@ -176,6 +184,28 @@ const SCHEMA_STATEMENTS = [
     expires_at INTEGER NOT NULL,
     created_at INTEGER NOT NULL
   )`,
+  // Códigos de recuperação do 2FA: uso único, guardados só como
+  // SHA-256 do código normalizado (o texto puro é mostrado uma vez).
+  `CREATE TABLE IF NOT EXISTS totp_recovery_codes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    code_hash TEXT NOT NULL,
+    used_at INTEGER,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_totp_recovery_user ON totp_recovery_codes(user_id, used_at)`,
+  // Desafio da segunda etapa do login (senha já conferida, falta o
+  // código): só o SHA-256 do token, validade curta, tentativas
+  // limitadas. Nenhuma sessão existe antes do código válido.
+  `CREATE TABLE IF NOT EXISTS login_challenges (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    token_hash TEXT NOT NULL UNIQUE,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    expires_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_login_challenges_user ON login_challenges(user_id)`,
 ];
 
 // Colunas acrescentadas depois da primeira versão: em bancos que já
@@ -192,6 +222,13 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   // Opção por cartão: compras no dia do fechamento vão para a
   // próxima fatura (padrão desligado nos cartões existentes).
   { table: "cards", column: "closing_day_next_invoice", definition: "INTEGER NOT NULL DEFAULT 0" },
+  // 2FA (TOTP) opcional por conta (schema v5).
+  { table: "users", column: "totp_secret", definition: "TEXT" },
+  { table: "users", column: "totp_enabled", definition: "INTEGER NOT NULL DEFAULT 0" },
+  { table: "users", column: "totp_pending_secret", definition: "TEXT" },
+  { table: "users", column: "totp_pending_expires_at", definition: "INTEGER" },
+  { table: "users", column: "totp_last_counter", definition: "INTEGER" },
+  { table: "users", column: "totp_enabled_at", definition: "INTEGER" },
 ];
 
 async function addMissingColumns() {
@@ -264,7 +301,7 @@ async function finishSchemaSetup() {
 // maior parte do atraso ao abrir o painel. Com o marcador, a instância
 // fria faz 1 consulta e segue. Ao mudar o schema, suba a versão do
 // marcador para a preparação completa rodar de novo uma vez.
-const SCHEMA_MARKER = "schema_ready_v4";
+const SCHEMA_MARKER = "schema_ready_v5";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {

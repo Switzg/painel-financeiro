@@ -112,6 +112,9 @@ const DEFAULT_CATEGORIES: { type: "receita" | "despesa"; name: string; color: st
 type UserRow = {
   id: number; name: string; email: string; passwordHash: string;
   role: "admin" | "user"; suspended: boolean; createdAt: number;
+  totpSecret: string | null; totpEnabled: boolean;
+  totpPendingSecret: string | null; totpPendingExpiresAt: number | null;
+  totpLastCounter: number | null; totpEnabledAt: number | null;
 };
 type CatRow = {
   id: number; userId: number | null; type: "receita" | "despesa"; name: string;
@@ -143,6 +146,12 @@ function toUserRow(r: Record<string, unknown>): UserRow {
     passwordHash: String(r.password_hash),
     role: r.role === "admin" ? "admin" : "user",
     suspended: bool(r.suspended), createdAt: num(r.created_at),
+    totpSecret: r.totp_secret == null ? null : String(r.totp_secret),
+    totpEnabled: bool(r.totp_enabled),
+    totpPendingSecret: r.totp_pending_secret == null ? null : String(r.totp_pending_secret),
+    totpPendingExpiresAt: numOrNull(r.totp_pending_expires_at),
+    totpLastCounter: numOrNull(r.totp_last_counter),
+    totpEnabledAt: numOrNull(r.totp_enabled_at),
   };
 }
 function toCatRow(r: Record<string, unknown>): CatRow {
@@ -510,6 +519,131 @@ async function createSession(userId: number): Promise<string> {
   );
   return token;
 }
+
+/* ---------------- 2FA (TOTP) ----------------
+   Verificação em duas etapas opcional por conta, padrão TOTP
+   (RFC 6238): código de 6 dígitos a cada 30 s, HMAC-SHA1, janela de
+   ±1 período para relógio levemente dessincronizado. O segredo fica
+   só no servidor: é mostrado uma única vez na ativação (QR/chave
+   manual) e nunca mais retorna — nem em backup/exportação, que não
+   incluem dados de conta. Códigos de recuperação de uso único são
+   guardados só como SHA-256. */
+
+const TOTP_PERIOD_S = 30;
+const TOTP_SETUP_TTL_MS = 10 * 60 * 1000;
+const LOGIN_CHALLENGE_TTL_MS = 5 * 60 * 1000;
+const LOGIN_CHALLENGE_MAX_ATTEMPTS = 5;
+const RECOVERY_CODE_COUNT = 10;
+const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+function base32Encode(bytes: Uint8Array): string {
+  let bits = 0; let value = 0; let out = "";
+  for (const b of bytes) {
+    value = (value << 8) | b; bits += 8;
+    while (bits >= 5) {
+      out += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) out += BASE32_ALPHABET[(value << (5 - bits)) & 31];
+  return out;
+}
+
+function base32Decode(text: string): Uint8Array | null {
+  const clean = text.toUpperCase().replace(/[\s=-]/g, "");
+  let bits = 0; let value = 0;
+  const out: number[] = [];
+  for (const ch of clean) {
+    const idx = BASE32_ALPHABET.indexOf(ch);
+    if (idx < 0) return null;
+    value = (value << 5) | idx; bits += 5;
+    if (bits >= 8) {
+      out.push((value >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  return new Uint8Array(out);
+}
+
+async function totpCodeAt(secretBase32: string, counter: number): Promise<string | null> {
+  const secret = base32Decode(secretBase32);
+  if (!secret || secret.length < 10) return null;
+  const msg = new Uint8Array(8);
+  let c = counter;
+  for (let i = 7; i >= 0; i--) { msg[i] = c & 0xff; c = Math.floor(c / 256); }
+  const key = await crypto.subtle.importKey(
+    "raw", secret.buffer as ArrayBuffer, { name: "HMAC", hash: "SHA-1" }, false, ["sign"],
+  );
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, msg.buffer as ArrayBuffer));
+  const offset = (sig[sig.length - 1] ?? 0) & 0x0f;
+  const binary =
+    (((sig[offset] ?? 0) & 0x7f) << 24) |
+    (((sig[offset + 1] ?? 0) & 0xff) << 16) |
+    (((sig[offset + 2] ?? 0) & 0xff) << 8) |
+    ((sig[offset + 3] ?? 0) & 0xff);
+  return String(binary % 1_000_000).padStart(6, "0");
+}
+
+/** Confere o código na janela ±1 período. Devolve o contador usado
+    (para gravar e impedir reuso do mesmo código) ou null. */
+async function verifyTotpCode(
+  secretBase32: string, rawCode: string, lastCounter: number | null,
+): Promise<number | null> {
+  const code = rawCode.replace(/\s/g, "");
+  if (!/^\d{6}$/.test(code)) return null;
+  const current = Math.floor(Date.now() / 1000 / TOTP_PERIOD_S);
+  for (const counter of [current, current - 1, current + 1]) {
+    if (lastCounter !== null && counter <= lastCounter) continue;
+    const expected = await totpCodeAt(secretBase32, counter);
+    if (expected === null) return null;
+    let diff = 0;
+    for (let i = 0; i < 6; i++) diff |= code.charCodeAt(i) ^ expected.charCodeAt(i);
+    if (diff === 0) return counter;
+  }
+  return null;
+}
+
+const RECOVERY_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+function newRecoveryCode(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(12));
+  const chars = [...bytes].map((b) => RECOVERY_ALPHABET[b % RECOVERY_ALPHABET.length]);
+  return `${chars.slice(0, 4).join("")}-${chars.slice(4, 8).join("")}-${chars.slice(8, 12).join("")}`;
+}
+const normalizeRecoveryCode = (code: string) =>
+  code.toUpperCase().replace(/[^A-Z0-9]/g, "");
+
+/** Gera e grava (só o hash) um novo conjunto de códigos de recuperação,
+    apagando os anteriores. Devolve os códigos em texto puro — única vez
+    em que eles aparecem. */
+async function issueRecoveryCodes(userId: number): Promise<string[]> {
+  const codes = Array.from({ length: RECOVERY_CODE_COUNT }, newRecoveryCode);
+  const now = Date.now();
+  const writes: { sql: string; args: (string | number)[] }[] = [
+    { sql: "DELETE FROM totp_recovery_codes WHERE user_id = ?", args: [userId] },
+  ];
+  for (const code of codes) {
+    writes.push({
+      sql: "INSERT INTO totp_recovery_codes (user_id, code_hash, used_at, created_at) VALUES (?, ?, NULL, ?)",
+      args: [userId, await sha256Hex(normalizeRecoveryCode(code)), now],
+    });
+  }
+  await db().batch(writes, "write");
+  return codes;
+}
+
+/** Consome um código de recuperação válido e não usado. */
+async function consumeRecoveryCode(userId: number, rawCode: string): Promise<boolean> {
+  const normalized = normalizeRecoveryCode(rawCode);
+  if (normalized.length !== 12) return false;
+  const rows = await query(
+    "UPDATE totp_recovery_codes SET used_at = ? WHERE user_id = ? AND code_hash = ? AND used_at IS NULL RETURNING id",
+    [Date.now(), userId, await sha256Hex(normalized)],
+    (r) => num(r.id),
+  );
+  return rows.length > 0;
+}
+
+const groupSecret = (secret: string) => secret.replace(/(.{4})/g, "$1 ").trim();
 
 /* Limite de tentativas: falhas de login por e-mail e por IP, e
    registros por IP, guardados no banco (instâncias serverless não
@@ -1570,13 +1704,98 @@ export const actions: Record<string, Handler> = {
         throw new Error("E-mail ou senha incorretos.");
       }
       if (user.suspended) throw new Error("Esta conta está suspensa. Fale com o administrador.");
-      await clearAttempts(emailKey);
       // Hash antigo (menos iterações) é refeito no padrão atual.
       const storedIterations = Number(user.passwordHash.split("$")[1]);
       if (!Number.isInteger(storedIterations) || storedIterations < PBKDF2_ITERATIONS) {
         await exec("UPDATE users SET password_hash = ? WHERE id = ?",
           [await hashPassword(args.password), user.id]);
       }
+      // 2FA ativo: a senha certa ainda não cria sessão. Devolve um
+      // desafio de curta duração para a segunda etapa (código do
+      // autenticador ou de recuperação) em loginTotp.
+      if (user.totpEnabled && user.totpSecret) {
+        await exec("DELETE FROM login_challenges WHERE user_id = ? OR expires_at < ?",
+          [user.id, Date.now()]);
+        const challengeToken = toHex(crypto.getRandomValues(new Uint8Array(32)));
+        const now = Date.now();
+        await exec(
+          "INSERT INTO login_challenges (user_id, token_hash, attempts, expires_at, created_at) VALUES (?, ?, 0, ?, ?)",
+          [user.id, await sha256Hex(challengeToken), now + LOGIN_CHALLENGE_TTL_MS, now],
+        );
+        return { requiresTotp: true as const, challengeToken };
+      }
+      await clearAttempts(emailKey);
+      await exec("DELETE FROM sessions WHERE expires_at < ?", [Date.now()]);
+      const token = await createSession(user.id);
+      return { requiresTotp: false as const, token, user: toUserOut(user) };
+    },
+  ),
+
+  /* Segunda etapa do login com 2FA: código TOTP de 6 dígitos ou um
+     código de recuperação (uso único). Sem desafio válido — que só
+     nasce depois de e-mail+senha corretos — nada aqui revela se a
+     conta existe. Falhas contam no limite de tentativas existente e
+     num limite próprio, e o desafio morre após poucas tentativas. */
+  loginTotp: defineAction(
+    z.object({
+      challengeToken: z.string().min(1, "Código inválido ou expirado. Faça login de novo.").max(200),
+      code: z.string().trim().min(1, "Informe o código.").max(40),
+    }),
+    async (args, ctx) => {
+      const invalid = "Código inválido ou expirado. Confira o código e tente de novo.";
+      const challenge = await queryOne(
+        `SELECT c.id AS challenge_id, c.attempts AS attempts,
+                c.expires_at AS challenge_expires_at, u.*
+         FROM login_challenges c JOIN users u ON u.id = c.user_id
+         WHERE c.token_hash = ?`,
+        [await sha256Hex(args.challengeToken)],
+        (r) => ({
+          challengeId: num(r.challenge_id),
+          attempts: num(r.attempts),
+          expiresAt: num(r.challenge_expires_at),
+          user: toUserRow(r),
+        }),
+      );
+      if (!challenge || challenge.expiresAt < Date.now()) {
+        if (challenge) await exec("DELETE FROM login_challenges WHERE id = ?", [challenge.challengeId]);
+        throw new Error(invalid);
+      }
+      const { user } = challenge;
+      const emailKey = `login:email:${user.email}`;
+      const ipKey = `login:ip:${ctx.ip}`;
+      const totpEmailKey = `totp:email:${user.email}`;
+      const totpIpKey = `totp:ip:${ctx.ip}`;
+      const [totpEmailFails, totpIpFails] = await Promise.all([
+        countRecentAttempts(totpEmailKey, 15 * 60 * 1000),
+        countRecentAttempts(totpIpKey, 15 * 60 * 1000),
+      ]);
+      if (totpEmailFails >= 10 || totpIpFails >= 30
+        || challenge.attempts >= LOGIN_CHALLENGE_MAX_ATTEMPTS) {
+        await exec("DELETE FROM login_challenges WHERE id = ?", [challenge.challengeId]);
+        throw new Error("Muitas tentativas. Aguarde 15 minutos e faça login de novo.");
+      }
+      if (user.suspended || !user.totpEnabled || !user.totpSecret) {
+        await exec("DELETE FROM login_challenges WHERE id = ?", [challenge.challengeId]);
+        throw new Error(invalid);
+      }
+      const counter = await verifyTotpCode(user.totpSecret, args.code, user.totpLastCounter);
+      const ok = counter !== null || (await consumeRecoveryCode(user.id, args.code));
+      if (!ok) {
+        await Promise.all([
+          exec("UPDATE login_challenges SET attempts = attempts + 1 WHERE id = ?",
+            [challenge.challengeId]),
+          recordAttempt(emailKey), recordAttempt(ipKey),
+          recordAttempt(totpEmailKey), recordAttempt(totpIpKey),
+        ]);
+        throw new Error(invalid);
+      }
+      if (counter !== null) {
+        await exec("UPDATE users SET totp_last_counter = ? WHERE id = ?", [counter, user.id]);
+      }
+      await exec("DELETE FROM login_challenges WHERE id = ?", [challenge.challengeId]);
+      await Promise.all([
+        clearAttempts(emailKey), clearAttempts(totpEmailKey),
+      ]);
       await exec("DELETE FROM sessions WHERE expires_at < ?", [Date.now()]);
       const token = await createSession(user.id);
       return { token, user: toUserOut(user) };
@@ -1587,6 +1806,120 @@ export const actions: Record<string, Handler> = {
     z.object({ token: tokenField }),
     async (args) => {
       await exec("DELETE FROM sessions WHERE token_hash = ?", [await sha256Hex(args.token)]);
+      return { ok: true };
+    },
+  ),
+
+  /* ---------- Verificação em duas etapas (2FA/TOTP) ----------
+     Opt-in por conta, na área da conta. Ativar exige a senha e um
+     código válido do autenticador; o segredo só aparece nessa
+     ativação. Desativar exige senha + código válido. */
+
+  totpStatus: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const remaining = user.totpEnabled
+        ? await count(
+          "SELECT count(*) AS n FROM totp_recovery_codes WHERE user_id = ? AND used_at IS NULL",
+          [user.id],
+        )
+        : 0;
+      return {
+        enabled: user.totpEnabled,
+        enabledAt: user.totpEnabledAt ? new Date(user.totpEnabledAt).toISOString() : null,
+        recoveryCodesRemaining: remaining,
+      };
+    },
+  ),
+
+  totpSetupStart: defineAction(
+    z.object({ token: tokenField, password: z.string().min(1, "Informe sua senha.").max(200) }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      if (user.totpEnabled) throw new Error("A verificação em duas etapas já está ativa nesta conta.");
+      if (!(await verifyPassword(args.password, user.passwordHash))) {
+        throw new Error("Senha incorreta.");
+      }
+      // 160 bits de segredo, como recomendam os autenticadores.
+      const secret = base32Encode(crypto.getRandomValues(new Uint8Array(20)));
+      const expiresAt = Date.now() + TOTP_SETUP_TTL_MS;
+      await exec(
+        "UPDATE users SET totp_pending_secret = ?, totp_pending_expires_at = ? WHERE id = ?",
+        [secret, expiresAt, user.id],
+      );
+      const label = encodeURIComponent(`Painel Financeiro:${user.email}`);
+      const otpauthUrl =
+        `otpauth://totp/${label}?secret=${secret}` +
+        `&issuer=${encodeURIComponent("Painel Financeiro")}` +
+        `&algorithm=SHA1&digits=6&period=${TOTP_PERIOD_S}`;
+      return { secret: groupSecret(secret), otpauthUrl, expiresAt: new Date(expiresAt).toISOString() };
+    },
+  ),
+
+  totpSetupConfirm: defineAction(
+    z.object({
+      token: tokenField,
+      code: z.string().trim().min(1, "Informe o código de 6 dígitos.").max(20),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      if (user.totpEnabled) throw new Error("A verificação em duas etapas já está ativa nesta conta.");
+      if (!user.totpPendingSecret || !user.totpPendingExpiresAt
+        || user.totpPendingExpiresAt < Date.now()) {
+        throw new Error("A ativação expirou. Comece de novo para gerar um novo QR code.");
+      }
+      const counter = await verifyTotpCode(user.totpPendingSecret, args.code, null);
+      if (counter === null) {
+        throw new Error("Código incorreto. Confira o código no aplicativo autenticador e tente de novo.");
+      }
+      const now = Date.now();
+      await exec(
+        `UPDATE users SET totp_secret = totp_pending_secret, totp_enabled = 1,
+           totp_pending_secret = NULL, totp_pending_expires_at = NULL,
+           totp_last_counter = ?, totp_enabled_at = ?
+         WHERE id = ?`,
+        [counter, now, user.id],
+      );
+      const recoveryCodes = await issueRecoveryCodes(user.id);
+      return { ok: true, recoveryCodes };
+    },
+  ),
+
+  totpDisable: defineAction(
+    z.object({
+      token: tokenField,
+      password: z.string().min(1, "Informe sua senha.").max(200),
+      code: z.string().trim().min(1, "Informe o código.").max(40),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      if (!user.totpEnabled || !user.totpSecret) {
+        throw new Error("A verificação em duas etapas não está ativa nesta conta.");
+      }
+      if (!(await verifyPassword(args.password, user.passwordHash))) {
+        throw new Error("Senha incorreta.");
+      }
+      const counter = await verifyTotpCode(user.totpSecret, args.code, user.totpLastCounter);
+      const ok = counter !== null || (await consumeRecoveryCode(user.id, args.code));
+      if (!ok) throw new Error("Código incorreto. Confira o código e tente de novo.");
+      await db().batch([
+        {
+          sql: `UPDATE users SET totp_secret = NULL, totp_enabled = 0,
+                  totp_pending_secret = NULL, totp_pending_expires_at = NULL,
+                  totp_last_counter = NULL, totp_enabled_at = NULL
+                WHERE id = ?`,
+          args: [user.id],
+        },
+        { sql: "DELETE FROM totp_recovery_codes WHERE user_id = ?", args: [user.id] },
+        { sql: "DELETE FROM login_challenges WHERE user_id = ?", args: [user.id] },
+        // Encerra as outras sessões: quem estiver logado em outro
+        // aparelho precisa entrar de novo (já sem o 2FA).
+        {
+          sql: "DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?",
+          args: [user.id, await sha256Hex(args.token)],
+        },
+      ], "write");
       return { ok: true };
     },
   ),
@@ -1665,6 +1998,7 @@ export const actions: Record<string, Handler> = {
       );
       if (args.suspended) {
         await exec("DELETE FROM sessions WHERE user_id = ?", [args.userId]);
+        await exec("DELETE FROM login_challenges WHERE user_id = ?", [args.userId]);
       }
       return { ok: true };
     },
