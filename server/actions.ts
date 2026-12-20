@@ -706,6 +706,39 @@ async function maintenanceEnabled(): Promise<boolean> {
 const MAINTENANCE_MESSAGE =
   "O painel está em manutenção no momento. Tente de novo daqui a pouco.";
 
+/* Configurações do site (estilo veja, adaptado): nome, descrição,
+   mensagem de manutenção, aviso de suporte e limite de tickets
+   abertos por conta. Persistidas em app_settings e aplicadas na
+   tela de entrada, no cabeçalho e nas regras de ticket. */
+type SiteSettings = {
+  siteName: string; siteDescription: string; maintenanceMessage: string;
+  supportNotice: string; maxOpenTickets: number;
+};
+const SITE_DEFAULTS: SiteSettings = {
+  siteName: "Painel Financeiro",
+  siteDescription: "Suas finanças, só suas.",
+  maintenanceMessage: "Estamos fazendo ajustes no painel. Seus dados estão guardados — tente de novo daqui a pouco.",
+  supportNotice: "Fale com o administrador por ticket: dúvida, problema ou sugestão.",
+  maxOpenTickets: MAX_OPEN_TICKETS,
+};
+async function siteSettings(): Promise<SiteSettings> {
+  const rows = await query(
+    `SELECT key, value FROM app_settings WHERE key IN
+     ('site_name','site_description','maintenance_message','support_notice','max_open_tickets')`,
+    [], (r) => ({ key: String(r.key), value: String(r.value) }),
+  );
+  const m = new Map(rows.map((r) => [r.key, r.value]));
+  const max = Number(m.get("max_open_tickets"));
+  return {
+    siteName: m.get("site_name")?.trim() || SITE_DEFAULTS.siteName,
+    siteDescription: m.get("site_description")?.trim() || SITE_DEFAULTS.siteDescription,
+    maintenanceMessage: m.get("maintenance_message")?.trim() || SITE_DEFAULTS.maintenanceMessage,
+    supportNotice: m.get("support_notice")?.trim() || SITE_DEFAULTS.supportNotice,
+    maxOpenTickets: Number.isInteger(max) && max >= 1 && max <= 50
+      ? max : SITE_DEFAULTS.maxOpenTickets,
+  };
+}
+
 /* Nickname (@): guardado sem @ e em minúsculas, único no banco.
    Letras, números, ponto, hífen e underline; 3 a 30 caracteres. */
 const RESERVED_USERNAMES = new Set([
@@ -2031,20 +2064,22 @@ function defineAction<S extends z.ZodTypeAny>(
 
 type PlanRow = {
   id: number; name: string; priceCents: number; features: string;
-  active: boolean; sort: number;
+  active: boolean; sort: number; supportPriority: string;
 };
 function toPlanRow(r: Record<string, unknown>): PlanRow {
   return {
     id: num(r.id), name: String(r.name), priceCents: num(r.price_cents),
     features: String(r.features ?? ""), active: bool(r.active),
     sort: num(r.sort),
+    supportPriority: ["baixa", "media", "alta"].includes(String(r.support_priority))
+      ? String(r.support_priority) : "baixa",
   };
 }
 function planOut(pl: PlanRow) {
   return {
     id: pl.id, name: pl.name, priceCents: pl.priceCents,
     features: pl.features.split("\n").map((f) => f.trim()).filter(Boolean),
-    active: pl.active,
+    active: pl.active, supportPriority: pl.supportPriority,
   };
 }
 
@@ -2082,7 +2117,10 @@ function newLicenseCode(): string {
 
 type TicketRow = {
   id: number; userId: number; subject: string; category: string;
-  priority: string; status: string; assignedAdminId: number | null;
+  categoryId: number | null; categoryName: string | null;
+  priority: string; prioritySource: string | null;
+  resolution: string | null;
+  status: string; assignedAdminId: number | null;
   assignedName: string | null;
   ownerName: string | null; ownerEmail: string | null;
   ownerUsername: string | null;
@@ -2091,7 +2129,12 @@ type TicketRow = {
 function toTicketRow(r: Record<string, unknown>): TicketRow {
   return {
     id: num(r.id), userId: num(r.user_id), subject: String(r.subject),
-    category: String(r.category), priority: String(r.priority),
+    category: String(r.category),
+    categoryId: numOrNull(r.category_id),
+    categoryName: r.category_name ? String(r.category_name) : null,
+    priority: String(r.priority),
+    prioritySource: r.priority_source ? String(r.priority_source) : null,
+    resolution: r.resolution ? String(r.resolution) : null,
     status: String(r.status),
     assignedAdminId: numOrNull(r.assigned_admin_id),
     assignedName: r.assigned_name ? String(r.assigned_name) : null,
@@ -2105,7 +2148,10 @@ function toTicketRow(r: Record<string, unknown>): TicketRow {
 function ticketOut(t: TicketRow) {
   return {
     id: t.id, userId: t.userId, subject: t.subject,
-    category: t.category, priority: t.priority, status: t.status,
+    category: t.category, categoryId: t.categoryId,
+    categoryName: t.categoryName,
+    priority: t.priority, prioritySource: t.prioritySource,
+    resolution: t.resolution, status: t.status,
     assignedAdminId: t.assignedAdminId, assignedName: t.assignedName,
     ownerName: t.ownerName, ownerEmail: t.ownerEmail,
     ownerUsername: t.ownerUsername,
@@ -2134,15 +2180,55 @@ function assertTicketAccess(user: UserRow, ticket: TicketRow) {
   }
 }
 
+/* Categorias de ticket configuráveis + prioridade derivada.
+   O usuário NÃO escolhe prioridade: ela é o maior nível entre a
+   prioridade base da categoria e a prioridade de suporte do plano
+   assinado (só conta com assinatura paga e plano válido; gratuita
+   ou atrasada entra como baixa). Admin pode ajustar depois. */
+type TicketCategoryRow = {
+  id: number; slug: string; name: string; description: string;
+  basePriority: string; active: boolean; sort: number;
+};
+function toTicketCategoryRow(r: Record<string, unknown>): TicketCategoryRow {
+  return {
+    id: num(r.id), slug: String(r.slug), name: String(r.name),
+    description: String(r.description ?? ""),
+    basePriority: ["baixa", "media", "alta"].includes(String(r.base_priority))
+      ? String(r.base_priority) : "media",
+    active: bool(r.active), sort: num(r.sort),
+  };
+}
+const PRIORITY_LEVEL: Record<string, number> = { baixa: 0, media: 1, alta: 2 };
+function maxPriority(a: string, b: string): string {
+  return (PRIORITY_LEVEL[a] ?? 1) >= (PRIORITY_LEVEL[b] ?? 1) ? a : b;
+}
+async function planSupportPriority(user: UserRow): Promise<{ priority: string; planName: string | null }> {
+  if (!user.planId || user.subscriptionStatus !== "paga"
+      || (user.planExpiresAt !== null && user.planExpiresAt < Date.now())) {
+    return { priority: "baixa", planName: null };
+  }
+  const plan = await queryOne("SELECT * FROM plans WHERE id = ?", [user.planId], toPlanRow);
+  if (!plan || !plan.active) return { priority: "baixa", planName: null };
+  return { priority: plan.supportPriority, planName: plan.name };
+}
+async function deriveTicketPriority(user: UserRow, category: TicketCategoryRow) {
+  const plan = await planSupportPriority(user);
+  const priority = maxPriority(category.basePriority, plan.priority);
+  const source = plan.planName
+    ? `categoria ${category.name} (${category.basePriority}) × plano ${plan.planName} (${plan.priority})`
+    : `categoria ${category.name} (${category.basePriority}) × sem plano pago (baixa)`;
+  return { priority, source };
+}
+
 export const actions: Record<string, Handler> = {
   /* ---------- Conta e acesso ---------- */
 
   getAuthState: defineAction(
     z.object({ token: z.string().max(200).optional() }),
     async (args) => {
-      const [user, config, total, publicView, maintenance] = await Promise.all([
+      const [user, config, total, publicView, maintenance, site] = await Promise.all([
         userFromToken(args.token), registrationConfig(), countUsers(),
-        publicViewEnabled(), maintenanceEnabled(),
+        publicViewEnabled(), maintenanceEnabled(), siteSettings(),
       ]);
       const isFirstSetup = total === 0;
       return {
@@ -2152,6 +2238,7 @@ export const actions: Record<string, Handler> = {
           && (isFirstSetup || (config.registrationOpen && total < config.maxUsers)),
         publicViewEnabled: publicView,
         maintenanceEnabled: maintenance,
+        site,
       };
     },
   ),
@@ -2677,12 +2764,22 @@ export const actions: Record<string, Handler> = {
          ORDER BY u.name COLLATE NOCASE ASC LIMIT 100`,
         [], (r) => ({ user: toUserRow(r), planName: r.plan_name ? String(r.plan_name) : null }),
       );
+      // Deduplicação: um membro por @ (a lista já vem de users, mas
+      // qualquer junção futura não pode duplicar a pessoa na tela).
+      const seen = new Set<string>();
       const members = rows
         .filter(({ user }) => !q
           || user.username?.includes(q) || user.name.toLowerCase().includes(q))
+        .filter(({ user }) => {
+          const key = (user.username ?? `id:${user.id}`).toLowerCase();
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        })
         .map(({ user, planName }) => ({
           name: user.name, username: user.username, bio: user.bio,
           planName, memberSince: new Date(user.createdAt).toISOString(),
+          role: user.role, visibility: user.profileVisibility,
         }));
       return { members };
     },
@@ -2710,6 +2807,9 @@ export const actions: Record<string, Handler> = {
           planName, memberSince: new Date(user.createdAt).toISOString(),
           isMe: user.id === me.id,
           visibility: user.profileVisibility,
+          role: user.role,
+          subscriptionStatus: user.id === me.id || me.role === "admin"
+            ? user.subscriptionStatus : null,
         },
       };
     },
@@ -3111,6 +3211,7 @@ export const actions: Record<string, Handler> = {
         publicMaskValues: await publicMaskEnabled(),
         publicViewEnabled: await publicViewEnabled(),
         maintenanceEnabled: await maintenanceEnabled(),
+        site: await siteSettings(),
       };
     },
   ),
@@ -3437,6 +3538,7 @@ export const actions: Record<string, Handler> = {
       priceCents: z.number().int().min(0, "Preço inválido.").max(MAX_CENTS),
       features: z.string().max(2000).default(""),
       active: z.boolean().default(true),
+      supportPriority: z.enum(TICKET_PRIORITIES).default("baixa"),
     }),
     async (args, ctx) => {
       const admin = await requireAdmin(args.token);
@@ -3444,9 +3546,10 @@ export const actions: Record<string, Handler> = {
       if (args.id) {
         const rows = await query(
           `UPDATE plans SET name = ?, price_cents = ?, features = ?,
-                  active = ?, updated_at = ? WHERE id = ? RETURNING id`,
+                  active = ?, support_priority = ?, updated_at = ?
+           WHERE id = ? RETURNING id`,
           [args.name, args.priceCents, args.features.trim(),
-           args.active ? 1 : 0, now, args.id],
+           args.active ? 1 : 0, args.supportPriority, now, args.id],
           (r) => num(r.id),
         );
         if (rows.length === 0) throw new Error("Plano não encontrado.");
@@ -3455,10 +3558,10 @@ export const actions: Record<string, Handler> = {
       }
       const sort = await count("SELECT count(*) AS n FROM plans");
       const created = await queryOne(
-        `INSERT INTO plans (name, price_cents, features, active, sort, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        `INSERT INTO plans (name, price_cents, features, active, support_priority, sort, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
         [args.name, args.priceCents, args.features.trim(),
-         args.active ? 1 : 0, sort, now, now],
+         args.active ? 1 : 0, args.supportPriority, sort, now, now],
         (r) => num(r.id),
       );
       await logAudit(admin, "plano_criado", args.name, ctx);
@@ -3793,47 +3896,91 @@ export const actions: Record<string, Handler> = {
     },
   ),
 
-  /* ---------- Tickets de suporte ----------
-     Usuário abre (assunto/categoria/prioridade/descrição), conversa
-     e pode fechar/reabrir. Admin vê a fila, assume (um admin por
-     ticket), responde e fecha. Limite de tickets abertos por conta. */
+  /* ---------- Tickets de suporte (estilo veja, adaptado) ----------
+     Usuário abre com assunto/categoria/descrição — prioridade é
+     derivada (categoria x plano), nunca escolhida por ele. Admin
+     vê a fila, assume (um por ticket), transfere, responde como
+     suporte, nota interna, ajusta status/prioridade/categoria e
+     fecha com resolução. Categorias são configuráveis no admin. */
+
+  /* Categorias ativas para o usuário abrir ticket, já com a
+     prioridade que será aplicada (derivada do plano dele). */
+  ticketCategories: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const [categories, site] = await Promise.all([
+        query(
+          `SELECT * FROM ticket_categories WHERE active = 1
+           ORDER BY sort ASC, id ASC`, [], toTicketCategoryRow,
+        ),
+        siteSettings(),
+      ]);
+      const withPriority = await Promise.all(categories.map(async (c) => {
+        const derived = await deriveTicketPriority(user, c);
+        return {
+          id: c.id, slug: c.slug, name: c.name,
+          description: c.description, basePriority: c.basePriority,
+          derivedPriority: derived.priority,
+        };
+      }));
+      return { categories: withPriority, supportNotice: site.supportNotice };
+    },
+  ),
 
   ticketCreate: defineAction(
     z.object({
       token: tokenField,
       subject: z.string().trim().min(3, "Informe o assunto do ticket.").max(120),
-      category: z.enum(TICKET_CATEGORIES).default("geral"),
-      priority: z.enum(TICKET_PRIORITIES).default("media"),
+      // Categoria configurável (id ou slug antigo). Prioridade NÃO
+      // vem do usuário: é derivada de categoria × plano assinado.
+      categoryId: z.number().int().positive().optional(),
+      category: z.string().trim().max(40).optional(),
       description: z.string().trim().min(5, "Descreva o problema ou pedido.").max(4000),
     }),
     async (args, ctx) => {
       const user = await requireUser(args.token);
+      const site = await siteSettings();
       const open = await count(
         "SELECT count(*) AS n FROM tickets WHERE user_id = ? AND status <> 'fechado'",
         [user.id],
       );
-      if (open >= MAX_OPEN_TICKETS) {
+      if (open >= site.maxOpenTickets) {
         throw new Error(
-          `Você já tem ${MAX_OPEN_TICKETS} tickets abertos. Feche ou aguarde um deles antes de abrir outro.`,
+          `Você já tem ${site.maxOpenTickets} tickets abertos. Feche ou aguarde um deles antes de abrir outro.`,
         );
       }
+      const category = args.categoryId
+        ? await queryOne(
+            "SELECT * FROM ticket_categories WHERE id = ? AND active = 1",
+            [args.categoryId], toTicketCategoryRow)
+        : await queryOne(
+            "SELECT * FROM ticket_categories WHERE slug = ? AND active = 1",
+            [(args.category ?? "geral").toLowerCase()], toTicketCategoryRow);
+      if (!category) throw new Error("Categoria de ticket inválida ou desativada.");
+      const derived = await deriveTicketPriority(user, category);
       const now = Date.now();
       const id = await queryOne(
         `INSERT INTO tickets
-           (user_id, subject, category, priority, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'aberto', ?, ?) RETURNING id`,
-        [user.id, args.subject, args.category, args.priority, now, now],
+           (user_id, subject, category, category_id, category_name,
+            priority, priority_source, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'aberto', ?, ?) RETURNING id`,
+        [user.id, args.subject, category.slug, category.id, category.name,
+         derived.priority, derived.source, now, now],
         (r) => num(r.id),
       );
       if (!id) throw new Error("Não foi possível abrir o ticket. Tente de novo.");
+      // Abertura é sempre como usuário (mesmo se a conta é admin):
+      // autoria da conversa distingue dono x suporte, não o cargo.
       await exec(
         `INSERT INTO ticket_messages
            (ticket_id, author_user_id, author_role, body, created_at)
-         VALUES (?, ?, ?, ?, ?)`,
-        [id, user.id, user.role, args.description, now],
+         VALUES (?, ?, 'user', ?, ?)`,
+        [id, user.id, args.description, now],
       );
-      await logAudit(user, "ticket_aberto", `#${id} ${args.subject}`, ctx);
-      return { ok: true, id };
+      await logAudit(user, "ticket_aberto",
+        `#${id} ${args.subject} [${category.name} · prioridade ${derived.priority}]`, ctx);
+      return { ok: true, id, priority: derived.priority, prioritySource: derived.source };
     },
   ),
 
@@ -3841,13 +3988,16 @@ export const actions: Record<string, Handler> = {
     z.object({ token: tokenField }),
     async (args) => {
       const user = await requireUser(args.token);
-      const rows = await query(
-        `SELECT t.*, a.name AS assigned_name FROM tickets t
-         LEFT JOIN users a ON a.id = t.assigned_admin_id
-         WHERE t.user_id = ? ORDER BY t.updated_at DESC LIMIT 100`,
-        [user.id], toTicketRow,
-      );
-      return { tickets: rows.map(ticketOut), maxOpen: MAX_OPEN_TICKETS };
+      const [rows, site] = await Promise.all([
+        query(
+          `SELECT t.*, a.name AS assigned_name FROM tickets t
+           LEFT JOIN users a ON a.id = t.assigned_admin_id
+           WHERE t.user_id = ? ORDER BY t.updated_at DESC LIMIT 100`,
+          [user.id], toTicketRow,
+        ),
+        siteSettings(),
+      ]);
+      return { tickets: rows.map(ticketOut), maxOpen: site.maxOpenTickets };
     },
   ),
 
@@ -3857,20 +4007,47 @@ export const actions: Record<string, Handler> = {
       const user = await requireUser(args.token);
       const ticket = await loadTicket(args.ticketId);
       assertTicketAccess(user, ticket);
+      const isAdminView = user.role === "admin";
       const messages = await query(
         `SELECT m.*, u.name AS author_name, u.username AS author_username
          FROM ticket_messages m JOIN users u ON u.id = m.author_user_id
-         WHERE m.ticket_id = ? ORDER BY m.id ASC LIMIT 500`,
+         WHERE m.ticket_id = ? ${isAdminView ? "" : "AND m.is_internal = 0"}
+         ORDER BY m.id ASC LIMIT 500`,
         [args.ticketId],
         (r) => ({
           id: num(r.id), authorUserId: num(r.author_user_id),
           authorName: String(r.author_name),
           authorUsername: r.author_username ? String(r.author_username) : null,
-          authorRole: String(r.author_role), body: String(r.body),
+          // Papel NA CONVERSA: 'admin' = suporte, 'user' = dono.
+          authorRole: r.author_role === "admin" ? "admin" : "user",
+          isInternal: bool(r.is_internal),
+          body: String(r.body),
           createdAt: new Date(num(r.created_at)).toISOString(),
         }),
       );
-      return { ticket: ticketOut(ticket), messages };
+      const admins = isAdminView
+        ? await query(
+            `SELECT id, name, username FROM users
+             WHERE role = 'admin' AND suspended = 0 ORDER BY name ASC`,
+            [], (r) => ({
+              id: num(r.id), name: String(r.name),
+              username: r.username ? String(r.username) : null,
+            }),
+          )
+        : [];
+      const categories = isAdminView
+        ? await query(
+            "SELECT * FROM ticket_categories ORDER BY sort ASC, id ASC",
+            [], toTicketCategoryRow,
+          )
+        : [];
+      return {
+        ticket: ticketOut(ticket), messages, admins,
+        categories: categories.map((c) => ({
+          id: c.id, slug: c.slug, name: c.name, description: c.description,
+          basePriority: c.basePriority, active: c.active, sort: c.sort,
+        })),
+      };
     },
   ),
 
@@ -3878,6 +4055,10 @@ export const actions: Record<string, Handler> = {
     z.object({
       token: tokenField, ticketId: z.number().int().positive(),
       body: z.string().trim().min(1, "Escreva a mensagem.").max(4000),
+      // true quando a resposta vem da tela do admin (suporte);
+      // false/ausente = dono respondendo. Servidor confere o cargo.
+      asAdmin: z.boolean().optional(),
+      internal: z.boolean().optional(),
     }),
     async (args, ctx) => {
       const user = await requireUser(args.token);
@@ -3886,9 +4067,15 @@ export const actions: Record<string, Handler> = {
       if (ticket.status === "fechado") {
         throw new Error("Esse ticket está fechado. Reabra para continuar a conversa.");
       }
+      const asAdmin = Boolean(args.asAdmin);
+      if (asAdmin && user.role !== "admin") {
+        throw new Error("Só o administrador responde como suporte.");
+      }
+      if (args.internal && !asAdmin) {
+        throw new Error("Nota interna é só do suporte.");
+      }
       const now = Date.now();
-      if (user.role === "admin" && ticket.userId !== user.id) {
-        // Trava: quem assumiu responde; outro admin não entra no meio.
+      if (asAdmin) {
         if (ticket.assignedAdminId && ticket.assignedAdminId !== user.id) {
           throw new Error(
             `Esse ticket está em atendimento por ${ticket.assignedName ?? "outro admin"}.`,
@@ -3896,31 +4083,53 @@ export const actions: Record<string, Handler> = {
         }
         if (!ticket.assignedAdminId) {
           await exec(
-            `UPDATE tickets SET assigned_admin_id = ?, status = 'em_atendimento',
-                    updated_at = ? WHERE id = ? AND assigned_admin_id IS NULL`,
+            `UPDATE tickets SET assigned_admin_id = ?, updated_at = ?
+             WHERE id = ? AND assigned_admin_id IS NULL`,
             [user.id, now, args.ticketId],
           );
         }
       }
       await exec(
         `INSERT INTO ticket_messages
-           (ticket_id, author_user_id, author_role, body, created_at)
-         VALUES (?, ?, ?, ?, ?)`,
-        [args.ticketId, user.id, user.role, args.body, now],
+           (ticket_id, author_user_id, author_role, is_internal, body, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [args.ticketId, user.id, asAdmin ? "admin" : "user",
+         args.internal ? 1 : 0, args.body, now],
       );
-      await exec("UPDATE tickets SET updated_at = ? WHERE id = ?", [now, args.ticketId]);
-      await logAudit(user, "ticket_resposta", `#${args.ticketId}`, ctx);
+      if (!args.internal) {
+        // Fluxo estilo veja: suporte responde -> aguardando usuário;
+        // usuário responde -> volta para atendimento/aberto.
+        const next = asAdmin
+          ? "aguardando_usuario"
+          : (ticket.assignedAdminId || ticket.status === "aguardando_usuario"
+              ? "em_atendimento" : "aberto");
+        await exec(
+          "UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?",
+          [next, now, args.ticketId],
+        );
+      } else {
+        await exec("UPDATE tickets SET updated_at = ? WHERE id = ?", [now, args.ticketId]);
+      }
+      await logAudit(user, args.internal ? "ticket_nota_interna" : "ticket_resposta",
+        `#${args.ticketId}${asAdmin ? " (suporte)" : ""}`, ctx);
       return { ok: true };
     },
   ),
 
   ticketClose: defineAction(
-    z.object({ token: tokenField, ticketId: z.number().int().positive() }),
+    z.object({
+      token: tokenField, ticketId: z.number().int().positive(),
+      resolution: z.string().trim().max(500).optional(),
+      asAdmin: z.boolean().optional(),
+    }),
     async (args, ctx) => {
       const user = await requireUser(args.token);
       const ticket = await loadTicket(args.ticketId);
       assertTicketAccess(user, ticket);
-      if (user.role === "admin" && ticket.userId !== user.id
+      if (args.asAdmin && user.role !== "admin") {
+        throw new Error("Só o administrador fecha como suporte.");
+      }
+      if (user.role === "admin" && args.asAdmin
           && ticket.assignedAdminId && ticket.assignedAdminId !== user.id) {
         throw new Error(
           `Esse ticket está em atendimento por ${ticket.assignedName ?? "outro admin"}.`,
@@ -3929,29 +4138,47 @@ export const actions: Record<string, Handler> = {
       if (ticket.status === "fechado") return { ok: true };
       const now = Date.now();
       await exec(
-        "UPDATE tickets SET status = 'fechado', closed_at = ?, updated_at = ? WHERE id = ?",
-        [now, now, args.ticketId],
+        `UPDATE tickets SET status = 'fechado', closed_at = ?, updated_at = ?,
+                resolution = COALESCE(?, resolution) WHERE id = ?`,
+        [now, now, args.resolution?.trim() || null, args.ticketId],
       );
+      if (args.resolution?.trim()) {
+        await exec(
+          `INSERT INTO ticket_messages
+             (ticket_id, author_user_id, author_role, body, created_at)
+           VALUES (?, ?, ?, ?, ?)`,
+          [args.ticketId, user.id, args.asAdmin ? "admin" : "user",
+           `Ticket fechado. Resolução: ${args.resolution.trim()}`, now],
+        );
+      }
       await logAudit(user, "ticket_fechado", `#${args.ticketId}`, ctx);
       return { ok: true };
     },
   ),
 
   ticketReopen: defineAction(
-    z.object({ token: tokenField, ticketId: z.number().int().positive() }),
+    z.object({
+      token: tokenField, ticketId: z.number().int().positive(),
+      message: z.string().trim().max(4000).optional(),
+      asAdmin: z.boolean().optional(),
+    }),
     async (args, ctx) => {
       const user = await requireUser(args.token);
       const ticket = await loadTicket(args.ticketId);
       assertTicketAccess(user, ticket);
+      if (args.asAdmin && user.role !== "admin") {
+        throw new Error("Só o administrador reabre como suporte.");
+      }
       if (ticket.status !== "fechado") return { ok: true };
-      if (user.role !== "admin") {
+      if (!args.asAdmin) {
+        const site = await siteSettings();
         const open = await count(
           "SELECT count(*) AS n FROM tickets WHERE user_id = ? AND status <> 'fechado'",
           [user.id],
         );
-        if (open >= MAX_OPEN_TICKETS) {
+        if (open >= site.maxOpenTickets) {
           throw new Error(
-            `Você já tem ${MAX_OPEN_TICKETS} tickets abertos. Feche um antes de reabrir este.`,
+            `Você já tem ${site.maxOpenTickets} tickets abertos. Feche um antes de reabrir este.`,
           );
         }
       }
@@ -3961,6 +4188,15 @@ export const actions: Record<string, Handler> = {
          WHERE id = ?`,
         [ticket.assignedAdminId ? "em_atendimento" : "aberto", now, args.ticketId],
       );
+      if (args.message?.trim()) {
+        await exec(
+          `INSERT INTO ticket_messages
+             (ticket_id, author_user_id, author_role, body, created_at)
+           VALUES (?, ?, ?, ?, ?)`,
+          [args.ticketId, user.id, args.asAdmin ? "admin" : "user",
+           args.message.trim(), now],
+        );
+      }
       await logAudit(user, "ticket_reaberto", `#${args.ticketId}`, ctx);
       return { ok: true };
     },
@@ -3969,9 +4205,11 @@ export const actions: Record<string, Handler> = {
   adminTicketList: defineAction(
     z.object({
       token: tokenField,
-      filter: z.enum(["todos", "abertos", "em_atendimento", "fechados", "meus"])
+      filter: z.enum(["todos", "abertos", "em_atendimento", "aguardando_usuario", "fechados", "meus"])
         .default("todos"),
       query: z.string().trim().max(80).optional(),
+      categoryId: z.number().int().positive().optional(),
+      priority: z.enum(TICKET_PRIORITIES).optional(),
     }),
     async (args) => {
       const admin = await requireAdmin(args.token);
@@ -3986,17 +4224,24 @@ export const actions: Record<string, Handler> = {
          WHERE (CASE ?
                   WHEN 'abertos' THEN t.status = 'aberto'
                   WHEN 'em_atendimento' THEN t.status = 'em_atendimento'
+                  WHEN 'aguardando_usuario' THEN t.status = 'aguardando_usuario'
                   WHEN 'fechados' THEN t.status = 'fechado'
                   WHEN 'meus' THEN t.assigned_admin_id = ? AND t.status <> 'fechado'
                   ELSE 1 END)
+           AND (? IS NULL OR t.category_id = ?)
+           AND (? IS NULL OR t.priority = ?)
            AND (lower(t.subject) LIKE ? OR lower(u.name) LIKE ?
                 OR lower(u.email) LIKE ?
-                OR lower(coalesce(u.username, '')) LIKE ?)
+                OR lower(coalesce(u.username, '')) LIKE ?
+                OR lower(coalesce(t.category_name, t.category)) LIKE ?)
          ORDER BY (t.status = 'fechado') ASC,
                   CASE t.priority WHEN 'alta' THEN 0 WHEN 'media' THEN 1 ELSE 2 END,
                   t.updated_at DESC
          LIMIT 200`,
-        [args.filter, admin.id, like, like, like, like],
+        [args.filter, admin.id,
+         args.categoryId ?? null, args.categoryId ?? null,
+         args.priority ?? null, args.priority ?? null,
+         like, like, like, like, like],
         toTicketRow,
       );
       const counts = await query(
@@ -4004,13 +4249,22 @@ export const actions: Record<string, Handler> = {
         [], (r) => ({ status: String(r.status), n: num(r.n) }),
       );
       const byStatus = new Map(counts.map((c) => [c.status, c.n]));
+      const categories = await query(
+        "SELECT * FROM ticket_categories ORDER BY sort ASC, id ASC",
+        [], toTicketCategoryRow,
+      );
       return {
         tickets: rows.map(ticketOut),
         counts: {
           aberto: byStatus.get("aberto") ?? 0,
           emAtendimento: byStatus.get("em_atendimento") ?? 0,
+          aguardandoUsuario: byStatus.get("aguardando_usuario") ?? 0,
           fechado: byStatus.get("fechado") ?? 0,
         },
+        categories: categories.map((c) => ({
+          id: c.id, slug: c.slug, name: c.name, description: c.description,
+          basePriority: c.basePriority, active: c.active, sort: c.sort,
+        })),
       };
     },
   ),
@@ -4030,7 +4284,9 @@ export const actions: Record<string, Handler> = {
       }
       const now = Date.now();
       const claimed = await query(
-        `UPDATE tickets SET assigned_admin_id = ?, status = 'em_atendimento',
+        `UPDATE tickets SET assigned_admin_id = ?,
+                status = CASE WHEN status = 'aguardando_usuario'
+                              THEN 'aguardando_usuario' ELSE 'em_atendimento' END,
                 updated_at = ?
          WHERE id = ? AND (assigned_admin_id IS NULL OR assigned_admin_id = ?)
          RETURNING id`,
@@ -4060,6 +4316,193 @@ export const actions: Record<string, Handler> = {
       }
       await logAudit(admin, "ticket_liberado", `#${args.ticketId}`, ctx);
       return { ok: true };
+    },
+  ),
+
+  /* Transferir para outro admin (estilo veja), com motivo opcional
+     registrado como nota interna. */
+  adminTicketTransfer: defineAction(
+    z.object({
+      token: tokenField, ticketId: z.number().int().positive(),
+      toAdminId: z.number().int().positive(),
+      reason: z.string().trim().max(500).optional(),
+    }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      const ticket = await loadTicket(args.ticketId);
+      if (ticket.status === "fechado") throw new Error("Ticket fechado não transfere.");
+      const target = await queryOne(
+        "SELECT * FROM users WHERE id = ? AND role = 'admin' AND suspended = 0",
+        [args.toAdminId], toUserRow,
+      );
+      if (!target) throw new Error("Admin de destino não encontrado.");
+      const now = Date.now();
+      await exec(
+        `UPDATE tickets SET assigned_admin_id = ?,
+                status = CASE WHEN status = 'aguardando_usuario'
+                              THEN 'aguardando_usuario' ELSE 'em_atendimento' END,
+                updated_at = ? WHERE id = ?`,
+        [target.id, now, args.ticketId],
+      );
+      await exec(
+        `INSERT INTO ticket_messages
+           (ticket_id, author_user_id, author_role, is_internal, body, created_at)
+         VALUES (?, ?, 'admin', 1, ?, ?)`,
+        [args.ticketId, admin.id,
+         `Ticket transferido para ${target.name}${args.reason ? `: ${args.reason}` : ""}.`,
+         now],
+      );
+      await logAudit(admin, "ticket_transferido",
+        `#${args.ticketId} -> ${target.name}`, ctx);
+      return { ok: true };
+    },
+  ),
+
+  /* Admin ajusta status/prioridade/categoria do ticket. Prioridade
+     manual aqui é exceção registrada (priority_source = admin). */
+  adminTicketUpdate: defineAction(
+    z.object({
+      token: tokenField, ticketId: z.number().int().positive(),
+      status: z.enum(["aberto", "em_atendimento", "aguardando_usuario", "fechado"]).optional(),
+      priority: z.enum(TICKET_PRIORITIES).optional(),
+      categoryId: z.number().int().positive().optional(),
+    }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      const ticket = await loadTicket(args.ticketId);
+      const now = Date.now();
+      let category: TicketCategoryRow | null = null;
+      if (args.categoryId) {
+        category = await queryOne(
+          "SELECT * FROM ticket_categories WHERE id = ?",
+          [args.categoryId], toTicketCategoryRow,
+        );
+        if (!category) throw new Error("Categoria não encontrada.");
+      }
+      await exec(
+        `UPDATE tickets SET
+           status = COALESCE(?, status),
+           closed_at = CASE WHEN ? = 'fechado' THEN ?
+                            WHEN ? IS NOT NULL THEN NULL ELSE closed_at END,
+           priority = COALESCE(?, priority),
+           priority_source = CASE WHEN ? IS NOT NULL
+                                  THEN 'ajustada pelo admin' ELSE priority_source END,
+           category_id = COALESCE(?, category_id),
+           category = COALESCE(?, category),
+           category_name = COALESCE(?, category_name),
+           updated_at = ?
+         WHERE id = ?`,
+        [args.status ?? null, args.status ?? null, now, args.status ?? null,
+         args.priority ?? null, args.priority ?? null,
+         category?.id ?? null, category?.slug ?? null, category?.name ?? null,
+         now, args.ticketId],
+      );
+      await logAudit(admin, "ticket_atualizado",
+        `#${args.ticketId} status=${args.status ?? ticket.status} prioridade=${args.priority ?? ticket.priority}${category ? ` categoria=${category.name}` : ""}`,
+        ctx);
+      return { ok: true };
+    },
+  ),
+
+  /* CRUD de categorias de ticket (admin). Excluir só sem tickets;
+     com tickets, desativa (histórico preservado). */
+  adminTicketCategorySave: defineAction(
+    z.object({
+      token: tokenField,
+      id: z.number().int().positive().nullable().optional(),
+      name: z.string().trim().min(2, "Informe o nome da categoria.").max(60),
+      description: z.string().trim().max(200).default(""),
+      basePriority: z.enum(TICKET_PRIORITIES).default("media"),
+      active: z.boolean().default(true),
+      sort: z.number().int().min(0).max(999).optional(),
+    }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      const now = Date.now();
+      if (args.id) {
+        const rows = await query(
+          `UPDATE ticket_categories SET name = ?, description = ?,
+                  base_priority = ?, active = ?, sort = COALESCE(?, sort),
+                  updated_at = ? WHERE id = ? RETURNING id`,
+          [args.name, args.description, args.basePriority,
+           args.active ? 1 : 0, args.sort ?? null, now, args.id],
+          (r) => num(r.id),
+        );
+        if (rows.length === 0) throw new Error("Categoria não encontrada.");
+        await logAudit(admin, "ticket_categoria_editada", args.name, ctx);
+        return { ok: true, id: args.id };
+      }
+      const slugBase = args.name.toLowerCase()
+        .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 36)
+        || "categoria";
+      let slug = slugBase;
+      for (let i = 2; ; i++) {
+        const taken = await queryOne(
+          "SELECT id FROM ticket_categories WHERE slug = ?", [slug],
+          (r) => num(r.id),
+        );
+        if (!taken) break;
+        slug = `${slugBase}-${i}`;
+      }
+      const sort = args.sort ?? await count("SELECT count(*) AS n FROM ticket_categories");
+      const created = await queryOne(
+        `INSERT INTO ticket_categories
+           (slug, name, description, base_priority, active, sort, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        [slug, args.name, args.description, args.basePriority,
+         args.active ? 1 : 0, sort, now, now],
+        (r) => num(r.id),
+      );
+      await logAudit(admin, "ticket_categoria_criada", args.name, ctx);
+      return { ok: true, id: created ?? 0 };
+    },
+  ),
+
+  adminTicketCategoryDelete: defineAction(
+    z.object({ token: tokenField, id: z.number().int().positive() }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      const cat = await queryOne(
+        "SELECT * FROM ticket_categories WHERE id = ?", [args.id],
+        toTicketCategoryRow,
+      );
+      if (!cat) throw new Error("Categoria não encontrada.");
+      const used = await count(
+        "SELECT count(*) AS n FROM tickets WHERE category_id = ?", [args.id],
+      );
+      if (used > 0) {
+        throw new Error(
+          "Essa categoria já tem tickets. Desative em vez de excluir para preservar o histórico.",
+        );
+      }
+      await exec("DELETE FROM ticket_categories WHERE id = ?", [args.id]);
+      await logAudit(admin, "ticket_categoria_excluida", cat.name, ctx);
+      return { ok: true };
+    },
+  ),
+
+  /* Configurações do site (admin): nome, descrição, mensagens e
+     limite de tickets. Manutenção/registros/visão pública têm
+     toggles próprios; aqui ficam os textos e limites gerais. */
+  adminSiteSettingsSave: defineAction(
+    z.object({
+      token: tokenField,
+      siteName: z.string().trim().min(2, "Informe o nome do site.").max(60),
+      siteDescription: z.string().trim().max(160).default(""),
+      maintenanceMessage: z.string().trim().max(300).default(""),
+      supportNotice: z.string().trim().max(300).default(""),
+      maxOpenTickets: z.number().int().min(1).max(50),
+    }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      await setSetting("site_name", args.siteName);
+      await setSetting("site_description", args.siteDescription);
+      await setSetting("maintenance_message", args.maintenanceMessage);
+      await setSetting("support_notice", args.supportNotice);
+      await setSetting("max_open_tickets", String(args.maxOpenTickets));
+      await logAudit(admin, "config_site", args.siteName, ctx);
+      return { ok: true, site: await siteSettings() };
     },
   ),
 
