@@ -126,6 +126,32 @@ const DEFAULT_CATEGORIES: { type: "receita" | "despesa"; name: string; color: st
 
 /* ---------------- Tipos das linhas ---------------- */
 
+/* Links sociais do perfil (schema v10): guardados como JSON em
+   users.social_links; só as chaves conhecidas, strings limitadas. */
+type SocialLinks = {
+  instagram: string | null; whatsapp: string | null;
+  youtube: string | null; discord: string | null;
+  contactEmail: string | null; website: string | null;
+};
+const EMPTY_SOCIAL_LINKS: SocialLinks = {
+  instagram: null, whatsapp: null, youtube: null, discord: null,
+  contactEmail: null, website: null,
+};
+function parseSocialLinks(raw: unknown): SocialLinks {
+  if (!raw || typeof raw !== "string") return { ...EMPTY_SOCIAL_LINKS };
+  try {
+    const obj = JSON.parse(raw) as Record<string, unknown>;
+    const pick = (k: keyof SocialLinks) =>
+      typeof obj[k] === "string" && (obj[k] as string).trim()
+        ? (obj[k] as string).trim().slice(0, 300) : null;
+    return {
+      instagram: pick("instagram"), whatsapp: pick("whatsapp"),
+      youtube: pick("youtube"), discord: pick("discord"),
+      contactEmail: pick("contactEmail"), website: pick("website"),
+    };
+  } catch { return { ...EMPTY_SOCIAL_LINKS }; }
+}
+
 type UserRow = {
   id: number; name: string; username: string | null; email: string; passwordHash: string;
   role: "admin" | "user"; suspended: boolean; createdAt: number;
@@ -135,6 +161,7 @@ type UserRow = {
   totpPendingSecret: string | null; totpPendingExpiresAt: number | null;
   totpLastCounter: number | null; totpEnabledAt: number | null;
   profileVisibility: "publico" | "privado"; bio: string | null;
+  verified: boolean; socialLinks: SocialLinks;
 };
 type CatRow = {
   id: number; userId: number | null; type: "receita" | "despesa"; name: string;
@@ -180,6 +207,8 @@ function toUserRow(r: Record<string, unknown>): UserRow {
     totpEnabledAt: numOrNull(r.totp_enabled_at),
     profileVisibility: r.profile_visibility === "publico" ? "publico" : "privado",
     bio: r.bio ? String(r.bio) : null,
+    verified: bool(r.verified),
+    socialLinks: parseSocialLinks(r.social_links),
   };
 }
 function toCatRow(r: Record<string, unknown>): CatRow {
@@ -1190,13 +1219,27 @@ async function setSetting(key: string, value: string) {
 
 const countUsers = () => count("SELECT count(*) AS n FROM users");
 
-function toUserOut(u: UserRow) {
+async function followCounts(userId: number) {
+  const row = await queryOne(
+    `SELECT (SELECT count(*) FROM follows WHERE followed_id = ?) AS followers,
+            (SELECT count(*) FROM follows WHERE follower_id = ?) AS following`,
+    [userId, userId],
+    (r) => ({ followersCount: num(r.followers), followingCount: num(r.following) }),
+  );
+  return row ?? { followersCount: 0, followingCount: 0 };
+}
+
+async function toUserOut(u: UserRow) {
+  const counts = await followCounts(u.id);
   return {
     id: u.id, name: u.name, username: u.username, email: u.email,
     role: u.role, subscriptionStatus: u.subscriptionStatus,
     planId: u.planId,
     planExpiresAt: u.planExpiresAt ? new Date(u.planExpiresAt).toISOString() : null,
     profileVisibility: u.profileVisibility, bio: u.bio,
+    verified: u.verified, socialLinks: u.socialLinks,
+    followersCount: counts.followersCount,
+    followingCount: counts.followingCount,
     memberSince: new Date(u.createdAt).toISOString(),
   };
 }
@@ -2220,6 +2263,358 @@ async function deriveTicketPriority(user: UserRow, category: TicketCategoryRow) 
   return { priority, source };
 }
 
+
+/* ---------------- Schema v10: notificações e afins ----------------
+   Notificações internas (sino), notícias, banners, denúncias,
+   seguidores, metas, preferências, conquistas e pagamentos de
+   assinatura registrados pelo admin. As preferências controlam só
+   tickets/notícias/comunicados; os demais avisos (seguidor, denúncia
+   resolvida, plano/pagamento) sempre chegam. Falha ao notificar
+   nunca derruba a ação principal (mesmo espírito da auditoria). */
+
+type NotifyPref = "tickets" | "news" | "broadcast";
+const NOTIFY_PREF_COLUMN: Record<NotifyPref, string> = {
+  tickets: "notify_tickets",
+  news: "notify_news",
+  broadcast: "notify_broadcast",
+};
+type NotifyOpts = {
+  type: string; title: string; message: string;
+  linkKind?: string | null; linkId?: number | null;
+  pref?: NotifyPref | null;
+};
+
+async function notifyUser(userId: number, opts: NotifyOpts): Promise<boolean> {
+  try {
+    const prefClause = opts.pref
+      ? `AND coalesce(p.${NOTIFY_PREF_COLUMN[opts.pref]}, 1) = 1` : "";
+    const res = await exec(
+      `INSERT INTO notifications
+         (user_id, type, title, message, link_kind, link_id, read_at, created_at)
+       SELECT u.id, ?, ?, ?, ?, ?, NULL, ?
+       FROM users u
+       LEFT JOIN user_preferences p ON p.user_id = u.id
+       WHERE u.id = ? AND u.suspended = 0 ${prefClause}`,
+      [opts.type, opts.title.slice(0, 160), opts.message.slice(0, 1000),
+       opts.linkKind ?? null, opts.linkId ?? null, Date.now(), userId],
+    );
+    return Number(res.rowsAffected ?? 0) > 0;
+  } catch { return false; }
+}
+
+async function notifyUsers(userIds: number[], opts: NotifyOpts) {
+  for (const id of [...new Set(userIds)]) await notifyUser(id, opts);
+}
+
+/** Todos os admins ativos (menos quem agiu). */
+async function notifyAdmins(exceptUserId: number, opts: NotifyOpts) {
+  try {
+    const admins = await query(
+      "SELECT id FROM users WHERE role = 'admin' AND suspended = 0 AND id <> ?",
+      [exceptUserId], (r) => num(r.id),
+    );
+    await notifyUsers(admins, opts);
+  } catch { /* notificação não derruba a ação */ }
+}
+
+/** Comunicado/notícia para todo mundo (menos o autor), respeitando a
+    preferência indicada. Devolve quantas notificações foram criadas. */
+async function notifyEveryoneExcept(
+  exceptUserId: number, pref: NotifyPref, opts: NotifyOpts,
+): Promise<number> {
+  const res = await exec(
+    `INSERT INTO notifications
+       (user_id, type, title, message, link_kind, link_id, read_at, created_at)
+     SELECT u.id, ?, ?, ?, ?, ?, NULL, ?
+     FROM users u
+     LEFT JOIN user_preferences p ON p.user_id = u.id
+     WHERE u.id <> ? AND u.suspended = 0
+       AND coalesce(p.${NOTIFY_PREF_COLUMN[pref]}, 1) = 1`,
+    [opts.type, opts.title.slice(0, 160), opts.message.slice(0, 1000),
+     opts.linkKind ?? null, opts.linkId ?? null, Date.now(), exceptUserId],
+  );
+  return Number(res.rowsAffected ?? 0);
+}
+
+type Preferences = {
+  notifyTickets: boolean; notifyNews: boolean; notifyBroadcast: boolean;
+};
+async function getPreferences(userId: number): Promise<Preferences> {
+  const row = await queryOne(
+    "SELECT * FROM user_preferences WHERE user_id = ?", [userId],
+    (r) => ({
+      notifyTickets: bool(r.notify_tickets),
+      notifyNews: bool(r.notify_news),
+      notifyBroadcast: bool(r.notify_broadcast),
+    }),
+  );
+  return row ?? { notifyTickets: true, notifyNews: true, notifyBroadcast: true };
+}
+
+/** URL externa segura: só http/https (domínio sem esquema ganha
+    https://). Caminho interno (/...) só quando allowRelative. */
+function cleanUrl(
+  raw: string | null | undefined, label: string, allowRelative = false,
+): string | null {
+  const v = (raw ?? "").trim();
+  if (!v) return null;
+  if (v.length > 500 || /\s/.test(v)) {
+    throw new Error(`${label} inválido. Confira o endereço informado.`);
+  }
+  if (allowRelative && v.startsWith("/") && !v.startsWith("//")) return v;
+  const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(v) ? v : `https://${v}`;
+  let url: URL;
+  try { url = new URL(withScheme); } catch {
+    throw new Error(`${label} inválido. Confira o endereço informado.`);
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new Error(`${label} inválido: use um endereço http ou https.`);
+  }
+  if (!url.hostname.includes(".")) {
+    throw new Error(`${label} inválido. Confira o endereço informado.`);
+  }
+  return url.toString();
+}
+
+const socialLinksField = z.object({
+  instagram: z.string().trim().max(200).nullable().optional(),
+  whatsapp: z.string().trim().max(30).nullable().optional(),
+  youtube: z.string().trim().max(200).nullable().optional(),
+  discord: z.string().trim().max(200).nullable().optional(),
+  contactEmail: z.string().trim().max(160).nullable().optional(),
+  website: z.string().trim().max(300).nullable().optional(),
+}).optional();
+
+/** Valida/limita os links sociais e mistura com os atuais (campo
+    ausente mantém, campo vazio apaga). */
+function validateSocialLinks(
+  input: z.infer<typeof socialLinksField>, existing: SocialLinks,
+): SocialLinks {
+  if (!input) return existing;
+  const out: SocialLinks = { ...existing };
+  const handle = (
+    value: string | null | undefined, label: string, re: RegExp,
+  ): string | null | undefined => {
+    if (value === undefined) return undefined;
+    const v = (value ?? "").trim();
+    if (!v) return null;
+    if (/\s/.test(v)) throw new Error(`${label} inválido: não use espaços.`);
+    // Usuário/handle primeiro (pode ter ponto, ex.: maria.fin); só vira
+    // URL se tiver esquema ou barra (instagram.com/maria).
+    if (re.test(v)) return v;
+    if (/^https?:\/\//i.test(v) || v.includes("/")) {
+      return cleanUrl(v, label);
+    }
+    throw new Error(`${label} inválido. Confira o usuário informado.`);
+  };
+  const ig = handle(input.instagram, "Instagram", /^@?[A-Za-z0-9._]{1,30}$/);
+  if (ig !== undefined) out.instagram = ig?.replace(/^@/, "") ?? null;
+  const yt = handle(input.youtube, "YouTube", /^@?[A-Za-z0-9._-]{3,50}$/);
+  if (yt !== undefined) out.youtube = yt;
+  const dc = handle(input.discord, "Discord", /^[a-z0-9._]{2,32}$/);
+  if (dc !== undefined) out.discord = dc;
+  if (input.whatsapp !== undefined) {
+    const v = (input.whatsapp ?? "").trim();
+    if (!v) out.whatsapp = null;
+    else {
+      const digits = v.replace(/\D/g, "");
+      if (!/^\+?[0-9 ()-]+$/.test(v) || digits.length < 10 || digits.length > 15) {
+        throw new Error("WhatsApp inválido: informe DDD + número (ex.: 11 99999-9999).");
+      }
+      out.whatsapp = v;
+    }
+  }
+  if (input.contactEmail !== undefined) {
+    const v = (input.contactEmail ?? "").trim().toLowerCase();
+    if (!v) out.contactEmail = null;
+    else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) {
+      throw new Error("E-mail de contato inválido.");
+    } else out.contactEmail = v;
+  }
+  if (input.website !== undefined) {
+    out.website = cleanUrl(input.website, "Site");
+  }
+  return out;
+}
+
+function notificationOut(r: Record<string, unknown>) {
+  return {
+    id: num(r.id), type: String(r.type), title: String(r.title),
+    message: String(r.message),
+    linkKind: r.link_kind ? String(r.link_kind) : null,
+    linkId: numOrNull(r.link_id),
+    read: r.read_at !== null && r.read_at !== undefined,
+    createdAt: new Date(num(r.created_at)).toISOString(),
+  };
+}
+
+function newsOut(r: Record<string, unknown>) {
+  return {
+    id: num(r.id), title: String(r.title),
+    summary: String(r.summary ?? ""), body: String(r.body),
+    category: String(r.category ?? "geral"),
+    imageUrl: r.image_url ? String(r.image_url) : null,
+    published: bool(r.published), featured: bool(r.featured),
+    views: num(r.views),
+    authorId: numOrNull(r.author_id),
+    authorName: r.author_name ? String(r.author_name) : null,
+    createdAt: new Date(num(r.created_at)).toISOString(),
+    updatedAt: new Date(num(r.updated_at)).toISOString(),
+  };
+}
+
+function bannerOut(r: Record<string, unknown>) {
+  return {
+    id: num(r.id), title: String(r.title),
+    description: String(r.description ?? ""),
+    imageUrl: r.image_url ? String(r.image_url) : null,
+    linkUrl: r.link_url ? String(r.link_url) : null,
+    active: bool(r.active), sort: num(r.sort),
+    views: num(r.views), clicks: num(r.clicks),
+    createdAt: new Date(num(r.created_at)).toISOString(),
+    updatedAt: new Date(num(r.updated_at)).toISOString(),
+  };
+}
+
+const REPORT_STATUSES = ["pendente", "em_analise", "resolvida", "rejeitada"] as const;
+type ReportStatus = (typeof REPORT_STATUSES)[number];
+
+function reportOut(r: Record<string, unknown>) {
+  return {
+    id: num(r.id),
+    reporterId: num(r.reporter_id),
+    reporterName: r.reporter_name ? String(r.reporter_name) : null,
+    reporterUsername: r.reporter_username ? String(r.reporter_username) : null,
+    reportedUserId: num(r.reported_user_id),
+    reportedName: r.reported_name ? String(r.reported_name) : null,
+    reportedUsername: r.reported_username ? String(r.reported_username) : null,
+    reason: String(r.reason),
+    detail: r.detail ? String(r.detail) : null,
+    status: (REPORT_STATUSES as readonly string[]).includes(String(r.status))
+      ? (r.status as ReportStatus) : "pendente",
+    assignedAdminId: numOrNull(r.assigned_admin_id),
+    assignedName: r.assigned_name ? String(r.assigned_name) : null,
+    resolution: r.resolution ? String(r.resolution) : null,
+    createdAt: new Date(num(r.created_at)).toISOString(),
+    updatedAt: new Date(num(r.updated_at)).toISOString(),
+  };
+}
+const REPORT_SELECT = `SELECT rp.*,
+    rep.name AS reporter_name, rep.username AS reporter_username,
+    tgt.name AS reported_name, tgt.username AS reported_username,
+    adm.name AS assigned_name
+  FROM reports rp
+  JOIN users rep ON rep.id = rp.reporter_id
+  JOIN users tgt ON tgt.id = rp.reported_user_id
+  LEFT JOIN users adm ON adm.id = rp.assigned_admin_id`;
+
+function goalOut(r: Record<string, unknown>) {
+  const target = num(r.target_cents);
+  const current = num(r.current_cents);
+  return {
+    id: num(r.id), title: String(r.title),
+    targetCents: target, currentCents: current,
+    deadline: r.deadline ? String(r.deadline) : null,
+    progressPercent: target > 0
+      ? Math.min(100, Math.round((current / target) * 100)) : 0,
+    createdAt: new Date(num(r.created_at)).toISOString(),
+    updatedAt: new Date(num(r.updated_at)).toISOString(),
+  };
+}
+
+function paymentOut(r: Record<string, unknown>) {
+  return {
+    id: num(r.id), userId: num(r.user_id),
+    userName: r.user_name ? String(r.user_name) : null,
+    username: r.username ? String(r.username) : null,
+    amountCents: num(r.amount_cents), method: String(r.method),
+    note: r.note ? String(r.note) : null,
+    months: numOrNull(r.months),
+    recordedBy: numOrNull(r.recorded_by),
+    recordedByName: r.recorded_by_name ? String(r.recorded_by_name) : null,
+    createdAt: new Date(num(r.created_at)).toISOString(),
+  };
+}
+const PAYMENT_SELECT = `SELECT sp.*, u.name AS user_name,
+    u.username AS username, adm.name AS recorded_by_name
+  FROM subscription_payments sp
+  JOIN users u ON u.id = sp.user_id
+  LEFT JOIN users adm ON adm.id = sp.recorded_by`;
+
+/** Soma meses de calendário a um timestamp (dia limitado ao mês). */
+function addMonthsToTs(ts: number, months: number): number {
+  const d = new Date(ts);
+  const day = d.getUTCDate();
+  const target = new Date(Date.UTC(
+    d.getUTCFullYear(), d.getUTCMonth() + months, 1,
+    d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(),
+  ));
+  const last = new Date(Date.UTC(
+    target.getUTCFullYear(), target.getUTCMonth() + 1, 0,
+  )).getUTCDate();
+  target.setUTCDate(Math.min(day, last));
+  return target.getTime();
+}
+
+/** Apaga a conta e TODOS os dados dela (cascata manual, num lote só).
+    Conteúdo compartilhado sobrevive sem o autor: notícias ficam sem
+    autor, licenças resgatadas/criadas perdem o vínculo, tickets de
+    outras pessoas perdem o admin responsável e a auditoria é
+    anonimizada. Quem chama confere as travas (si mesmo/último admin)
+    e registra a auditoria depois. */
+async function deleteUserCascade(target: UserRow) {
+  const id = target.id;
+  const stmt = (sql: string, args: (string | number | null)[] = [id]) => ({ sql, args });
+  const writes = [
+    stmt("DELETE FROM ticket_messages WHERE ticket_id IN (SELECT id FROM tickets WHERE user_id = ?)"),
+    stmt("DELETE FROM ticket_messages WHERE author_user_id = ?"),
+    stmt("UPDATE tickets SET assigned_admin_id = NULL WHERE assigned_admin_id = ?"),
+    stmt("DELETE FROM tickets WHERE user_id = ?"),
+    stmt("DELETE FROM budgets WHERE category_id IN (SELECT id FROM categories WHERE user_id = ?)"),
+    stmt("DELETE FROM transactions WHERE user_id = ?"),
+    stmt("DELETE FROM categories WHERE user_id = ?"),
+    stmt("DELETE FROM caixinhas WHERE user_id = ?"),
+    stmt("DELETE FROM cards WHERE user_id = ?"),
+    stmt("DELETE FROM card_configs WHERE user_id = ?"),
+    stmt("DELETE FROM sessions WHERE user_id = ?"),
+    stmt("DELETE FROM login_challenges WHERE user_id = ?"),
+    stmt("DELETE FROM login_events WHERE user_id = ?"),
+    stmt("DELETE FROM totp_recovery_codes WHERE user_id = ?"),
+    stmt("DELETE FROM account_recovery_codes WHERE user_id = ?"),
+    stmt("DELETE FROM passkey_credentials WHERE user_id = ?"),
+    stmt("DELETE FROM webauthn_challenges WHERE user_id = ?"),
+    stmt("DELETE FROM notifications WHERE user_id = ?"),
+    stmt("DELETE FROM user_goals WHERE user_id = ?"),
+    stmt("DELETE FROM user_preferences WHERE user_id = ?"),
+    stmt("DELETE FROM subscription_payments WHERE user_id = ?"),
+    stmt("UPDATE subscription_payments SET recorded_by = NULL WHERE recorded_by = ?"),
+    stmt("DELETE FROM follows WHERE follower_id = ? OR followed_id = ?", [id, id]),
+    stmt("DELETE FROM reports WHERE reporter_id = ? OR reported_user_id = ?", [id, id]),
+    stmt("UPDATE reports SET assigned_admin_id = NULL WHERE assigned_admin_id = ?"),
+    stmt("UPDATE news SET author_id = NULL WHERE author_id = ?"),
+    stmt("UPDATE licenses SET redeemed_by = NULL WHERE redeemed_by = ?"),
+    stmt("UPDATE licenses SET created_by = NULL WHERE created_by = ?"),
+    stmt("UPDATE audit_log SET actor_user_id = NULL, actor_email = NULL WHERE actor_user_id = ?"),
+    stmt(
+      "DELETE FROM login_attempts WHERE key IN (?, ?, ?, ?)",
+      [`login:email:${target.email}`, `totp:email:${target.email}`,
+       `recover:email:${target.email}`,
+       target.username ? `login:email:${target.username}` : ""],
+    ),
+    stmt("DELETE FROM users WHERE id = ?"),
+  ];
+  await db().batch(writes, "write");
+}
+
+/** Trava compartilhada: não apagar/rebaixar/suspender o último admin. */
+async function assertNotLastAdmin(target: UserRow, verb: string) {
+  if (target.role !== "admin") return;
+  const admins = await count("SELECT count(*) AS n FROM users WHERE role = 'admin'");
+  if (admins <= 1) {
+    throw new Error(`Não é possível ${verb} o único administrador do painel.`);
+  }
+}
+
 export const actions: Record<string, Handler> = {
   /* ---------- Conta e acesso ---------- */
 
@@ -2232,7 +2627,7 @@ export const actions: Record<string, Handler> = {
       ]);
       const isFirstSetup = total === 0;
       return {
-        user: user ? toUserOut(user) : null,
+        user: user ? await toUserOut(user) : null,
         isFirstSetup,
         canRegister: !maintenance
           && (isFirstSetup || (config.registrationOpen && total < config.maxUsers)),
@@ -2316,7 +2711,7 @@ export const actions: Record<string, Handler> = {
       const { token, sessionId } = await createSession(inserted.id, ctx);
       await logAudit(inserted, "registro", inserted.role, ctx);
       await recordLogin(inserted, sessionId, "registro", ctx);
-      return { token, user: toUserOut(inserted) };
+      return { token, user: await toUserOut(inserted) };
     },
   ),
 
@@ -2376,7 +2771,7 @@ export const actions: Record<string, Handler> = {
       await exec("DELETE FROM sessions WHERE expires_at < ?", [Date.now()]);
       const { token, sessionId } = await createSession(user.id, ctx);
       await recordLogin(user, sessionId, "senha", ctx);
-      return { requiresTotp: false as const, token, user: toUserOut(user) };
+      return { requiresTotp: false as const, token, user: await toUserOut(user) };
     },
   ),
 
@@ -2448,7 +2843,7 @@ export const actions: Record<string, Handler> = {
       await exec("DELETE FROM sessions WHERE expires_at < ?", [Date.now()]);
       const { token, sessionId } = await createSession(user.id, ctx);
       await recordLogin(user, sessionId, "senha + 2FA", ctx);
-      return { token, user: toUserOut(user) };
+      return { token, user: await toUserOut(user) };
     },
   ),
 
@@ -2714,6 +3109,7 @@ export const actions: Record<string, Handler> = {
       username: z.string().trim().max(32).optional(),
       visibility: z.enum(["publico", "privado"]),
       bio: z.string().trim().max(160).optional(),
+      socialLinks: socialLinksField,
     }),
     async (args, ctx) => {
       const user = await requireUser(args.token);
@@ -2736,10 +3132,13 @@ export const actions: Record<string, Handler> = {
       if (args.visibility === "publico" && !username) {
         throw new Error("Para deixar o perfil público, escolha um nickname (@).");
       }
+      const socialLinks = validateSocialLinks(args.socialLinks, user.socialLinks);
       try {
         await exec(
-          "UPDATE users SET name = ?, username = ?, profile_visibility = ?, bio = ? WHERE id = ?",
-          [args.name, username, args.visibility, args.bio?.trim() || null, user.id],
+          `UPDATE users SET name = ?, username = ?, profile_visibility = ?,
+                  bio = ?, social_links = ? WHERE id = ?`,
+          [args.name, username, args.visibility, args.bio?.trim() || null,
+           JSON.stringify(socialLinks), user.id],
         );
       } catch {
         throw new Error("Esse nickname já está em uso. Escolha outro.");
@@ -2747,22 +3146,36 @@ export const actions: Record<string, Handler> = {
       await logAudit(user, "perfil_atualizado",
         `visibilidade: ${args.visibility}${username ? ` · @${username}` : ""}`, ctx);
       const fresh = await requireUser(args.token);
-      return { user: toUserOut(fresh) };
+      return { user: await toUserOut(fresh) };
     },
   ),
 
   listPublicMembers: defineAction(
     z.object({ token: tokenField, query: z.string().trim().max(60).optional() }),
     async (args) => {
-      await requireUser(args.token);
+      const me = await requireUser(args.token);
       const q = (args.query ?? "").replace(/^@+/, "").toLowerCase();
       const rows = await query(
-        `SELECT u.*, p.name AS plan_name FROM users u
+        `SELECT u.*, p.name AS plan_name,
+                (SELECT count(*) FROM follows f WHERE f.followed_id = u.id)
+                  AS followers_count,
+                (SELECT count(*) FROM follows f WHERE f.follower_id = u.id)
+                  AS following_count,
+                EXISTS (SELECT 1 FROM follows f
+                        WHERE f.follower_id = ? AND f.followed_id = u.id)
+                  AS is_following
+         FROM users u
          LEFT JOIN plans p ON p.id = u.plan_id
          WHERE u.profile_visibility = 'publico' AND u.username IS NOT NULL
            AND u.suspended = 0
          ORDER BY u.name COLLATE NOCASE ASC LIMIT 100`,
-        [], (r) => ({ user: toUserRow(r), planName: r.plan_name ? String(r.plan_name) : null }),
+        [me.id], (r) => ({
+          user: toUserRow(r),
+          planName: r.plan_name ? String(r.plan_name) : null,
+          followersCount: num(r.followers_count),
+          followingCount: num(r.following_count),
+          isFollowing: bool(r.is_following),
+        }),
       );
       // Deduplicação: um membro por @ (a lista já vem de users, mas
       // qualquer junção futura não pode duplicar a pessoa na tela).
@@ -2776,10 +3189,12 @@ export const actions: Record<string, Handler> = {
           seen.add(key);
           return true;
         })
-        .map(({ user, planName }) => ({
+        .map(({ user, planName, followersCount, followingCount, isFollowing }) => ({
           name: user.name, username: user.username, bio: user.bio,
           planName, memberSince: new Date(user.createdAt).toISOString(),
           role: user.role, visibility: user.profileVisibility,
+          verified: user.verified, socialLinks: user.socialLinks,
+          followersCount, followingCount, isFollowing,
         }));
       return { members };
     },
@@ -2791,16 +3206,30 @@ export const actions: Record<string, Handler> = {
       const me = await requireUser(args.token);
       const username = normalizeUsername(args.username);
       const row = await queryOne(
-        `SELECT u.*, p.name AS plan_name FROM users u
+        `SELECT u.*, p.name AS plan_name,
+                (SELECT count(*) FROM follows f WHERE f.followed_id = u.id)
+                  AS followers_count,
+                (SELECT count(*) FROM follows f WHERE f.follower_id = u.id)
+                  AS following_count,
+                EXISTS (SELECT 1 FROM follows f
+                        WHERE f.follower_id = ? AND f.followed_id = u.id)
+                  AS is_following
+         FROM users u
          LEFT JOIN plans p ON p.id = u.plan_id WHERE u.username = ?`,
-        [username],
-        (r) => ({ user: toUserRow(r), planName: r.plan_name ? String(r.plan_name) : null }),
+        [me.id, username],
+        (r) => ({
+          user: toUserRow(r),
+          planName: r.plan_name ? String(r.plan_name) : null,
+          followersCount: num(r.followers_count),
+          followingCount: num(r.following_count),
+          isFollowing: bool(r.is_following),
+        }),
       );
       if (!row || row.user.suspended
         || (row.user.profileVisibility !== "publico" && row.user.id !== me.id && me.role !== "admin")) {
         throw new Error("Perfil não encontrado ou privado.");
       }
-      const { user, planName } = row;
+      const { user, planName, followersCount, followingCount, isFollowing } = row;
       return {
         profile: {
           name: user.name, username: user.username, bio: user.bio,
@@ -2808,6 +3237,8 @@ export const actions: Record<string, Handler> = {
           isMe: user.id === me.id,
           visibility: user.profileVisibility,
           role: user.role,
+          verified: user.verified, socialLinks: user.socialLinks,
+          followersCount, followingCount, isFollowing,
           subscriptionStatus: user.id === me.id || me.role === "admin"
             ? user.subscriptionStatus : null,
         },
@@ -3171,7 +3602,7 @@ export const actions: Record<string, Handler> = {
       }
       const { token, sessionId } = await createSession(user.id, ctx);
       await recordLogin(user, sessionId, "passkey", ctx);
-      return { requiresTotp: false as const, token, user: toUserOut(user) };
+      return { requiresTotp: false as const, token, user: await toUserOut(user) };
     },
   ),
 
@@ -3190,6 +3621,20 @@ export const actions: Record<string, Handler> = {
         ),
         query("SELECT * FROM plans ORDER BY sort ASC, id ASC", [], toPlanRow),
       ]);
+      const followRows = await query(
+        `SELECT u.id AS user_id,
+                (SELECT count(*) FROM follows f WHERE f.followed_id = u.id)
+                  AS followers_count,
+                (SELECT count(*) FROM follows f WHERE f.follower_id = u.id)
+                  AS following_count
+         FROM users u`, [],
+        (r) => ({
+          userId: num(r.user_id),
+          followersCount: num(r.followers_count),
+          followingCount: num(r.following_count),
+        }),
+      );
+      const followsByUser = new Map(followRows.map((f) => [f.userId, f]));
       const planName = new Map(plans.map((pl) => [pl.id, pl.name]));
       const countByUser = new Map(counts.map((c) => [c.userId, c.n]));
       return {
@@ -3205,6 +3650,9 @@ export const actions: Record<string, Handler> = {
           planName: u.planId ? (planName.get(u.planId) ?? null) : null,
           planExpiresAt: u.planExpiresAt
             ? new Date(u.planExpiresAt).toISOString() : null,
+          verified: u.verified, socialLinks: u.socialLinks,
+          followersCount: followsByUser.get(u.id)?.followersCount ?? 0,
+          followingCount: followsByUser.get(u.id)?.followingCount ?? 0,
         })),
         registrationOpen: config.registrationOpen,
         maxUsers: config.maxUsers,
@@ -3352,6 +3800,15 @@ export const actions: Record<string, Handler> = {
       );
       await logAudit(admin, "assinatura_status",
         `${target.email} -> ${args.status}`, ctx);
+      if (target.id !== admin.id && target.subscriptionStatus !== args.status) {
+        const label = args.status === "paga" ? "paga (em dia)"
+          : args.status === "atrasada" ? "atrasada" : "gratuita";
+        await notifyUser(target.id, {
+          type: "subscription", title: "Assinatura atualizada",
+          message: `Sua assinatura agora está como ${label}.`,
+          linkKind: "plan", linkId: null,
+        });
+      }
       return { ok: true };
     },
   ),
@@ -3848,6 +4305,13 @@ export const actions: Record<string, Handler> = {
       );
       await logAudit(user, "licenca_resgatada",
         `${license.planName} (${license.durationDays ? license.durationDays + " dias" : "vitalícia"})`, ctx);
+      await notifyUser(user.id, {
+        type: "license", title: "Licença ativada",
+        message: `O plano ${license.planName} foi ativado na sua conta`
+          + (license.durationDays
+            ? ` por ${license.durationDays} dias.` : " (vitalício)."),
+        linkKind: "plan", linkId: null,
+      });
       return {
         ok: true, planName: license.planName,
         planExpiresAt: expiresAt ? new Date(expiresAt).toISOString() : null,
@@ -4112,6 +4576,21 @@ export const actions: Record<string, Handler> = {
       }
       await logAudit(user, args.internal ? "ticket_nota_interna" : "ticket_resposta",
         `#${args.ticketId}${asAdmin ? " (suporte)" : ""}`, ctx);
+      if (!args.internal) {
+        const opts: NotifyOpts = {
+          type: "ticket",
+          title: asAdmin ? "Resposta do suporte" : "Nova resposta no ticket",
+          message: `Ticket #${args.ticketId} “${ticket.subject}” recebeu uma resposta.`,
+          linkKind: "ticket", linkId: args.ticketId, pref: "tickets",
+        };
+        if (asAdmin) {
+          if (ticket.userId !== user.id) await notifyUser(ticket.userId, opts);
+        } else if (ticket.assignedAdminId && ticket.assignedAdminId !== user.id) {
+          await notifyUser(ticket.assignedAdminId, opts);
+        } else if (!ticket.assignedAdminId) {
+          await notifyAdmins(user.id, opts);
+        }
+      }
       return { ok: true };
     },
   ),
@@ -4152,6 +4631,20 @@ export const actions: Record<string, Handler> = {
         );
       }
       await logAudit(user, "ticket_fechado", `#${args.ticketId}`, ctx);
+      {
+        const opts: NotifyOpts = {
+          type: "ticket", title: "Ticket fechado",
+          message: `O ticket #${args.ticketId} “${ticket.subject}” foi fechado.`,
+          linkKind: "ticket", linkId: args.ticketId, pref: "tickets",
+        };
+        if (args.asAdmin) {
+          if (ticket.userId !== user.id) await notifyUser(ticket.userId, opts);
+        } else if (ticket.assignedAdminId && ticket.assignedAdminId !== user.id) {
+          await notifyUser(ticket.assignedAdminId, opts);
+        } else if (!ticket.assignedAdminId) {
+          await notifyAdmins(user.id, opts);
+        }
+      }
       return { ok: true };
     },
   ),
@@ -4198,6 +4691,20 @@ export const actions: Record<string, Handler> = {
         );
       }
       await logAudit(user, "ticket_reaberto", `#${args.ticketId}`, ctx);
+      {
+        const opts: NotifyOpts = {
+          type: "ticket", title: "Ticket reaberto",
+          message: `O ticket #${args.ticketId} “${ticket.subject}” foi reaberto.`,
+          linkKind: "ticket", linkId: args.ticketId, pref: "tickets",
+        };
+        if (args.asAdmin) {
+          if (ticket.userId !== user.id) await notifyUser(ticket.userId, opts);
+        } else if (ticket.assignedAdminId && ticket.assignedAdminId !== user.id) {
+          await notifyUser(ticket.assignedAdminId, opts);
+        } else if (!ticket.assignedAdminId) {
+          await notifyAdmins(user.id, opts);
+        }
+      }
       return { ok: true };
     },
   ),
@@ -4400,6 +4907,19 @@ export const actions: Record<string, Handler> = {
       await logAudit(admin, "ticket_atualizado",
         `#${args.ticketId} status=${args.status ?? ticket.status} prioridade=${args.priority ?? ticket.priority}${category ? ` categoria=${category.name}` : ""}`,
         ctx);
+      if (args.status && args.status !== ticket.status
+          && ticket.userId !== admin.id) {
+        const label: Record<string, string> = {
+          aberto: "aberto", em_atendimento: "em atendimento",
+          aguardando_usuario: "aguardando você", fechado: "fechado",
+        };
+        await notifyUser(ticket.userId, {
+          type: "ticket", title: "Ticket atualizado",
+          message: `O ticket #${args.ticketId} “${ticket.subject}” agora está `
+            + `${label[args.status] ?? args.status}.`,
+          linkKind: "ticket", linkId: args.ticketId, pref: "tickets",
+        });
+      }
       return { ok: true };
     },
   ),
@@ -6373,6 +6893,1055 @@ export const actions: Record<string, Handler> = {
         [args.id, user.id],
       );
       return { deleted: rows.length };
+    },
+  ),
+
+  /* ---------- Notificações (sino) e comunicado do admin ---------- */
+
+  notificationsList: defineAction(
+    z.object({ token: tokenField, unreadOnly: z.boolean().optional() }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const [rows, unreadCount] = await Promise.all([
+        query(
+          `SELECT * FROM notifications WHERE user_id = ?
+             ${args.unreadOnly ? "AND read_at IS NULL" : ""}
+           ORDER BY created_at DESC, id DESC LIMIT 100`,
+          [user.id], notificationOut,
+        ),
+        count(
+          "SELECT count(*) AS n FROM notifications WHERE user_id = ? AND read_at IS NULL",
+          [user.id],
+        ),
+      ]);
+      return { notifications: rows, unreadCount };
+    },
+  ),
+
+  notificationRead: defineAction(
+    z.object({ token: tokenField, id: z.number().int().positive() }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      await exec(
+        `UPDATE notifications SET read_at = coalesce(read_at, ?)
+         WHERE id = ? AND user_id = ?`,
+        [Date.now(), args.id, user.id],
+      );
+      const unreadCount = await count(
+        "SELECT count(*) AS n FROM notifications WHERE user_id = ? AND read_at IS NULL",
+        [user.id],
+      );
+      return { ok: true, unreadCount };
+    },
+  ),
+
+  notificationsReadAll: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const res = await exec(
+        "UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL",
+        [Date.now(), user.id],
+      );
+      return { ok: true, updated: Number(res.rowsAffected ?? 0), unreadCount: 0 };
+    },
+  ),
+
+  notificationDelete: defineAction(
+    z.object({ token: tokenField, id: z.number().int().positive() }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const res = await exec(
+        "DELETE FROM notifications WHERE id = ? AND user_id = ?",
+        [args.id, user.id],
+      );
+      const unreadCount = await count(
+        "SELECT count(*) AS n FROM notifications WHERE user_id = ? AND read_at IS NULL",
+        [user.id],
+      );
+      return { ok: true, deleted: Number(res.rowsAffected ?? 0), unreadCount };
+    },
+  ),
+
+  notificationsDeleteAll: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const res = await exec(
+        "DELETE FROM notifications WHERE user_id = ?", [user.id],
+      );
+      return { ok: true, deleted: Number(res.rowsAffected ?? 0), unreadCount: 0 };
+    },
+  ),
+
+  /* Comunicado do admin para todos (menos ele), respeitando quem
+     desligou "comunicados" nas preferências. */
+  adminBroadcast: defineAction(
+    z.object({
+      token: tokenField,
+      title: z.string().trim().min(3, "Informe o título do comunicado.").max(120),
+      message: z.string().trim().min(1, "Escreva a mensagem do comunicado.").max(1000),
+    }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      const sent = await notifyEveryoneExcept(admin.id, "broadcast", {
+        type: "broadcast", title: args.title, message: args.message,
+        linkKind: null, linkId: null, pref: "broadcast",
+      });
+      await logAudit(admin, "comunicado_enviado",
+        `${args.title} (${sent} destinatário(s))`, ctx);
+      return { ok: true, sent };
+    },
+  ),
+
+  /* ---------- Notícias ---------- */
+
+  newsList: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      await requireUser(args.token);
+      const rows = await query(
+        `SELECT n.*, u.name AS author_name FROM news n
+         LEFT JOIN users u ON u.id = n.author_id
+         WHERE n.published = 1
+         ORDER BY n.featured DESC, n.created_at DESC, n.id DESC LIMIT 100`,
+        [], newsOut,
+      );
+      return { news: rows };
+    },
+  ),
+
+  newsRead: defineAction(
+    z.object({ token: tokenField, id: z.number().int().positive() }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const rows = await query(
+        `UPDATE news SET views = views + 1
+         WHERE id = ? AND (published = 1 OR ? = 'admin')
+         RETURNING *`,
+        [args.id, user.role], newsOut,
+      );
+      const item = rows[0];
+      if (!item) throw new Error("Notícia não encontrada.");
+      if (item.authorId) {
+        const author = await queryOne(
+          "SELECT name FROM users WHERE id = ?", [item.authorId],
+          (r) => String(r.name),
+        );
+        item.authorName = author;
+      }
+      return { item };
+    },
+  ),
+
+  adminNewsList: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      await requireAdmin(args.token);
+      const rows = await query(
+        `SELECT n.*, u.name AS author_name FROM news n
+         LEFT JOIN users u ON u.id = n.author_id
+         ORDER BY n.featured DESC, n.created_at DESC, n.id DESC LIMIT 200`,
+        [], newsOut,
+      );
+      return { news: rows };
+    },
+  ),
+
+  adminNewsSave: defineAction(
+    z.object({
+      token: tokenField,
+      id: z.number().int().positive().nullable().optional(),
+      title: z.string().trim().min(3, "Informe o título da notícia.").max(160),
+      summary: z.string().trim().max(300).optional(),
+      body: z.string().trim().min(1, "Escreva o texto da notícia.").max(20000),
+      category: z.string().trim().max(60).optional(),
+      imageUrl: z.string().trim().max(500).nullable().optional(),
+      published: z.boolean().default(false),
+      featured: z.boolean().default(false),
+    }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      const imageUrl = cleanUrl(args.imageUrl, "Imagem da notícia");
+      const summary = args.summary?.trim() ?? "";
+      const category = args.category?.trim() || "geral";
+      const now = Date.now();
+      let id: number;
+      let wasPublished = false;
+      if (args.id) {
+        const existing = await queryOne(
+          "SELECT published FROM news WHERE id = ?", [args.id],
+          (r) => bool(r.published),
+        );
+        if (existing === null) throw new Error("Notícia não encontrada.");
+        wasPublished = existing;
+        await exec(
+          `UPDATE news SET title = ?, summary = ?, body = ?, category = ?,
+                  image_url = ?, published = ?, featured = ?, updated_at = ?
+           WHERE id = ?`,
+          [args.title, summary, args.body, category, imageUrl,
+           args.published ? 1 : 0, args.featured ? 1 : 0, now, args.id],
+        );
+        id = args.id;
+      } else {
+        const created = await queryOne(
+          `INSERT INTO news
+             (title, summary, body, category, image_url, published,
+              featured, views, author_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?) RETURNING id`,
+          [args.title, summary, args.body, category, imageUrl,
+           args.published ? 1 : 0, args.featured ? 1 : 0, admin.id, now, now],
+          (r) => num(r.id),
+        );
+        if (!created) throw new Error("Não foi possível salvar a notícia.");
+        id = created;
+      }
+      // Publicar (criar já publicada ou sair do rascunho) avisa quem
+      // aceita notícias; editar uma já publicada não avisa de novo.
+      let notified = 0;
+      if (args.published && !wasPublished) {
+        notified = await notifyEveryoneExcept(admin.id, "news", {
+          type: "news", title: "Nova notícia",
+          message: summary || args.title,
+          linkKind: "news", linkId: id, pref: "news",
+        });
+      }
+      await logAudit(admin, args.id ? "noticia_editada" : "noticia_criada",
+        `${args.title}${args.published ? " (publicada)" : " (rascunho)"}`, ctx);
+      return { ok: true, id, notified };
+    },
+  ),
+
+  adminNewsDelete: defineAction(
+    z.object({ token: tokenField, id: z.number().int().positive() }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      const rows = await query(
+        "DELETE FROM news WHERE id = ? RETURNING title", [args.id],
+        (r) => String(r.title),
+      );
+      if (rows.length === 0) throw new Error("Notícia não encontrada.");
+      await logAudit(admin, "noticia_excluida", rows[0] ?? null, ctx);
+      return { ok: true };
+    },
+  ),
+
+  /* ---------- Banners ---------- */
+
+  bannersList: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      await requireUser(args.token);
+      const rows = await query(
+        "SELECT * FROM banners WHERE active = 1 ORDER BY sort ASC, id ASC LIMIT 50",
+        [], bannerOut,
+      );
+      return { banners: rows };
+    },
+  ),
+
+  bannerTrack: defineAction(
+    z.object({
+      token: tokenField, id: z.number().int().positive(),
+      kind: z.enum(["view", "click"]),
+    }),
+    async (args) => {
+      await requireUser(args.token);
+      const column = args.kind === "view" ? "views" : "clicks";
+      const rows = await query(
+        `UPDATE banners SET ${column} = ${column} + 1
+         WHERE id = ? AND active = 1 RETURNING id`,
+        [args.id], (r) => num(r.id),
+      );
+      if (rows.length === 0) throw new Error("Banner não encontrado.");
+      return { ok: true };
+    },
+  ),
+
+  adminBannersList: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      await requireAdmin(args.token);
+      const rows = await query(
+        "SELECT * FROM banners ORDER BY sort ASC, id ASC LIMIT 200",
+        [], bannerOut,
+      );
+      return { banners: rows };
+    },
+  ),
+
+  adminBannerSave: defineAction(
+    z.object({
+      token: tokenField,
+      id: z.number().int().positive().nullable().optional(),
+      title: z.string().trim().min(2, "Informe o título do banner.").max(120),
+      description: z.string().trim().max(300).optional(),
+      imageUrl: z.string().trim().max(500).nullable().optional(),
+      linkUrl: z.string().trim().max(500).nullable().optional(),
+      active: z.boolean().default(true),
+      sort: z.number().int().min(0).max(9999).optional(),
+    }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      const imageUrl = cleanUrl(args.imageUrl, "Imagem do banner");
+      const linkUrl = cleanUrl(args.linkUrl, "Link do banner", true);
+      const description = args.description?.trim() ?? "";
+      const now = Date.now();
+      if (args.id) {
+        const rows = await query(
+          `UPDATE banners SET title = ?, description = ?, image_url = ?,
+                  link_url = ?, active = ?, sort = coalesce(?, sort),
+                  updated_at = ?
+           WHERE id = ? RETURNING id`,
+          [args.title, description, imageUrl, linkUrl,
+           args.active ? 1 : 0, args.sort ?? null, now, args.id],
+          (r) => num(r.id),
+        );
+        if (rows.length === 0) throw new Error("Banner não encontrado.");
+        await logAudit(admin, "banner_editado", args.title, ctx);
+        return { ok: true, id: args.id };
+      }
+      const sort = args.sort
+        ?? await count("SELECT count(*) AS n FROM banners");
+      const created = await queryOne(
+        `INSERT INTO banners
+           (title, description, image_url, link_url, active, sort,
+            views, clicks, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?) RETURNING id`,
+        [args.title, description, imageUrl, linkUrl,
+         args.active ? 1 : 0, sort, now, now],
+        (r) => num(r.id),
+      );
+      if (!created) throw new Error("Não foi possível salvar o banner.");
+      await logAudit(admin, "banner_criado", args.title, ctx);
+      return { ok: true, id: created };
+    },
+  ),
+
+  adminBannerDelete: defineAction(
+    z.object({ token: tokenField, id: z.number().int().positive() }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      const rows = await query(
+        "DELETE FROM banners WHERE id = ? RETURNING title", [args.id],
+        (r) => String(r.title),
+      );
+      if (rows.length === 0) throw new Error("Banner não encontrado.");
+      await logAudit(admin, "banner_excluido", rows[0] ?? null, ctx);
+      return { ok: true };
+    },
+  ),
+
+  /* ---------- Denúncias de perfil ---------- */
+
+  reportCreate: defineAction(
+    z.object({
+      token: tokenField,
+      username: z.string().trim().min(1, "Informe o usuário denunciado.").max(32),
+      reason: z.string().trim().min(3, "Informe o motivo da denúncia.").max(80),
+      detail: z.string().trim().max(1000).optional(),
+    }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      const username = normalizeUsername(args.username);
+      const target = await queryOne(
+        "SELECT * FROM users WHERE username = ?", [username], toUserRow,
+      );
+      if (!target) throw new Error("Usuário não encontrado.");
+      if (target.id === user.id) {
+        throw new Error("Você não pode denunciar a própria conta.");
+      }
+      const open = await count(
+        `SELECT count(*) AS n FROM reports
+         WHERE reporter_id = ? AND status IN ('pendente', 'em_analise')`,
+        [user.id],
+      );
+      if (open >= 5) {
+        throw new Error(
+          "Você já tem 5 denúncias aguardando análise. Aguarde a resposta antes de enviar outra.",
+        );
+      }
+      const duplicate = await count(
+        `SELECT count(*) AS n FROM reports
+         WHERE reporter_id = ? AND reported_user_id = ?
+           AND status IN ('pendente', 'em_analise')`,
+        [user.id, target.id],
+      );
+      if (duplicate > 0) {
+        throw new Error("Você já denunciou esse usuário e a denúncia está em análise.");
+      }
+      const now = Date.now();
+      const id = await queryOne(
+        `INSERT INTO reports
+           (reporter_id, reported_user_id, reason, detail, status,
+            created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'pendente', ?, ?) RETURNING id`,
+        [user.id, target.id, args.reason, args.detail?.trim() || null, now, now],
+        (r) => num(r.id),
+      );
+      if (!id) throw new Error("Não foi possível enviar a denúncia.");
+      await logAudit(user, "denuncia_criada",
+        `#${id} contra @${username}: ${args.reason}`, ctx);
+      return { ok: true, id };
+    },
+  ),
+
+  myReports: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const rows = await query(
+        `${REPORT_SELECT} WHERE rp.reporter_id = ?
+         ORDER BY rp.created_at DESC, rp.id DESC LIMIT 100`,
+        [user.id], reportOut,
+      );
+      return { reports: rows };
+    },
+  ),
+
+  adminReportsList: defineAction(
+    z.object({
+      token: tokenField,
+      status: z.enum(REPORT_STATUSES).optional(),
+    }),
+    async (args) => {
+      await requireAdmin(args.token);
+      const rows = await query(
+        `${REPORT_SELECT}
+         WHERE (? IS NULL OR rp.status = ?)
+         ORDER BY (rp.status IN ('resolvida', 'rejeitada')) ASC,
+                  rp.created_at DESC, rp.id DESC LIMIT 200`,
+        [args.status ?? null, args.status ?? null], reportOut,
+      );
+      return { reports: rows };
+    },
+  ),
+
+  adminReportUpdate: defineAction(
+    z.object({
+      token: tokenField, id: z.number().int().positive(),
+      status: z.enum(REPORT_STATUSES).optional(),
+      assign: z.enum(["me", "none"]).optional(),
+      resolution: z.string().trim().max(1000).nullable().optional(),
+    }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      const current = await queryOne(
+        `${REPORT_SELECT} WHERE rp.id = ?`, [args.id], reportOut,
+      );
+      if (!current) throw new Error("Denúncia não encontrada.");
+      const now = Date.now();
+      await exec(
+        `UPDATE reports SET
+           status = coalesce(?, status),
+           assigned_admin_id = CASE WHEN ? = 'me' THEN ?
+                                    WHEN ? = 'none' THEN NULL
+                                    ELSE assigned_admin_id END,
+           resolution = CASE WHEN ? = 1 THEN ? ELSE resolution END,
+           updated_at = ?
+         WHERE id = ?`,
+        [args.status ?? null, args.assign ?? null, admin.id,
+         args.assign ?? null,
+         args.resolution !== undefined ? 1 : 0,
+         args.resolution?.trim() || null, now, args.id],
+      );
+      await logAudit(admin, "denuncia_atualizada",
+        `#${args.id} status=${args.status ?? current.status}`
+        + `${args.assign ? ` responsavel=${args.assign}` : ""}`, ctx);
+      if (args.status === "resolvida" && current.status !== "resolvida"
+          && current.reporterId !== admin.id) {
+        const resolution = args.resolution?.trim() || current.resolution;
+        await notifyUser(current.reporterId, {
+          type: "report", title: "Denúncia resolvida",
+          message: `Sua denúncia contra @${current.reportedUsername ?? "usuário"} `
+            + "foi analisada e resolvida."
+            + (resolution ? ` Resolução: ${resolution}` : ""),
+          linkKind: "report", linkId: args.id,
+        });
+      }
+      const fresh = await queryOne(
+        `${REPORT_SELECT} WHERE rp.id = ?`, [args.id], reportOut,
+      );
+      return { ok: true, report: fresh };
+    },
+  ),
+
+  /* ---------- Seguir perfil público ---------- */
+
+  followToggle: defineAction(
+    z.object({
+      token: tokenField,
+      username: z.string().trim().min(1, "Informe o usuário.").max(32),
+    }),
+    async (args) => {
+      const me = await requireUser(args.token);
+      const username = normalizeUsername(args.username);
+      const target = await queryOne(
+        "SELECT * FROM users WHERE username = ?", [username], toUserRow,
+      );
+      if (!target) throw new Error("Perfil não encontrado ou privado.");
+      if (target.id === me.id) {
+        throw new Error("Você não pode seguir a própria conta.");
+      }
+      const existing = await count(
+        "SELECT count(*) AS n FROM follows WHERE follower_id = ? AND followed_id = ?",
+        [me.id, target.id],
+      );
+      let following: boolean;
+      if (existing > 0) {
+        // Deixar de seguir sempre pode, mesmo se o perfil ficou privado.
+        await exec(
+          "DELETE FROM follows WHERE follower_id = ? AND followed_id = ?",
+          [me.id, target.id],
+        );
+        following = false;
+      } else {
+        if (target.suspended
+            || (target.profileVisibility !== "publico" && target.role !== "admin")) {
+          throw new Error("Perfil não encontrado ou privado.");
+        }
+        await exec(
+          `INSERT INTO follows (follower_id, followed_id, created_at)
+           VALUES (?, ?, ?) ON CONFLICT(follower_id, followed_id) DO NOTHING`,
+          [me.id, target.id, Date.now()],
+        );
+        following = true;
+        await notifyUser(target.id, {
+          type: "follow", title: "Novo seguidor",
+          message: `${me.name}${me.username ? ` (@${me.username})` : ""} `
+            + "começou a seguir você.",
+          linkKind: "profile", linkId: me.id,
+        });
+      }
+      const counts = await followCounts(target.id);
+      return {
+        ok: true, following, username: target.username,
+        followersCount: counts.followersCount,
+        followingCount: counts.followingCount,
+      };
+    },
+  ),
+
+
+  /* ---------- Usuários pelo admin: verificado, criar/editar/excluir ---------- */
+
+  adminSetVerified: defineAction(
+    z.object({
+      token: tokenField, userId: z.number().int().positive(),
+      verified: z.boolean(),
+    }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      const rows = await query(
+        "UPDATE users SET verified = ? WHERE id = ? RETURNING email",
+        [args.verified ? 1 : 0, args.userId], (r) => String(r.email),
+      );
+      if (rows.length === 0) throw new Error("Usuário não encontrado.");
+      await logAudit(admin,
+        args.verified ? "usuario_verificado" : "usuario_verificacao_removida",
+        rows[0] ?? null, ctx);
+      return { ok: true, verified: args.verified };
+    },
+  ),
+
+  adminCreateUser: defineAction(
+    z.object({
+      token: tokenField,
+      name: z.string().trim().min(2, "Informe o nome.").max(80),
+      username: z.string().trim().max(32).nullable().optional(),
+      email: emailField,
+      password: newPasswordField,
+      role: roleEnum.default("user"),
+      subscriptionStatus: subscriptionEnum.default("gratuita"),
+      planId: z.number().int().positive().nullable().optional(),
+    }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      const weak = strongPasswordError(args.password, args.email, args.name);
+      if (weak) throw new Error(weak);
+      let username: string | null = null;
+      if (args.username?.trim()) {
+        username = normalizeUsername(args.username);
+        const err = usernameError(username);
+        if (err) throw new Error(err);
+      }
+      if (args.planId) {
+        const plan = await queryOne(
+          "SELECT id FROM plans WHERE id = ?", [args.planId], (r) => num(r.id),
+        );
+        if (!plan) throw new Error("Plano não encontrado.");
+      }
+      const emailTaken = await queryOne(
+        "SELECT id FROM users WHERE email = ?", [args.email], (r) => num(r.id),
+      );
+      if (emailTaken) throw new Error("Já existe uma conta com esse e-mail.");
+      if (username) {
+        const nickTaken = await queryOne(
+          "SELECT id FROM users WHERE username = ?", [username], (r) => num(r.id),
+        );
+        if (nickTaken) throw new Error("Esse nickname já está em uso. Escolha outro.");
+      }
+      const now = Date.now();
+      let created: UserRow | null;
+      try {
+        created = await queryOne(
+          `INSERT INTO users
+             (name, username, email, password_hash, role, suspended,
+              subscription_status, subscription_updated_at, plan_id,
+              plan_expires_at, created_at)
+           VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, NULL, ?) RETURNING *`,
+          [args.name, username, args.email,
+           await hashPassword(args.password), args.role,
+           args.subscriptionStatus, now, args.planId ?? null, now],
+          toUserRow,
+        );
+      } catch (err) {
+        if (err instanceof Error && /unique|constraint/i.test(err.message)) {
+          throw new Error("Já existe uma conta com esse e-mail ou nickname.");
+        }
+        throw err;
+      }
+      if (!created) throw new Error("Não foi possível criar o usuário.");
+      await ensureDefaults(created.id);
+      await logAudit(admin, "usuario_criado",
+        `${created.email} (${created.role}, ${created.subscriptionStatus})`, ctx);
+      return { ok: true, id: created.id, user: await toUserOut(created) };
+    },
+  ),
+
+  adminUpdateUser: defineAction(
+    z.object({
+      token: tokenField, userId: z.number().int().positive(),
+      name: z.string().trim().min(2, "Informe o nome.").max(80),
+      email: emailField,
+      username: z.string().trim().max(32).nullable().optional(),
+      role: roleEnum,
+      subscriptionStatus: subscriptionEnum,
+      planId: z.number().int().positive().nullable().optional(),
+      suspended: z.boolean().optional(),
+    }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      const target = await queryOne(
+        "SELECT * FROM users WHERE id = ?", [args.userId], toUserRow,
+      );
+      if (!target) throw new Error("Usuário não encontrado.");
+      // Salvaguardas: não se rebaixar/suspender, nem deixar o painel
+      // sem administrador.
+      if (target.id === admin.id && args.role !== "admin") {
+        throw new Error("Você não pode rebaixar a própria conta.");
+      }
+      if (target.id === admin.id && args.suspended) {
+        throw new Error("Você não pode suspender a própria conta.");
+      }
+      if (target.role === "admin" && args.role !== "admin") {
+        await assertNotLastAdmin(target, "rebaixar");
+      }
+      if (args.suspended && !target.suspended) {
+        await assertNotLastAdmin(target, "suspender");
+      }
+      let username: string | null = target.username;
+      if (args.username !== undefined) {
+        if (!args.username?.trim()) username = null;
+        else {
+          username = normalizeUsername(args.username);
+          const err = usernameError(username);
+          if (err) throw new Error(err);
+        }
+      }
+      if (target.profileVisibility === "publico" && !username) {
+        throw new Error(
+          "Esse perfil é público e precisa de nickname. Deixe o perfil privado antes de remover o @.",
+        );
+      }
+      const planId = args.planId !== undefined ? args.planId : target.planId;
+      if (planId) {
+        const plan = await queryOne(
+          "SELECT id FROM plans WHERE id = ?", [planId], (r) => num(r.id),
+        );
+        if (!plan) throw new Error("Plano não encontrado.");
+      }
+      const emailTaken = await queryOne(
+        "SELECT id FROM users WHERE email = ? AND id <> ?",
+        [args.email, target.id], (r) => num(r.id),
+      );
+      if (emailTaken) throw new Error("Já existe outra conta com esse e-mail.");
+      if (username) {
+        const nickTaken = await queryOne(
+          "SELECT id FROM users WHERE username = ? AND id <> ?",
+          [username, target.id], (r) => num(r.id),
+        );
+        if (nickTaken) throw new Error("Esse nickname já está em uso. Escolha outro.");
+      }
+      const suspended = args.suspended ?? target.suspended;
+      const now = Date.now();
+      try {
+        await exec(
+          `UPDATE users SET name = ?, email = ?, username = ?, role = ?,
+                  subscription_status = ?,
+                  subscription_updated_at = CASE WHEN ? <> subscription_status
+                    THEN ? ELSE subscription_updated_at END,
+                  plan_id = ?, suspended = ?
+           WHERE id = ?`,
+          [args.name, args.email, username, args.role,
+           args.subscriptionStatus, args.subscriptionStatus, now,
+           planId, suspended ? 1 : 0, target.id],
+        );
+      } catch (err) {
+        if (err instanceof Error && /unique|constraint/i.test(err.message)) {
+          throw new Error("Já existe outra conta com esse e-mail ou nickname.");
+        }
+        throw err;
+      }
+      if (suspended && !target.suspended) {
+        await exec("DELETE FROM sessions WHERE user_id = ?", [target.id]);
+        await exec("DELETE FROM login_challenges WHERE user_id = ?", [target.id]);
+      }
+      await logAudit(admin, "usuario_editado",
+        `${target.email} -> ${args.email} (${args.role}, ${args.subscriptionStatus}`
+        + `${suspended ? ", suspenso" : ""})`, ctx);
+      if (target.id !== admin.id
+          && target.subscriptionStatus !== args.subscriptionStatus) {
+        const label = args.subscriptionStatus === "paga" ? "paga (em dia)"
+          : args.subscriptionStatus === "atrasada" ? "atrasada" : "gratuita";
+        await notifyUser(target.id, {
+          type: "subscription", title: "Assinatura atualizada",
+          message: `Sua assinatura agora está como ${label}.`,
+          linkKind: "plan", linkId: null,
+        });
+      }
+      const fresh = await queryOne(
+        "SELECT * FROM users WHERE id = ?", [target.id], toUserRow,
+      );
+      return {
+        ok: true, user: fresh ? await toUserOut(fresh) : null,
+        suspended,
+      };
+    },
+  ),
+
+  adminDeleteUser: defineAction(
+    z.object({ token: tokenField, userId: z.number().int().positive() }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      if (args.userId === admin.id) {
+        throw new Error("Você não pode excluir a própria conta por aqui. Use “Excluir minha conta”.");
+      }
+      const target = await queryOne(
+        "SELECT * FROM users WHERE id = ?", [args.userId], toUserRow,
+      );
+      if (!target) throw new Error("Usuário não encontrado.");
+      await assertNotLastAdmin(target, "excluir");
+      await deleteUserCascade(target);
+      await logAudit(admin, "usuario_excluido",
+        `${target.email} (dados apagados em cascata)`, ctx);
+      return { ok: true };
+    },
+  ),
+
+  /* Excluir a própria conta (confirma com a senha): apaga todos os
+     dados em cascata. O único admin não pode sair sem deixar outro. */
+  deleteMyAccount: defineAction(
+    z.object({
+      token: tokenField,
+      password: z.string().min(1, "Informe sua senha para confirmar.").max(200),
+    }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      if (!(await verifyPassword(args.password, user.passwordHash))) {
+        throw new Error("Senha incorreta. A conta não foi excluída.");
+      }
+      await assertNotLastAdmin(user, "excluir");
+      await deleteUserCascade(user);
+      await logAudit(null, "conta_excluida",
+        "excluída pelo próprio usuário (dados apagados em cascata)", ctx);
+      return { ok: true };
+    },
+  ),
+
+  /* ---------- Conquistas, metas e preferências ---------- */
+
+  achievementsList: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const uid = user.id;
+      const [
+        txCount, caixinhaCount, caixinhaGross, budgetCount, ticketCount,
+        goalCount, goalsDone, followers,
+      ] = await Promise.all([
+        count("SELECT count(*) AS n FROM transactions WHERE user_id = ?", [uid]),
+        count("SELECT count(*) AS n FROM caixinhas WHERE user_id = ?", [uid]),
+        count(
+          "SELECT coalesce(sum(gross_cents), 0) AS n FROM caixinhas WHERE user_id = ?",
+          [uid],
+        ),
+        count(
+          `SELECT count(*) AS n FROM budgets b
+           JOIN categories c ON c.id = b.category_id WHERE c.user_id = ?`,
+          [uid],
+        ),
+        count("SELECT count(*) AS n FROM tickets WHERE user_id = ?", [uid]),
+        count("SELECT count(*) AS n FROM user_goals WHERE user_id = ?", [uid]),
+        count(
+          `SELECT count(*) AS n FROM user_goals
+           WHERE user_id = ? AND target_cents > 0 AND current_cents >= target_cents`,
+          [uid],
+        ),
+        count("SELECT count(*) AS n FROM follows WHERE followed_id = ?", [uid]),
+      ]);
+      const accountDays = Math.max(
+        0, Math.floor((Date.now() - user.createdAt) / (24 * 60 * 60 * 1000)),
+      );
+      const planPaid = user.subscriptionStatus === "paga" && Boolean(user.planId)
+        && (user.planExpiresAt === null || user.planExpiresAt >= Date.now());
+      const def = (
+        key: string, title: string, description: string,
+        progress: number, target: number,
+      ) => ({
+        key, title, description,
+        unlocked: progress >= target,
+        progress: Math.min(progress, target), target,
+      });
+      const achievements = [
+        def("primeiro_lancamento", "Primeiro lançamento",
+          "Registre seu primeiro lançamento.", txCount, 1),
+        def("lancamentos_50", "Organização em dia",
+          "Registre 50 lançamentos.", txCount, 50),
+        def("lancamentos_200", "Controle total",
+          "Registre 200 lançamentos.", txCount, 200),
+        def("primeira_caixinha", "Primeira caixinha",
+          "Cadastre uma caixinha.", caixinhaCount, 1),
+        def("caixinhas_3", "Reservas separadas",
+          "Tenha 3 caixinhas cadastradas.", caixinhaCount, 3),
+        def("mil_em_caixinhas", "Primeiros R$ 1.000 guardados",
+          "Some R$ 1.000,00 brutos nas caixinhas.",
+          Math.floor(caixinhaGross / 100), 1000),
+        def("primeiro_orcamento", "Orçamento definido",
+          "Defina orçamento para uma categoria.", budgetCount, 1),
+        def("orcamentos_5", "Planejamento completo",
+          "Defina orçamento para 5 categorias.", budgetCount, 5),
+        def("primeira_meta", "Meta criada",
+          "Crie uma meta financeira.", goalCount, 1),
+        def("meta_concluida", "Meta alcançada",
+          "Complete uma meta financeira.", goalsDone, 1),
+        def("primeiro_ticket", "Primeiro contato",
+          "Abra um ticket de suporte.", ticketCount, 1),
+        def("plano_pago", "Assinante",
+          "Tenha um plano pago ativo.", planPaid ? 1 : 0, 1),
+        def("seguranca_2fa", "Conta protegida",
+          "Ative a verificação em duas etapas (2FA).",
+          user.totpEnabled ? 1 : 0, 1),
+        def("perfil_publico", "Perfil público",
+          "Deixe seu perfil público para outros membros.",
+          user.profileVisibility === "publico" ? 1 : 0, 1),
+        def("primeiro_seguidor", "Primeiro seguidor",
+          "Tenha alguém seguindo seu perfil.", followers, 1),
+        def("seguidores_10", "Conhecido na comunidade",
+          "Chegue a 10 seguidores.", followers, 10),
+        def("veterano_30", "Um mês de painel",
+          "Complete 30 dias de conta.", accountDays, 30),
+        def("veterano_365", "Um ano de painel",
+          "Complete 365 dias de conta.", accountDays, 365),
+      ];
+      return { achievements };
+    },
+  ),
+
+  goalsList: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const rows = await query(
+        "SELECT * FROM user_goals WHERE user_id = ? ORDER BY id ASC LIMIT 100",
+        [user.id], goalOut,
+      );
+      return { goals: rows };
+    },
+  ),
+
+  goalSave: defineAction(
+    z.object({
+      token: tokenField,
+      id: z.number().int().positive().nullable().optional(),
+      title: z.string().trim().min(2, "Informe o nome da meta.").max(80),
+      targetCents: amountField("Informe o valor da meta."),
+      currentCents: z.number().int().min(0, "O valor atual não pode ser negativo.")
+        .max(MAX_CENTS, "Valor alto demais. Confira o valor informado."),
+      deadline: dateField.nullable().optional(),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const now = Date.now();
+      const deadline = args.deadline ?? null;
+      let id: number;
+      if (args.id) {
+        const rows = await query(
+          `UPDATE user_goals SET title = ?, target_cents = ?,
+                  current_cents = ?, deadline = ?, updated_at = ?
+           WHERE id = ? AND user_id = ? RETURNING id`,
+          [args.title, args.targetCents, args.currentCents, deadline,
+           now, args.id, user.id],
+          (r) => num(r.id),
+        );
+        if (rows.length === 0) throw new Error("Meta não encontrada.");
+        id = args.id;
+      } else {
+        const created = await queryOne(
+          `INSERT INTO user_goals
+             (user_id, title, target_cents, current_cents, deadline,
+              created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+          [user.id, args.title, args.targetCents, args.currentCents,
+           deadline, now, now],
+          (r) => num(r.id),
+        );
+        if (!created) throw new Error("Não foi possível salvar a meta.");
+        id = created;
+      }
+      const goal = await queryOne(
+        "SELECT * FROM user_goals WHERE id = ? AND user_id = ?",
+        [id, user.id], goalOut,
+      );
+      return { ok: true, id, goal };
+    },
+  ),
+
+  goalDelete: defineAction(
+    z.object({ token: tokenField, id: z.number().int().positive() }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const rows = await query(
+        "DELETE FROM user_goals WHERE id = ? AND user_id = ? RETURNING id",
+        [args.id, user.id], (r) => num(r.id),
+      );
+      if (rows.length === 0) throw new Error("Meta não encontrada.");
+      return { ok: true, deleted: rows.length };
+    },
+  ),
+
+  preferencesGet: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      return { preferences: await getPreferences(user.id) };
+    },
+  ),
+
+  preferencesSave: defineAction(
+    z.object({
+      token: tokenField,
+      notifyTickets: z.boolean(),
+      notifyNews: z.boolean(),
+      notifyBroadcast: z.boolean(),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      await exec(
+        `INSERT INTO user_preferences
+           (user_id, notify_tickets, notify_news, notify_broadcast, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           notify_tickets = excluded.notify_tickets,
+           notify_news = excluded.notify_news,
+           notify_broadcast = excluded.notify_broadcast,
+           updated_at = excluded.updated_at`,
+        [user.id, args.notifyTickets ? 1 : 0, args.notifyNews ? 1 : 0,
+         args.notifyBroadcast ? 1 : 0, Date.now()],
+      );
+      return { ok: true, preferences: await getPreferences(user.id) };
+    },
+  ),
+
+  /* ---------- Pagamentos de assinatura (registro do admin) ---------- */
+
+  subscriptionPaymentsMine: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const rows = await query(
+        `${PAYMENT_SELECT} WHERE sp.user_id = ?
+         ORDER BY sp.created_at DESC, sp.id DESC LIMIT 100`,
+        [user.id], paymentOut,
+      );
+      return { payments: rows };
+    },
+  ),
+
+  /* Registra um pagamento recebido fora do painel (Pix etc.): marca
+     a assinatura como paga e, se houver plano + meses, estende a
+     validade a partir do vencimento atual (ou de hoje, se vencido). */
+  adminRecordPayment: defineAction(
+    z.object({
+      token: tokenField, userId: z.number().int().positive(),
+      amountCents: amountField("Informe o valor recebido."),
+      method: z.string().trim().min(2, "Informe a forma de pagamento.").max(40),
+      note: z.string().trim().max(300).optional(),
+      months: z.number().int().min(1).max(60).nullable().optional(),
+    }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      const target = await queryOne(
+        "SELECT * FROM users WHERE id = ?", [args.userId], toUserRow,
+      );
+      if (!target) throw new Error("Usuário não encontrado.");
+      const now = Date.now();
+      const months = args.months ?? null;
+      const id = await queryOne(
+        `INSERT INTO subscription_payments
+           (user_id, amount_cents, method, note, months, recorded_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        [target.id, args.amountCents, args.method,
+         args.note?.trim() || null, months, admin.id, now],
+        (r) => num(r.id),
+      );
+      if (!id) throw new Error("Não foi possível registrar o pagamento.");
+      let planExpiresAt = target.planExpiresAt;
+      if (months && target.planId) {
+        const base = planExpiresAt && planExpiresAt > now ? planExpiresAt : now;
+        planExpiresAt = addMonthsToTs(base, months);
+      }
+      await exec(
+        `UPDATE users SET subscription_status = 'paga',
+                subscription_updated_at = ?, plan_expires_at = ?
+         WHERE id = ?`,
+        [now, planExpiresAt, target.id],
+      );
+      await logAudit(admin, "pagamento_registrado",
+        `${target.email}: ${args.method}`
+        + `${months ? `, ${months} mês(es)` : ""}`, ctx);
+      if (target.id !== admin.id) {
+        await notifyUser(target.id, {
+          type: "payment", title: "Pagamento confirmado",
+          message: "Seu pagamento foi registrado e sua assinatura está em dia."
+            + (months && target.planId
+              ? ` Plano válido até ${new Date(planExpiresAt ?? now).toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" })}.`
+              : ""),
+          linkKind: "plan", linkId: null,
+        });
+      }
+      return {
+        ok: true, id,
+        planExpiresAt: planExpiresAt
+          ? new Date(planExpiresAt).toISOString() : null,
+      };
+    },
+  ),
+
+  adminPaymentsList: defineAction(
+    z.object({
+      token: tokenField,
+      userId: z.number().int().positive().nullable().optional(),
+    }),
+    async (args) => {
+      await requireAdmin(args.token);
+      const rows = await query(
+        `${PAYMENT_SELECT}
+         WHERE (? IS NULL OR sp.user_id = ?)
+         ORDER BY sp.created_at DESC, sp.id DESC LIMIT 200`,
+        [args.userId ?? null, args.userId ?? null], paymentOut,
+      );
+      return { payments: rows };
     },
   ),
 };

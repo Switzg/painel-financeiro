@@ -52,6 +52,11 @@ const SCHEMA_STATEMENTS = [
     totp_pending_expires_at INTEGER,
     totp_last_counter INTEGER,
     totp_enabled_at INTEGER,
+    -- Perfil de membro (schema v8) e selo/links sociais (schema v10).
+    profile_visibility TEXT NOT NULL DEFAULT 'privado',
+    bio TEXT,
+    verified INTEGER NOT NULL DEFAULT 0,
+    social_links TEXT,
     created_at INTEGER NOT NULL
   )`,
   `CREATE TABLE IF NOT EXISTS sessions (
@@ -362,6 +367,99 @@ const SCHEMA_STATEMENTS = [
     created_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_licenses_status ON licenses(status, id DESC)`,
+  // ---- Schema v10: notificações, notícias, banners, denúncias,
+  // seguidores, metas, preferências e pagamentos de assinatura. ----
+  `CREATE TABLE IF NOT EXISTS notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    type TEXT NOT NULL,
+    title TEXT NOT NULL,
+    message TEXT NOT NULL,
+    link_kind TEXT,
+    link_id INTEGER,
+    read_at INTEGER,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, read_at, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS news (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    body TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'geral',
+    image_url TEXT,
+    published INTEGER NOT NULL DEFAULT 0,
+    featured INTEGER NOT NULL DEFAULT 0,
+    views INTEGER NOT NULL DEFAULT 0,
+    author_id INTEGER REFERENCES users(id),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_news_published ON news(published, featured DESC, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS banners (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    image_url TEXT,
+    link_url TEXT,
+    active INTEGER NOT NULL DEFAULT 1,
+    sort INTEGER NOT NULL DEFAULT 0,
+    views INTEGER NOT NULL DEFAULT 0,
+    clicks INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_banners_active ON banners(active, sort ASC, id ASC)`,
+  `CREATE TABLE IF NOT EXISTS reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    reporter_id INTEGER NOT NULL REFERENCES users(id),
+    reported_user_id INTEGER NOT NULL REFERENCES users(id),
+    reason TEXT NOT NULL,
+    detail TEXT,
+    status TEXT NOT NULL DEFAULT 'pendente',
+    assigned_admin_id INTEGER REFERENCES users(id),
+    resolution TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_reports_status ON reports(status, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_reports_reporter ON reports(reporter_id, status)`,
+  `CREATE TABLE IF NOT EXISTS follows (
+    follower_id INTEGER NOT NULL REFERENCES users(id),
+    followed_id INTEGER NOT NULL REFERENCES users(id),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (follower_id, followed_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_follows_followed ON follows(followed_id)`,
+  `CREATE TABLE IF NOT EXISTS user_goals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    title TEXT NOT NULL,
+    target_cents INTEGER NOT NULL,
+    current_cents INTEGER NOT NULL DEFAULT 0,
+    deadline TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_user_goals_user ON user_goals(user_id, id)`,
+  `CREATE TABLE IF NOT EXISTS user_preferences (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id),
+    notify_tickets INTEGER NOT NULL DEFAULT 1,
+    notify_news INTEGER NOT NULL DEFAULT 1,
+    notify_broadcast INTEGER NOT NULL DEFAULT 1,
+    updated_at INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE TABLE IF NOT EXISTS subscription_payments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    amount_cents INTEGER NOT NULL,
+    method TEXT NOT NULL,
+    note TEXT,
+    months INTEGER,
+    recorded_by INTEGER REFERENCES users(id),
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_sub_payments_user ON subscription_payments(user_id, created_at DESC)`,
 ];
 
 // Colunas acrescentadas depois da primeira versão: em bancos que já
@@ -407,6 +505,9 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: "tickets", column: "priority_source", definition: "TEXT" },
   { table: "tickets", column: "resolution", definition: "TEXT" },
   { table: "ticket_messages", column: "is_internal", definition: "INTEGER NOT NULL DEFAULT 0" },
+  // Selo de verificado + links sociais do perfil (schema v10).
+  { table: "users", column: "verified", definition: "INTEGER NOT NULL DEFAULT 0" },
+  { table: "users", column: "social_links", definition: "TEXT" },
 ];
 
 async function addMissingColumns() {
@@ -547,7 +648,7 @@ async function finishSchemaSetup() {
 // maior parte do atraso ao abrir o painel. Com o marcador, a instância
 // fria faz 1 consulta e segue. Ao mudar o schema, suba a versão do
 // marcador para a preparação completa rodar de novo uma vez.
-const SCHEMA_MARKER = "schema_ready_v9";
+const SCHEMA_MARKER = "schema_ready_v10";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {
