@@ -1,0 +1,68 @@
+name: Compilar APK Android
+
+# Compila o APK instalável (fora da Play Store) do Painel Financeiro.
+# O app é uma casca Capacitor que carrega o site publicado, então este
+# workflow só precisa rodar quando a casca muda (android-app/) — as
+# atualizações do site chegam ao celular sem APK novo.
+# Gratuito: usa os minutos do GitHub Actions do repositório público.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "android-app/**"
+      - ".github/workflows/build-apk.yml"
+
+permissions:
+  contents: write # para publicar a release com o APK
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android-app
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: android-app/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Instalar dependências e sincronizar o Capacitor
+        run: |
+          npm ci
+          npx cap sync android
+
+      - name: Compilar APK (assinado com a chave de depuração, instalável manualmente)
+        working-directory: android-app/android
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Renomear o APK
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk painel-financeiro.apk
+
+      - name: Publicar o APK como artifact da execução
+        uses: actions/upload-artifact@v4
+        with:
+          name: painel-financeiro-apk
+          path: android-app/painel-financeiro.apk
+          if-no-files-found: error
+
+      - name: Publicar release com o APK (só em execução manual)
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "apk-${{ github.run_number }}" painel-financeiro.apk \
+            --title "Painel Financeiro — APK ${{ github.run_number }}" \
+            --notes "APK instalável fora da Play Store. O app carrega o site publicado, então as atualizações do painel chegam sem reinstalar. Instalação: baixe o arquivo, abra no Android e permita instalar desta fonte quando o sistema pedir."
