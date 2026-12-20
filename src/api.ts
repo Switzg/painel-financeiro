@@ -375,7 +375,29 @@ export interface Actions {
   };
   login: {
     args: { email: string; password: string };
+    result:
+      | { requiresTotp: false; token: string; user: UserOut }
+      | { requiresTotp: true; challengeToken: string };
+  };
+  loginTotp: {
+    args: { challengeToken: string; code: string };
     result: { token: string; user: UserOut };
+  };
+  totpStatus: {
+    args: { token: string };
+    result: { enabled: boolean; enabledAt: string | null; recoveryCodesRemaining: number };
+  };
+  totpSetupStart: {
+    args: { token: string; password: string };
+    result: { secret: string; otpauthUrl: string; expiresAt: string };
+  };
+  totpSetupConfirm: {
+    args: { token: string; code: string };
+    result: { ok: boolean; recoveryCodes: string[] };
+  };
+  totpDisable: {
+    args: { token: string; password: string; code: string };
+    result: { ok: boolean };
   };
   logout: { args: { token: string }; result: { ok: boolean } };
   adminOverview: {

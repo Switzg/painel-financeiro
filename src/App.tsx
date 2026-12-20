@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { api, type ApiResponse, type CaixinhaKind, type CaixinhaOut, type CardInvoiceOut, type ImportEntry, type PaymentMethod, type YearReviewOut } from "./api";
 import { parseQuickEntry, type QuickEntryResult } from "./quickEntry";
+import qrcode from "qrcode-generator";
 import { ErrorCard, ErrorScreen, isKnownPath } from "./ErrorPage";
 
 // Limites dos campos, espelhando a validação do servidor (api/index.ts).
@@ -2401,6 +2402,7 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
                 <LogOut size={18} className="shrink-0 text-[var(--brand)]" />
                 <span>Sair<span className={hint}>Volta para a visualização pública somente leitura</span></span>
               </button>
+              <TwoFactorSection />
             </>
           ) : (
             <p className="rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-sm font-semibold text-[var(--dim)]">
@@ -3634,21 +3636,41 @@ function AuthForm({ isFirstSetup, canRegister, onAuthed, intro }: {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
+  // Segunda etapa do 2FA: desafio devolvido após e-mail+senha certos.
+  const [challengeToken, setChallengeToken] = useState("");
+  const [code, setCode] = useState("");
+  const [useRecovery, setUseRecovery] = useState(false);
 
   const submit = useMutation({
     mutationFn: async () => {
+      if (challengeToken) {
+        return api.loginTotp({ challengeToken, code: code.trim() });
+      }
       if (mode === "register") {
         if (!name.trim()) throw new Error("Informe seu nome.");
-        return api.register({ name: name.trim(), email: email.trim(), password });
+        const r = await api.register({ name: name.trim(), email: email.trim(), password });
+        return { token: r.token };
       }
-      return api.login({ email: email.trim(), password });
+      const r = await api.login({ email: email.trim(), password });
+      if (r.requiresTotp) {
+        setChallengeToken(r.challengeToken);
+        setCode("");
+        return null;
+      }
+      return { token: r.token };
     },
-    onSuccess: (r) => onAuthed(r.token),
+    onSuccess: (r) => { if (r) onAuthed(r.token); },
     onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível continuar. Tente de novo."),
   });
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
+    if (challengeToken) {
+      if (!code.trim()) { setError(useRecovery ? "Informe um código de recuperação." : "Informe o código de 6 dígitos."); return; }
+      setError("");
+      submit.mutate();
+      return;
+    }
     if (!email.trim()) { setError("Informe seu e-mail."); return; }
     if (!password) { setError("Informe a senha."); return; }
     if (mode === "register" && password.length < 8) {
@@ -3665,7 +3687,7 @@ function AuthForm({ isFirstSetup, canRegister, onAuthed, intro }: {
   return (
     <section aria-label={mode === "register" ? "Criar conta" : "Entrar"}>
       {intro && <p className="mb-4 text-sm text-[var(--dim)]">{intro}</p>}
-        {canRegister && !isFirstSetup && (
+        {canRegister && !isFirstSetup && !challengeToken && (
           <div className="mb-4 grid grid-cols-2 gap-2" role="group" aria-label="Entrar ou criar conta">
             <button type="button" aria-pressed={mode === "login"} onClick={() => { setMode("login"); setError(""); }}
               className={`rounded-xl border px-3 py-2.5 text-sm font-black ${mode === "login" ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)]" : "border-[var(--border)] text-[var(--dim)]"}`}>
@@ -3679,6 +3701,31 @@ function AuthForm({ isFirstSetup, canRegister, onAuthed, intro }: {
         )}
 
         <form onSubmit={onSubmit} className="space-y-4">
+          {challengeToken ? (
+            <>
+              <p className="rounded-lg bg-[var(--amber-soft)] px-3 py-2.5 text-sm font-bold text-[var(--warn)]">
+                Verificação em duas etapas: {useRecovery
+                  ? "informe um dos códigos de recuperação guardados na ativação. Cada código vale uma única vez."
+                  : "informe o código de 6 dígitos do seu aplicativo autenticador."}
+              </p>
+              <label className={labelCls}>
+                {useRecovery ? "Código de recuperação" : "Código do autenticador"}
+                <input aria-label={useRecovery ? "Código de recuperação" : "Código do autenticador"}
+                  autoComplete="one-time-code" autoFocus
+                  inputMode={useRecovery ? "text" : "numeric"}
+                  maxLength={useRecovery ? 20 : 6}
+                  value={code}
+                  onChange={(e) => setCode(useRecovery ? e.target.value.toUpperCase() : e.target.value.replace(/\D/g, ""))}
+                  placeholder={useRecovery ? "XXXX-XXXX-XXXX" : "000000"}
+                  className={`${inputCls} num text-center text-xl tracking-[0.3em]`} />
+              </label>
+              <button type="button"
+                onClick={() => { setUseRecovery((v) => !v); setCode(""); setError(""); }}
+                className="text-sm font-extrabold text-[var(--brand)] underline underline-offset-2">
+                {useRecovery ? "Usar o código do autenticador" : "Perdi o celular: usar código de recuperação"}
+              </button>
+            </>
+          ) : (<>
           {mode === "register" && (
             <label className={labelCls}>
               Nome
@@ -3708,6 +3755,7 @@ function AuthForm({ isFirstSetup, canRegister, onAuthed, intro }: {
                 placeholder="Sua senha" className={inputCls} />
             )}
           </label>
+          </>)}
 
           {error && <p role="alert" className="rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
 
@@ -3716,13 +3764,22 @@ function AuthForm({ isFirstSetup, canRegister, onAuthed, intro }: {
             <Lock size={15} />
             {submit.isPending
               ? "Aguarde…"
-              : mode === "register"
-                ? isFirstSetup ? "Criar conta do administrador" : "Criar minha conta"
-                : "Entrar"}
+              : challengeToken
+                ? "Confirmar código e entrar"
+                : mode === "register"
+                  ? isFirstSetup ? "Criar conta do administrador" : "Criar minha conta"
+                  : "Entrar"}
           </button>
+          {challengeToken && (
+            <button type="button"
+              onClick={() => { setChallengeToken(""); setCode(""); setUseRecovery(false); setError(""); }}
+              className="w-full text-center text-sm font-extrabold text-[var(--dim)] underline underline-offset-2">
+              Voltar e entrar com outra conta
+            </button>
+          )}
         </form>
 
-        {!canRegister && !isFirstSetup && (
+        {!canRegister && !isFirstSetup && !challengeToken && (
           <p className="mt-4 rounded-lg bg-[var(--amber-soft)] px-3 py-2.5 text-center text-xs font-bold text-[var(--warn)]">
             Registros fechados: só entra quem já tem conta, a menos que o administrador libere novos acessos.
           </p>
@@ -5184,6 +5241,225 @@ function BackupSection({ showNotice }: { showNotice: (m: string) => void }) {
   );
 }
 
+/* QR code desenhado localmente (biblioteca leve, sem serviço externo:
+   a CSP continua fechada e o segredo não sai do navegador). */
+function QrCodeSvg({ value }: { value: string }) {
+  const { count, path } = useMemo(() => {
+    const qr = qrcode(0, "M");
+    qr.addData(value, "Byte");
+    qr.make();
+    const n = qr.getModuleCount();
+    let d = "";
+    for (let r = 0; r < n; r++) {
+      for (let c = 0; c < n; c++) {
+        if (qr.isDark(r, c)) d += `M${c} ${r}h1v1h-1z`;
+      }
+    }
+    return { count: n, path: d };
+  }, [value]);
+  return (
+    <svg role="img" aria-label="QR code para o aplicativo autenticador"
+      viewBox={`-2 -2 ${count + 4} ${count + 4}`}
+      className="h-44 w-44 rounded-xl bg-white p-1">
+      <path d={path} fill="#0E2A47" />
+    </svg>
+  );
+}
+
+/* Verificação em duas etapas (2FA/TOTP) da própria conta: ativar com
+   QR/chave manual + código de confirmação, códigos de recuperação
+   mostrados uma única vez e desativação com senha + código. Fica na
+   área da conta (Mais ações) e também no painel admin. */
+function TwoFactorSection({ showNotice }: { showNotice?: (m: string) => void }) {
+  const { token, user } = useAuth();
+  const queryClient = useQueryClient();
+  const [error, setError] = useState("");
+  const [password, setPassword] = useState("");
+  const [setup, setSetup] = useState<{ secret: string; otpauthUrl: string } | null>(null);
+  const [code, setCode] = useState("");
+  const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
+  const [disabling, setDisabling] = useState(false);
+
+  const status = useQuery({
+    queryKey: ["totp", user?.id],
+    queryFn: () => api.totpStatus({ token }),
+    enabled: Boolean(token && user),
+  });
+  const fail = (e: unknown) => setError(e instanceof Error ? e.message : "Não foi possível concluir.");
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ["totp"] });
+
+  const start = useMutation({
+    mutationFn: () => api.totpSetupStart({ token, password }),
+    onSuccess: (r) => { setError(""); setSetup(r); setCode(""); },
+    onError: fail,
+  });
+  const confirm = useMutation({
+    mutationFn: () => api.totpSetupConfirm({ token, code: code.trim() }),
+    onSuccess: (r) => {
+      setError(""); setSetup(null); setPassword(""); setCode("");
+      setRecoveryCodes(r.recoveryCodes); refresh();
+      showNotice?.("Verificação em duas etapas ativada.");
+    },
+    onError: fail,
+  });
+  const disable = useMutation({
+    mutationFn: () => api.totpDisable({ token, password, code: code.trim() }),
+    onSuccess: () => {
+      setError(""); setDisabling(false); setPassword(""); setCode("");
+      setRecoveryCodes(null); refresh();
+      showNotice?.("Verificação em duas etapas desativada.");
+    },
+    onError: fail,
+  });
+
+  if (!token || !user) return null;
+  const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3.5 py-3 text-base font-semibold outline-none focus:border-[var(--brand)]";
+  const labelCls = "block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]";
+  const enabled = status.data?.enabled ?? false;
+
+  return (
+    <section aria-label="Verificação em duas etapas" className="card min-w-0 p-4 sm:p-5">
+      <div className="flex items-center gap-2">
+        <ShieldCheck size={18} className="text-[var(--brand)]" />
+        <h2 className="text-lg font-black tracking-tight">Verificação em duas etapas (2FA)</h2>
+        <span className={`ml-auto rounded-full px-2.5 py-1 text-[11px] font-extrabold ${enabled ? "bg-[var(--brand-soft)] text-[var(--brand)]" : "bg-[var(--surface-alt)] text-[var(--dim)]"}`}>
+          {status.isPending ? "…" : enabled ? "ativa" : "desativada"}
+        </span>
+      </div>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Além da senha, o login pede um código de 6 dígitos do aplicativo autenticador
+        (Microsoft Authenticator, Google Authenticator ou Authy — gratuito).
+        {enabled && status.data && (
+          <> Códigos de recuperação restantes: <span className="num font-black">{status.data.recoveryCodesRemaining}</span>.</>
+        )}
+      </p>
+      {error && <p role="alert" className="mt-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+
+      {recoveryCodes && (
+        <div className="mt-4 rounded-2xl bg-[var(--amber-soft)] p-4">
+          <p className="text-sm font-black text-[var(--warn)]">
+            Guarde estes códigos de recuperação agora — eles só aparecem desta vez.
+          </p>
+          <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
+            Se perder o celular, cada código entra uma única vez no lugar do código do autenticador.
+            Guarde fora do painel (papel, gerenciador de senhas).
+          </p>
+          <ul className="num mt-3 grid grid-cols-2 gap-2 text-center text-sm font-black">
+            {recoveryCodes.map((c) => (
+              <li key={c} className="rounded-lg bg-[var(--surface)] px-2 py-2">{c}</li>
+            ))}
+          </ul>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button type="button"
+              onClick={() => { void navigator.clipboard?.writeText(recoveryCodes.join("\n")).catch(() => undefined); }}
+              className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 text-sm font-extrabold">
+              Copiar códigos
+            </button>
+            <button type="button" onClick={() => setRecoveryCodes(null)}
+              className="rounded-full bg-[var(--accent)] px-4 py-2.5 text-sm font-black text-[var(--on-accent)]">
+              Já guardei
+            </button>
+          </div>
+        </div>
+      )}
+
+      {!enabled && !setup && !recoveryCodes && (
+        <form className="mt-4 space-y-3" onSubmit={(e) => { e.preventDefault(); setError(""); start.mutate(); }}>
+          <label className={labelCls}>
+            Sua senha, para começar a ativação
+            <input aria-label="Senha para ativar o 2FA" type="password" autoComplete="current-password"
+              value={password} onChange={(e) => setPassword(e.target.value)}
+              placeholder="Sua senha" className={inputCls} />
+          </label>
+          <button type="submit" disabled={start.isPending || !password}
+            className="rounded-full bg-[var(--accent)] px-5 py-3 text-sm font-black text-[var(--on-accent)] disabled:opacity-60">
+            {start.isPending ? "Gerando…" : "Ativar verificação em duas etapas"}
+          </button>
+        </form>
+      )}
+
+      {!enabled && setup && (
+        <div className="mt-4 space-y-4">
+          <ol className="list-decimal space-y-1 pl-5 text-sm font-semibold text-[var(--dim)]">
+            <li>Abra o aplicativo autenticador e adicione uma conta nova.</li>
+            <li>Escaneie o QR code abaixo (ou digite a chave manual).</li>
+            <li>Informe o código de 6 dígitos que o aplicativo mostrar.</li>
+          </ol>
+          <div className="flex flex-wrap items-start gap-4">
+            <QrCodeSvg value={setup.otpauthUrl} />
+            <div className="min-w-0 flex-1">
+              <p className={labelCls}>Chave manual (se não puder escanear)</p>
+              <p className="num mt-1 break-words rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-black">
+                {setup.secret}
+              </p>
+              <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
+                Esta chave só aparece agora. O QR expira em 10 minutos se não confirmar.
+              </p>
+            </div>
+          </div>
+          <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); setError(""); confirm.mutate(); }}>
+            <label className={labelCls}>
+              Código de 6 dígitos do autenticador
+              <input aria-label="Código de confirmação do 2FA" autoComplete="one-time-code"
+                inputMode="numeric" maxLength={6} value={code}
+                onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
+                placeholder="000000" className={`${inputCls} num text-center text-xl tracking-[0.3em]`} />
+            </label>
+            <div className="flex flex-wrap gap-2">
+              <button type="submit" disabled={confirm.isPending || code.length !== 6}
+                className="rounded-full bg-[var(--accent)] px-5 py-3 text-sm font-black text-[var(--on-accent)] disabled:opacity-60">
+                {confirm.isPending ? "Confirmando…" : "Confirmar e ativar"}
+              </button>
+              <button type="button" onClick={() => { setSetup(null); setCode(""); setError(""); }}
+                className="rounded-full border border-[var(--border)] px-5 py-3 text-sm font-extrabold">
+                Cancelar
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {enabled && !disabling && (
+        <button type="button" onClick={() => { setDisabling(true); setError(""); }}
+          className="mt-4 rounded-full border border-[var(--expense)] px-5 py-3 text-sm font-extrabold text-[var(--expense)]">
+          Desativar verificação em duas etapas
+        </button>
+      )}
+      {enabled && disabling && (
+        <form className="mt-4 space-y-3" onSubmit={(e) => { e.preventDefault(); setError(""); disable.mutate(); }}>
+          <p className="text-sm font-semibold text-[var(--dim)]">
+            Para desativar, confirme sua senha e um código válido (do autenticador ou de recuperação).
+            As outras sessões abertas serão encerradas.
+          </p>
+          <label className={labelCls}>
+            Sua senha
+            <input aria-label="Senha para desativar o 2FA" type="password" autoComplete="current-password"
+              value={password} onChange={(e) => setPassword(e.target.value)}
+              placeholder="Sua senha" className={inputCls} />
+          </label>
+          <label className={labelCls}>
+            Código do autenticador ou de recuperação
+            <input aria-label="Código para desativar o 2FA" autoComplete="one-time-code"
+              maxLength={20} value={code}
+              onChange={(e) => setCode(e.target.value.toUpperCase())}
+              placeholder="000000" className={`${inputCls} num text-center text-lg tracking-widest`} />
+          </label>
+          <div className="flex flex-wrap gap-2">
+            <button type="submit" disabled={disable.isPending || !password || !code.trim()}
+              className="rounded-full bg-[var(--expense)] px-5 py-3 text-sm font-black text-white disabled:opacity-60">
+              {disable.isPending ? "Desativando…" : "Confirmar desativação"}
+            </button>
+            <button type="button" onClick={() => { setDisabling(false); setPassword(""); setCode(""); setError(""); }}
+              className="rounded-full border border-[var(--border)] px-5 py-3 text-sm font-extrabold">
+              Manter ativada
+            </button>
+          </div>
+        </form>
+      )}
+    </section>
+  );
+}
+
 function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
   const { token, user } = useAuth();
   const queryClient = useQueryClient();
@@ -5335,6 +5611,8 @@ function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
           Cada conta enxerga apenas os próprios lançamentos, categorias e orçamentos. Suspender encerra as sessões da conta na hora.
         </p>
       </section>
+
+      <TwoFactorSection showNotice={showNotice} />
 
       <BackupSection showNotice={showNotice} />
     </div>
