@@ -6,7 +6,7 @@ import {
   Fingerprint, KeyRound, Layers, MonitorSmartphone, Plus, Printer, Receipt, Repeat, Search, Sparkles, Trophy, Zap,
   LayoutGrid, ShieldCheck, SlidersHorizontal, Target, Trash2, TrendingDown, TrendingUp,
   Upload, UserPlus, Users, Wallet, X,
-  AtSign, BarChart3, Crown, MessageSquare, Pause, Play, Send, Tag, Ticket, Wrench,
+  ArrowLeft, AtSign, BarChart3, Crown, MessageSquare, Pause, Play, Send, Tag, Terminal, Ticket, Wrench,
 } from "lucide-react";
 import { api, type ApiResponse, type CaixinhaKind, type CaixinhaOut, type CardInvoiceOut, type ImportEntry, type PaymentMethod, type SubscriptionStatus, type TicketCategory, type TicketOut, type TicketPriority, type YearReviewOut } from "./api";
 import { parseQuickEntry, type QuickEntryResult } from "./quickEntry";
@@ -185,11 +185,63 @@ function PanelSkeleton({ label }: { label: string }) {
   );
 }
 
+/* Menu próprio da administração: na view admin, o cabeçalho e as abas
+   do site somem e entra esta navegação de seções, com volta clara ao
+   site. Cada seção mostra só o seu bloco (menos poluição). */
+type AdminSection = "visao" | "usuarios" | "financeiro" | "comercio" | "tickets" | "console" | "seguranca";
+const ADMIN_SECTIONS = [
+  ["visao", Gauge, "Visão geral"],
+  ["usuarios", Users, "Usuários"],
+  ["financeiro", Wallet, "Financeiro"],
+  ["comercio", Crown, "Planos e licenças"],
+  ["tickets", Ticket, "Tickets"],
+  ["console", Terminal, "Console"],
+  ["seguranca", ShieldCheck, "Segurança"],
+] as const;
+
+function AdminHeader({ section, onSection, onExit, userName }: {
+  section: AdminSection; onSection: (s: AdminSection) => void;
+  onExit: () => void; userName?: string;
+}) {
+  return (
+    <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg)]/92 backdrop-blur pt-safe">
+      <div className="mx-auto max-w-[88rem] px-3 pt-3 sm:px-6">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-[var(--accent)] text-[var(--on-accent)]">
+            <ShieldCheck size={20} aria-hidden />
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-base font-black leading-tight tracking-tight sm:text-lg">Painel admin</p>
+            <p className="truncate text-[11px] font-semibold text-[var(--dim)]">
+              {userName ? `${userName} · administração do Painel Financeiro` : "Administração do Painel Financeiro"}
+            </p>
+          </div>
+          <button type="button" onClick={onExit}
+            className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-full bg-gradient-to-b from-[#f6c453] to-[#e8a317] px-4 py-2 text-sm font-extrabold text-[#231600] shadow-[0_10px_22px_-10px_rgb(232_163_23/0.8)]">
+            <ArrowLeft size={16} aria-hidden /> Voltar ao site
+          </button>
+        </div>
+        <nav aria-label="Seções da administração"
+          className="mt-3 flex gap-1 overflow-x-auto pb-3 text-sm font-bold [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {ADMIN_SECTIONS.map(([v, Icon, label]) => (
+            <button key={v} type="button" onClick={() => onSection(v)} aria-pressed={section === v}
+              className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-2 ${section === v ? "border-transparent bg-[var(--accent)] text-[var(--on-accent)]" : "border-[var(--border)] bg-[var(--surface)] text-[var(--dim)] hover:border-[var(--brand)] hover:text-[var(--text)]"}`}>
+              <Icon size={16} aria-hidden /> {label}
+            </button>
+          ))}
+        </nav>
+      </div>
+    </header>
+  );
+}
+
 function Panel() {
   const { token, user, logout, requireLogin } = useAuth();
   usePrivacy(); // re-renderiza a árvore quando o olho alterna (fmt lê a flag)
   const readOnly = !user;
   const [view, setView] = useState<"painel" | "lancamentos" | "resumo" | "caixinhas" | "ano" | "admin">("painel");
+  const [adminSection, setAdminSection] = useState<AdminSection>("visao");
+  const isAdminView = view === "admin" && user?.role === "admin";
   const queryClient = useQueryClient();
   const [month, setMonth] = useState(currentMonth());
   const [formOpen, setFormOpen] = useState(false);
@@ -320,6 +372,10 @@ function Panel() {
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
       
+      {isAdminView ? (
+        <AdminHeader section={adminSection} onSection={setAdminSection}
+          onExit={() => setView("painel")} userName={user?.name} />
+      ) : (
       <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg)]/92 backdrop-blur pt-safe">
         <div className="mx-auto flex max-w-[88rem] flex-wrap items-center gap-2 px-3 py-3 sm:px-6">
           <div className="flex w-full items-center justify-center gap-1 sm:w-auto sm:justify-start" aria-label="Navegação de mês">
@@ -365,9 +421,11 @@ function Panel() {
           </div>
         </div>
       </header>
+      )}
 
-      <main className="mx-auto w-full max-w-[88rem] px-3 pb-[calc(env(safe-area-inset-bottom)+7.5rem)] pt-5 sm:px-6 sm:pb-12">
+      <main className={`mx-auto w-full max-w-[88rem] px-3 pt-5 sm:px-6 sm:pb-12 ${isAdminView ? "pb-[calc(env(safe-area-inset-bottom)+2rem)]" : "pb-[calc(env(safe-area-inset-bottom)+7.5rem)]"}`}>
         {/* Abas principais: painel do mês e caixinhas guardadas no banco. */}
+        {!isAdminView && (
         <nav aria-label="Seções do painel" className="mb-5 hidden w-max max-w-full gap-0 overflow-x-auto rounded-full border border-[var(--border)] bg-[var(--surface)] p-1 text-sm font-bold sm:flex">
           {([
             ["painel", Wallet, "Painel"],
@@ -382,9 +440,10 @@ function Panel() {
             </button>
           ))}
         </nav>
-        <div key={view} className="view-enter">
+        )}
+        <div key={isAdminView ? `admin-${adminSection}` : view} className="view-enter">
         {user && <LoginAlertBanner showNotice={showNotice} />}
-        {view === "admin" && user?.role === "admin" && <AdminPanel showNotice={showNotice} />}
+        {isAdminView && <AdminPanel section={adminSection} showNotice={showNotice} />}
         {view === "caixinhas" && <CaixinhasPage showNotice={showNotice} />}
         {view === "ano" && <YearReviewPage onPickMonth={(m) => { changeMonth(m); setView("painel"); }} />}
         {(view === "painel" || view === "lancamentos" || view === "resumo") && dash.isPending && <PanelSkeleton label="Carregando seu painel" />}
@@ -580,6 +639,7 @@ function Panel() {
 
       {/* Navegação inferior do celular: seções principais e botão
           central de lançar; no desktop valem as abas do topo. */}
+      {!isAdminView && (
       <nav aria-label="Navegação principal"
         className="fixed inset-x-0 bottom-0 z-30 border-t border-[var(--border)] bg-[var(--surface)]/95 pb-safe backdrop-blur sm:hidden">
         <div className="mx-auto grid max-w-md grid-cols-5 items-end px-2 pb-1.5 pt-1">
@@ -609,9 +669,10 @@ function Panel() {
           </button>
         </div>
       </nav>
+      )}
 
       {notice && (
-        <p role="status" className="fixed bottom-[calc(env(safe-area-inset-bottom)+6.5rem)] left-1/2 z-50 w-max max-w-[92vw] -translate-x-1/2 rounded-2xl bg-[var(--text)] px-4 py-2.5 text-center text-sm font-semibold text-[var(--bg)] shadow-lg sm:bottom-6">
+        <p role="status" className={`fixed ${isAdminView ? "bottom-[calc(env(safe-area-inset-bottom)+1.5rem)]" : "bottom-[calc(env(safe-area-inset-bottom)+6.5rem)]"} left-1/2 z-50 w-max max-w-[92vw] -translate-x-1/2 rounded-2xl bg-[var(--text)] px-4 py-2.5 text-center text-sm font-semibold text-[var(--bg)] shadow-lg sm:bottom-6`}>
           {notice}
         </p>
       )}
@@ -7581,7 +7642,7 @@ function MyPlanModal({ onClose, showNotice }: {
   );
 }
 
-function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
+function AdminPanel({ section, showNotice }: { section: AdminSection; showNotice: (m: string) => void }) {
   const { token, user } = useAuth();
   const queryClient = useQueryClient();
   const [error, setError] = useState("");
@@ -7670,6 +7731,7 @@ function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
 
   return (
     <div className="space-y-6">
+      {section === "visao" && (<>
       <section aria-label="Registros e acessos" className="card min-w-0 p-4 sm:p-5">
         <div className="flex items-center gap-2">
           <ShieldCheck size={18} className="text-[var(--brand)]" />
@@ -7732,7 +7794,9 @@ function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
       </section>
 
       <StatsSection />
+      </>)}
 
+      {section === "usuarios" && (
       <section aria-label="Usuários" className="card min-w-0 p-4 sm:p-5">
         <div className="flex items-center gap-2">
           <Users size={18} className="text-[var(--brand)]" />
@@ -7787,7 +7851,9 @@ function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
           Cada conta enxerga apenas os próprios lançamentos, categorias e orçamentos. Suspender encerra as sessões da conta na hora.
         </p>
       </section>
+      )}
 
+      {section === "seguranca" && (<>
       <section aria-label="Visão pública" className="card min-w-0 p-4 sm:p-5">
         <div className="flex items-center gap-2">
           <Eye size={18} className="text-[var(--brand)]" />
@@ -7832,15 +7898,18 @@ function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
 
       <SecuritySection showNotice={showNotice} />
 
-      <SubscriptionsSection users={data.users} showNotice={showNotice} />
-
-      <CommerceSections showNotice={showNotice} />
-
-      <AdminTicketsSection showNotice={showNotice} />
-
       <BackupSection showNotice={showNotice} />
+      </>)}
 
-      <AuditConsole />
+      {section === "financeiro" && (
+        <SubscriptionsSection users={data.users} showNotice={showNotice} />
+      )}
+
+      {section === "comercio" && <CommerceSections showNotice={showNotice} />}
+
+      {section === "tickets" && <AdminTicketsSection showNotice={showNotice} />}
+
+      {section === "console" && <AuditConsole />}
     </div>
   );
 }
