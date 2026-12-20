@@ -530,13 +530,13 @@ function Panel() {
                             <button type="button" disabled={safeHistoryPage === 0}
                               onClick={() => goHistoryPage(safeHistoryPage - 1)}
                               aria-label="Página anterior do histórico"
-                              className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold disabled:opacity-40">
+                              className="inline-flex max-w-full items-center gap-1 rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold disabled:opacity-40">
                               <ChevronLeft size={14} /> Anterior
                             </button>
                             <button type="button" disabled={safeHistoryPage >= historyPageCount - 1}
                               onClick={() => goHistoryPage(safeHistoryPage + 1)}
                               aria-label="Próxima página do histórico"
-                              className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold disabled:opacity-40">
+                              className="inline-flex max-w-full items-center gap-1 rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold disabled:opacity-40">
                               Próximos {HISTORY_MAX} <ChevronRight size={14} />
                             </button>
                           </>
@@ -1482,22 +1482,22 @@ function TxBadges({ tx }: { tx: Tx }) {
   return (
     <>
       {tx.status === "pendente" && (
-        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--amber-soft)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--warn)]">
+        <span className="inline-flex max-w-full items-center gap-1 rounded-full bg-[var(--amber-soft)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--warn)]">
           <CalendarClock size={11} /> {tx.type === "receita" ? "a receber" : "a pagar"} · {dueLabel(tx.date)}
         </span>
       )}
       {tx.installmentTotal !== null && tx.installmentCurrent !== null && (
-        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--dim)]">
+        <span className="inline-flex max-w-full items-center gap-1 rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--dim)]">
           <CreditCard size={11} /> parcela {tx.installmentCurrent}/{tx.installmentTotal}
         </span>
       )}
       {tx.recurring && (
-        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--dim)]">
+        <span className="inline-flex max-w-full items-center gap-1 rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--dim)]">
           <Repeat size={11} /> recorrente
         </span>
       )}
       {tx.paymentMethod && (
-        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--dim)]">
+        <span className="inline-flex max-w-full items-center gap-1 rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--dim)]">
           {isCardPayment(tx.paymentMethod) ? <CreditCard size={11} /> : <Wallet size={11} />}
           {paymentLabel(tx)}
         </span>
@@ -1515,7 +1515,7 @@ function TxList({ items, showDate = false, flat = false, onEdit, onDelete, onTog
       ? "rounded-[var(--radius)] border border-[var(--border)]"
       : "card mt-4"} divide-y divide-[var(--border)] overflow-hidden`}>
       {items.map((tx) => (
-        <li key={tx.id} className={`flex items-center gap-1.5 px-2.5 py-3 min-[420px]:gap-2.5 sm:gap-3 sm:px-4 ${tx.status === "pendente" ? "opacity-90" : ""}`}>
+        <li key={tx.id} className={`grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2.5 gap-y-1 px-3 py-3 min-[560px]:grid-cols-[auto_minmax(0,1fr)_auto] sm:gap-x-3 sm:px-4 ${tx.status === "pendente" ? "opacity-90" : ""}`}>
           <button type="button" onClick={() => onToggle(tx)}
             aria-label={tx.status === "pago"
               ? `Marcar ${tx.description || tx.categoryName} como pendente`
@@ -1538,9 +1538,11 @@ function TxList({ items, showDate = false, flat = false, onEdit, onDelete, onTog
               {tx.categoryName}{showDate ? ` · ${dateLabel(tx.date)}` : ""}
             </p>
           </div>
-          <span className={`num shrink-0 text-[13px] font-semibold sm:text-sm ${tx.type === "receita" ? "text-[var(--income)]" : "text-[var(--expense)]"}`}>
+          <div className="col-start-2 flex items-center justify-between gap-2 min-[560px]:col-start-auto min-[560px]:justify-end">
+          <span className={`num shrink-0 text-sm font-semibold ${tx.type === "receita" ? "text-[var(--income)]" : "text-[var(--expense)]"}`}>
             {fmtSigned(tx)}
           </span>
+          <span className="flex shrink-0 items-center">
           <button type="button" aria-label={`Editar ${tx.description || tx.categoryName}`} onClick={() => onEdit(tx)}
             className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-[var(--surface-alt)]">
             <Pencil size={15} />
@@ -1549,6 +1551,8 @@ function TxList({ items, showDate = false, flat = false, onEdit, onDelete, onTog
             className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-[var(--surface-alt)] hover:text-[var(--expense)]">
             <Trash2 size={15} />
           </button>
+          </span>
+          </div>
         </li>
       ))}
     </ul>
@@ -4637,7 +4641,7 @@ function QuickEntryDialog({ categories, suggestions, onClose, onReview }: {
           {parsed.detected.length > 0 && (
             <div className="mt-2 flex flex-wrap gap-1.5">
               {parsed.detected.map((d) => (
-                <span key={d} className="inline-flex items-center gap-1 rounded-full bg-[var(--surface)] px-2 py-1 text-[11px] font-extrabold text-[var(--brand)]">
+                <span key={d} className="inline-flex max-w-full items-center gap-1 rounded-full bg-[var(--surface)] px-2 py-1 text-[11px] font-extrabold text-[var(--brand)]">
                   <Sparkles size={11} /> {d}
                 </span>
               ))}
