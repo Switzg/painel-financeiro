@@ -1114,7 +1114,7 @@ export interface Actions {
       body: string; category?: string; imageUrl?: string | null;
       published: boolean; featured: boolean;
     };
-    result: { ok: boolean; id: number; notified: number };
+    result: { ok: boolean; id: number; notified: number; imageWarning?: string | null };
   };
   adminNewsDelete: {
     args: { token: string; id: number };
@@ -1138,11 +1138,19 @@ export interface Actions {
       description?: string; imageUrl?: string | null;
       linkUrl?: string | null; active: boolean; sort?: number;
     };
-    result: { ok: boolean; id: number };
+    result: { ok: boolean; id: number; imageWarning?: string | null };
   };
   adminBannerDelete: {
     args: { token: string; id: number };
     result: { ok: boolean };
+  };
+  adminCopyImage: {
+    args: { token: string; url: string };
+    result: { ok: boolean; imageUrl: string | null; imageWarning?: string | null };
+  };
+  adminLocalizeImages: {
+    args: { token: string };
+    result: { ok: boolean; copied: number; failed: number };
   };
   reportCreate: {
     args: { token: string; username: string; reason: string; detail?: string };
