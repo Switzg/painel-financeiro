@@ -2707,7 +2707,10 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
 }
 
 function Modal({ title, onClose, wide = false, children }: { title: string; onClose: () => void; wide?: boolean; children: ReactNode }) {
-  return (
+  // Portal no body: um ancestral com backdrop-filter/transform/animação
+  // (ex.: cabeçalho com backdrop-blur, .view-enter) vira o bloco contentor
+  // do fixed e o modal fica preso/deslocado na caixa desse ancestral.
+  return createPortal(
     <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/55 p-0 sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-label={title}>
       <div className={`max-h-[94dvh] w-full ${wide ? "max-w-2xl" : "max-w-md"} overflow-y-auto overscroll-contain rounded-t-3xl bg-[var(--surface)] px-4 pb-[calc(env(safe-area-inset-bottom)+1.25rem)] pt-2 sm:rounded-3xl sm:px-5 sm:pb-5`}>
         <div className="sticky top-0 z-10 -mx-4 mb-4 flex items-center gap-2 bg-[var(--surface)] px-4 pb-2 pt-3 sm:-mx-5 sm:px-5">
@@ -2718,8 +2721,7 @@ function Modal({ title, onClose, wide = false, children }: { title: string; onCl
         </div>
         {children}
       </div>
-    </div>
-  );
+    </div>, document.body);
 }
 
 function TransactionForm({ month, categories, editing, initial = null, suggestions, onClose, onSaved }: {
@@ -8846,9 +8848,30 @@ function ProgressBar({ value, target, label }: { value: number; target: number; 
   );
 }
 
+/* Posição do painel de notificações em coordenadas da janela: colado
+   abaixo do sino, alinhado pela direita dele, nunca saindo da tela
+   (no celular a largura é a da tela menos as margens). Se faltar
+   espaço embaixo, abre acima do sino. */
+export function notificationsPosition(rect: { left: number; right: number; top: number; bottom: number }, vw: number, vh: number): { top?: number; bottom?: number; left: number; width: number; maxHeight: number } {
+  const width = Math.min(420, vw - 16);
+  const left = Math.min(Math.max(8, rect.right - width), Math.max(8, vw - width - 8));
+  const spaceBelow = vh - rect.bottom - 20;
+  const spaceAbove = rect.top - 20;
+  const up = spaceBelow < 240 && spaceAbove > spaceBelow;
+  return {
+    ...(up ? { bottom: vh - rect.top + 8 } : { top: rect.bottom + 8 }),
+    left,
+    width,
+    maxHeight: Math.max(160, Math.min(560, up ? spaceAbove : spaceBelow)),
+  };
+}
+
 /* Sino no cabeçalho logado: contador de não lidas com polling de 30s
-   e modal com a lista (ler, marcar todas, excluir, limpar tudo).
-   Clicar numa notificação de ticket/aviso abre o destino. */
+   e painel ancorado ao sino (portal no body — o cabeçalho tem
+   backdrop-blur, que prenderia um fixed à caixa dele e cortava o
+   painel no topo). Fecha clicando fora, no Esc ou no X; a lista
+   rola dentro do painel. Clicar numa notificação de ticket/aviso
+   abre o destino. */
 function NotificationsBell({ showNotice, onOpenTicket, onOpenNews }: {
   showNotice: (m: string) => void;
   onOpenTicket: (id: number) => void;
@@ -8857,8 +8880,12 @@ function NotificationsBell({ showNotice, onOpenTicket, onOpenNews }: {
   const { token } = useAuth();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<ReturnType<typeof notificationsPosition> | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [error, setError] = useState("");
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const panelId = useId();
   const list = useQuery({
     queryKey: ["notifications"],
     queryFn: () => apiX.notificationsList({ token }),
@@ -8889,17 +8916,49 @@ function NotificationsBell({ showNotice, onOpenTicket, onOpenNews }: {
     },
     onError: fail,
   });
+  const close = () => { setOpen(false); setConfirmClear(false); };
+  const toggle = () => {
+    if (open) { close(); return; }
+    const rect = buttonRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    setPos(notificationsPosition(rect, window.innerWidth, window.innerHeight));
+    setError("");
+    setOpen(true);
+  };
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (e: PointerEvent) => {
+      if (!buttonRef.current?.contains(e.target as Node)
+        && !panelRef.current?.contains(e.target as Node)) close();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { close(); buttonRef.current?.focus(); }
+    };
+    const onResize = () => {
+      const rect = buttonRef.current?.getBoundingClientRect();
+      if (rect) setPos(notificationsPosition(rect, window.innerWidth, window.innerHeight));
+    };
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("resize", onResize);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [open ]);
   const openNotification = (n: NotificationOut) => {
     if (!n.read) readOne.mutate(n.id);
     const kind = (n.linkKind ?? n.type ?? "").toLowerCase();
-    if (n.linkId && kind.includes("ticket")) { setOpen(false); onOpenTicket(n.linkId); }
+    if (n.linkId && kind.includes("ticket")) { close(); onOpenTicket(n.linkId); }
     else if (n.linkId && (kind.includes("news") || kind.includes("aviso"))) {
-      setOpen(false); onOpenNews(n.linkId);
+      close(); onOpenNews(n.linkId);
     }
   };
   return (
     <>
-      <button type="button" onClick={() => setOpen(true)} aria-haspopup="dialog"
+      <button ref={buttonRef} type="button" onClick={toggle} aria-haspopup="dialog"
+        aria-expanded={open} aria-controls={panelId}
         aria-label={unread > 0 ? `Notificações, ${unread} não lida${unread === 1 ? "" : "s"}` : "Notificações"}
         className="relative grid h-11 w-11 shrink-0 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--brand)]">
         <Bell size={18} aria-hidden />
@@ -8909,8 +8968,18 @@ function NotificationsBell({ showNotice, onOpenTicket, onOpenNews }: {
           </span>
         )}
       </button>
-      {open && (
-        <Modal title="Notificações" onClose={() => setOpen(false)} wide>
+      {open && pos && createPortal(
+        <div ref={panelRef} id={panelId} role="dialog" aria-label="Notificações"
+          className="dropdown-pop fixed z-[70] flex flex-col overflow-hidden rounded-3xl border border-[var(--border)] bg-[var(--surface)] shadow-2xl shadow-black/25"
+          style={{ top: pos.top, bottom: pos.bottom, left: pos.left, width: pos.width, maxHeight: pos.maxHeight }}>
+          <div className="flex shrink-0 items-center gap-2 px-4 pb-2 pt-3 sm:px-5">
+            <h2 className="min-w-0 flex-1 truncate text-base font-black tracking-tight">Notificações</h2>
+            <button type="button" aria-label="Fechar notificações" onClick={close}
+              className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[var(--surface-alt)]">
+              <X size={17} />
+            </button>
+          </div>
+          <div className="min-h-0 overflow-y-auto overscroll-contain px-4 pb-4 sm:px-5">
           <div className="mb-3 flex flex-wrap gap-2">
             <button type="button" className={X_GHOST}
               disabled={readAll.isPending || unread === 0}
@@ -8972,8 +9041,8 @@ function NotificationsBell({ showNotice, onOpenTicket, onOpenNews }: {
               </li>
             ))}
           </ul>
-        </Modal>
-      )}
+          </div>
+        </div>, document.body)}
     </>
   );
 }
