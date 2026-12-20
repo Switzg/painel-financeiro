@@ -6,8 +6,9 @@ import {
   Fingerprint, KeyRound, Layers, MonitorSmartphone, Plus, Printer, Receipt, Repeat, Search, Sparkles, Trophy, Zap,
   LayoutGrid, ShieldCheck, SlidersHorizontal, Target, Trash2, TrendingDown, TrendingUp,
   Upload, UserPlus, Users, Wallet, X,
+  AtSign, BarChart3, Crown, MessageSquare, Pause, Play, Send, Tag, Ticket, Wrench,
 } from "lucide-react";
-import { api, type ApiResponse, type CaixinhaKind, type CaixinhaOut, type CardInvoiceOut, type ImportEntry, type PaymentMethod, type YearReviewOut } from "./api";
+import { api, type ApiResponse, type CaixinhaKind, type CaixinhaOut, type CardInvoiceOut, type ImportEntry, type PaymentMethod, type SubscriptionStatus, type TicketCategory, type TicketOut, type TicketPriority, type YearReviewOut } from "./api";
 import { parseQuickEntry, type QuickEntryResult } from "./quickEntry";
 import qrcode from "qrcode-generator";
 import { ErrorCard, ErrorScreen, isKnownPath } from "./ErrorPage";
@@ -22,6 +23,7 @@ const FIELDS = {
   },
   register: {
     name: { maxLength: 80 },
+    username: { maxLength: 32 },
     email: { maxLength: 160 },
     password: { minLength: 8, maxLength: 200 },
   },
@@ -201,6 +203,8 @@ function Panel() {
   const [reportOpen, setReportOpen] = useState(false);
   const [formInitial, setFormInitial] = useState<QuickEntryResult | null>(null);
   const [actionsOpen, setActionsOpen] = useState(false);
+  const [ticketsOpen, setTicketsOpen] = useState(false);
+  const [planOpen, setPlanOpen] = useState(false);
   const [notice, setNotice] = useState("");
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState<"todos" | TxType>("todos");
@@ -649,6 +653,8 @@ function Panel() {
           onBulkDelete={() => { setActionsOpen(false); openBulkDelete(); }}
           onExport={() => { setActionsOpen(false); openExport(); }}
           onAdmin={() => { setActionsOpen(false); setView(view === "admin" ? "painel" : "admin"); }}
+          onTickets={() => { setActionsOpen(false); setTicketsOpen(true); }}
+          onPlan={() => { setActionsOpen(false); setPlanOpen(true); }}
           onLogout={() => { setActionsOpen(false); logout(); }}
         />
       )}
@@ -666,6 +672,12 @@ function Panel() {
       )}
       {reportOpen && (
         <ReportDialog month={month} onClose={() => setReportOpen(false)} />
+      )}
+      {ticketsOpen && user && (
+        <TicketsModal onClose={() => setTicketsOpen(false)} showNotice={showNotice} />
+      )}
+      {planOpen && user && (
+        <MyPlanModal onClose={() => setPlanOpen(false)} showNotice={showNotice} />
       )}
       {bulkDeleteOpen && data && (
         <BulkDeleteDialog categories={data.categories} onClose={() => setBulkDeleteOpen(false)}
@@ -2339,12 +2351,12 @@ function CategoriesPanel({ categories, onChanged, showNotice }: {
    visíveis (Novo lançamento, abas e Entrar); o resto vive aqui, agrupado.
    Permissões iguais às de antes — visitante que tenta escrever cai no
    login pelas mesmas funções openImport/openBulkDelete/openExport. */
-function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onImport, onStatement, onBulkDelete, onExport, onAdmin, onLogout }: {
+function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onImport, onStatement, onBulkDelete, onExport, onAdmin, onTickets, onPlan, onLogout }: {
   user: AuthUser; view: string; onClose: () => void;
   onNavigate: (v: "resumo" | "ano") => void;
   onQuick: () => void; onReport: () => void;
   onImport: () => void; onStatement: () => void; onBulkDelete: () => void; onExport: () => void;
-  onAdmin: () => void; onLogout: () => void;
+  onAdmin: () => void; onTickets: () => void; onPlan: () => void; onLogout: () => void;
 }) {
   const item = "flex min-h-12 w-full items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-left text-sm font-extrabold hover:border-[var(--brand)]";
   const hint = "block text-xs font-semibold text-[var(--dim)]";
@@ -2396,9 +2408,19 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
           {user ? (
             <>
               <p className="rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-sm">
-                <span className="font-black">{user.name}{user.role === "admin" ? " · admin" : ""}</span>
+                <span className="font-black">
+                  {user.name}{user.username ? ` (@${user.username})` : ""}{user.role === "admin" ? " · admin" : ""}
+                </span>
                 <span className="block break-words text-xs font-semibold text-[var(--dim)]">{user.email}</span>
               </p>
+              <button type="button" onClick={onTickets} className={item}>
+                <Ticket size={18} className="shrink-0 text-[var(--brand)]" />
+                <span>Suporte · tickets<span className={hint}>Abrir chamado, conversar com o admin e acompanhar</span></span>
+              </button>
+              <button type="button" onClick={onPlan} className={item}>
+                <Crown size={18} className="shrink-0 text-[var(--brand)]" />
+                <span>Meu plano<span className={hint}>Plano atual, resgatar licença VIP e testar cupom</span></span>
+              </button>
               {user.role === "admin" && (
                 <button type="button" onClick={onAdmin} className={item} aria-pressed={view === "admin"}>
                   <ShieldCheck size={18} className="shrink-0 text-[var(--brand)]" />
@@ -3729,6 +3751,7 @@ function AuthForm({ isFirstSetup, canRegister, onAuthed, intro }: {
   const [recoveryTotp, setRecoveryTotp] = useState("");
   const [recovered, setRecovered] = useState(false);
   const [name, setName] = useState("");
+  const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -3755,7 +3778,11 @@ function AuthForm({ isFirstSetup, canRegister, onAuthed, intro }: {
       }
       if (mode === "register") {
         if (!name.trim()) throw new Error("Informe seu nome.");
-        await api.register({ name: name.trim(), email: email.trim(), password });
+        if (!username.trim()) throw new Error("Escolha um nickname (@).");
+        await api.register({
+          name: name.trim(), username: username.trim(),
+          email: email.trim(), password,
+        });
         return true;
       }
       const r = await api.login({ email: email.trim(), password });
@@ -3790,7 +3817,7 @@ function AuthForm({ isFirstSetup, canRegister, onAuthed, intro }: {
       submit.mutate();
       return;
     }
-    if (!email.trim()) { setError("Informe seu e-mail."); return; }
+    if (!email.trim()) { setError(mode === "login" ? "Informe seu e-mail ou nickname." : "Informe seu e-mail."); return; }
     if (mode !== "recover" && !password) { setError("Informe a senha."); return; }
     if (mode === "recover") {
       if (!recoveryCode.trim()) { setError("Informe o código de recuperação da conta."); return; }
@@ -3855,21 +3882,31 @@ function AuthForm({ isFirstSetup, canRegister, onAuthed, intro }: {
               </button>
             </>
           ) : (<>
-          {mode === "register" && (
+          {mode === "register" && (<>
             <label className={labelCls}>
               Nome
               <input {...FIELDS.register.name} aria-label="Nome" autoComplete="name" value={name}
                 onChange={(e) => setName(e.target.value)} placeholder="Seu nome" className={inputCls} />
             </label>
-          )}
+            <label className={labelCls}>
+              Nickname (@)
+              <input {...FIELDS.register.username} aria-label="Nickname" autoComplete="username" value={username}
+                onChange={(e) => setUsername(e.target.value.replace(/^@+/, "").toLowerCase())}
+                placeholder="@seunickname" className={inputCls} />
+              <span className="mt-1 block text-xs font-semibold normal-case tracking-normal text-[var(--dim)]">
+                Único, só letras minúsculas, números, ponto, hífen ou underline.
+                Você entra com ele ou com o e-mail.
+              </span>
+            </label>
+          </>)}
           <label className={labelCls}>
-            E-mail
-            {mode === "register" ? (
+            {mode === "login" ? "E-mail ou nickname" : "E-mail"}
+            {mode === "register" || mode === "recover" ? (
               <input {...FIELDS.register.email} aria-label="E-mail" type="email" autoComplete="email" value={email}
                 onChange={(e) => setEmail(e.target.value)} placeholder="voce@exemplo.com" className={inputCls} />
             ) : (
-              <input {...FIELDS.login.email} aria-label="E-mail" type="email" autoComplete="email" value={email}
-                onChange={(e) => setEmail(e.target.value)} placeholder="voce@exemplo.com" className={inputCls} />
+              <input {...FIELDS.login.email} aria-label="E-mail ou nickname" type="text" autoComplete="username" value={email}
+                onChange={(e) => setEmail(e.target.value)} placeholder="voce@exemplo.com ou @nickname" className={inputCls} />
             )}
           </label>
           {mode === "recover" ? (<>
@@ -3985,8 +4022,9 @@ function AuthForm({ isFirstSetup, canRegister, onAuthed, intro }: {
 /* Tela cheia de entrada: só na primeira configuração (criar o admin).
    Depois disso, a página inicial é o painel público somente leitura e
    o login aparece como modal ao tentar lançar/editar/exportar. */
-function AuthScreen({ isFirstSetup, canRegister, onAuthed }: {
+function AuthScreen({ isFirstSetup, canRegister, onAuthed, maintenance = false }: {
   isFirstSetup: boolean; canRegister: boolean; onAuthed: () => void;
+  maintenance?: boolean;
 }) {
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
@@ -4005,6 +4043,12 @@ function AuthScreen({ isFirstSetup, canRegister, onAuthed }: {
           </p>
         </section>
 
+        {maintenance && (
+          <p role="status" className="mt-4 flex items-start gap-2 rounded-2xl bg-[var(--amber-soft)] px-4 py-3 text-sm font-bold text-[var(--warn)]">
+            <Wrench size={16} className="mt-0.5 shrink-0" aria-hidden />
+            O painel está em manutenção. Só o administrador consegue entrar agora.
+          </p>
+        )}
         <section className="card mt-4 p-5">
           <AuthForm isFirstSetup={isFirstSetup} canRegister={canRegister} onAuthed={onAuthed} />
         </section>
@@ -6123,8 +6167,1419 @@ const AUDIT_LABELS: Record<string, string> = {
   backup_senha_definida: "Senha do backup definida",
   backup_manual: "Backup manual", backup_baixado: "Backup baixado",
   backup_restaurado: "Backup restaurado",
+  assinatura_status: "Assinatura alterada",
+  usuario_nickname: "Nickname alterado",
+  manutencao: "Modo manutenção",
+  plano_criado: "Plano criado", plano_editado: "Plano editado",
+  plano_excluido: "Plano excluído",
+  cupom_criado: "Cupom criado", cupom_editado: "Cupom editado",
+  cupom_excluido: "Cupom excluído",
+  licencas_geradas: "Licenças VIP geradas",
+  licenca_revogada: "Licença revogada", licenca_excluida: "Licença excluída",
+  licenca_resgatada: "Licença resgatada",
+  ticket_aberto: "Ticket aberto", ticket_resposta: "Ticket respondido",
+  ticket_fechado: "Ticket fechado", ticket_reaberto: "Ticket reaberto",
+  ticket_assumido: "Ticket assumido", ticket_liberado: "Ticket liberado",
 };
 const auditLabel = (action: string) => AUDIT_LABELS[action] ?? action;
+
+/* ---------------- Console de auditoria, estatísticas, assinaturas,
+   planos/cupons/licenças e tickets (admin + suporte) ---------------- */
+
+const SUBSCRIPTION_LABELS: Record<SubscriptionStatus, string> = {
+  gratuita: "Gratuita", paga: "Paga", atrasada: "Atrasada",
+};
+const TICKET_CATEGORY_LABELS: Record<TicketCategory, string> = {
+  geral: "Geral", conta: "Conta", pagamento: "Pagamento",
+  tecnico: "Técnico", sugestao: "Sugestão", outro: "Outro",
+};
+const TICKET_PRIORITY_LABELS: Record<TicketPriority, string> = {
+  baixa: "Baixa", media: "Média", alta: "Alta",
+};
+const ticketStatusLabel = (st: string) =>
+  st === "aberto" ? "Aberto" : st === "em_atendimento" ? "Em atendimento" : "Fechado";
+const ticketStatusCls = (st: string) =>
+  st === "aberto"
+    ? "bg-[var(--amber-soft)] text-[var(--warn)]"
+    : st === "em_atendimento"
+      ? "bg-[var(--brand-soft)] text-[var(--brand)]"
+      : "bg-[var(--surface-alt)] text-[var(--dim)]";
+const priorityCls = (pr: string) =>
+  pr === "alta"
+    ? "bg-[var(--expense)] text-white"
+    : pr === "media"
+      ? "bg-[var(--amber-soft)] text-[var(--warn)]"
+      : "bg-[var(--surface-alt)] text-[var(--dim)]";
+const durationLabel = (days: number | null) =>
+  days === null ? "vitalícia" : `${days} dias`;
+
+type AuditEntry = ApiResponse<typeof api, "adminAuditLog">["entries"][number];
+
+/* Console de auditoria estilo terminal (tail -f): busca os registros
+   novos a cada 4 segundos e acrescenta no fim, com rolagem
+   automática. Dá para pausar, filtrar por texto e limpar a
+   visualização (limpar não apaga nada no servidor). */
+function AuditConsole() {
+  const { token } = useAuth();
+  const [entries, setEntries] = useState<AuditEntry[]>([]);
+  const [paused, setPaused] = useState(false);
+  const [search, setSearch] = useState("");
+  const [error, setError] = useState("");
+  const [loaded, setLoaded] = useState(false);
+  const lastIdRef = useRef(0);
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  const append = (rows: AuditEntry[]) => {
+    if (rows.length === 0) return;
+    lastIdRef.current = Math.max(lastIdRef.current, rows[rows.length - 1]?.id ?? 0);
+    setEntries((prev) => {
+      const have = new Set(prev.map((e) => e.id));
+      const merged = [...prev, ...rows.filter((e) => !have.has(e.id))];
+      return merged.slice(-400);
+    });
+  };
+
+  useEffect(() => {
+    let alive = true;
+    api.adminAuditLog({ token, limit: 200 })
+      .then((r) => { if (alive) { append(r.entries); setLoaded(true); } })
+      .catch((e) => { if (alive) setError(e instanceof Error ? e.message : "Não foi possível carregar o console."); });
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token]);
+
+  useEffect(() => {
+    if (paused || !loaded) return;
+    const timer = window.setInterval(() => {
+      api.adminAuditLog({ token, afterId: lastIdRef.current, limit: 200 })
+        .then((r) => { append(r.entries); setError(""); })
+        .catch(() => undefined);
+    }, 4000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paused, loaded, token]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [entries, search]);
+
+  const visible = entries.filter((e) => {
+    if (!search.trim()) return true;
+    const hay = `${e.action} ${auditLabel(e.action)} ${e.detail ?? ""} ${e.actorEmail ?? ""}`.toLowerCase();
+    return hay.includes(search.trim().toLowerCase());
+  });
+
+  const lineColor = (action: string) =>
+    /falhou|suspeita|suspenso/.test(action)
+      ? "text-red-400"
+      : /ticket|licenca|manutencao/.test(action)
+        ? "text-amber-300"
+        : /login|registro/.test(action)
+          ? "text-emerald-300"
+          : "text-sky-300";
+
+  return (
+    <section aria-label="Console de auditoria" className="card min-w-0 p-4 sm:p-5">
+      <div className="flex flex-wrap items-center gap-2">
+        <ShieldCheck size={18} className="text-[var(--brand)]" />
+        <h2 className="text-lg font-black tracking-tight">Console de auditoria</h2>
+        <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-extrabold ${paused ? "bg-[var(--surface-alt)] text-[var(--dim)]" : "bg-[var(--brand-soft)] text-[var(--brand)]"}`}>
+          <span className={`h-2 w-2 rounded-full ${paused ? "bg-[var(--dim)]" : "animate-pulse bg-emerald-500"}`} aria-hidden />
+          {paused ? "pausado" : "ao vivo · tail -f"}
+        </span>
+        <span className="num ml-auto text-xs font-semibold text-[var(--dim)]">
+          {visible.length} linha{visible.length === 1 ? "" : "s"}
+        </span>
+      </div>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Logins, 2FA, backup, usuários, tickets, licenças e configurações —
+        os registros novos aparecem sozinhos no fim do terminal.
+      </p>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <label className="relative min-w-0 flex-1 basis-48">
+          <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--dim)]" aria-hidden />
+          <input value={search} onChange={(e) => setSearch(e.target.value)}
+            aria-label="Filtrar o console" placeholder="Filtrar (ex.: login, ticket, e-mail…)"
+            className="w-full rounded-full border border-[var(--border)] bg-[var(--bg)] py-2.5 pl-9 pr-3 text-sm font-semibold outline-none focus:border-[var(--brand)]" />
+        </label>
+        <button type="button" onClick={() => setPaused((v) => !v)}
+          className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] px-4 py-2.5 text-xs font-extrabold hover:border-[var(--brand)]">
+          {paused ? <Play size={14} /> : <Pause size={14} />}
+          {paused ? "Continuar" : "Pausar"}
+        </button>
+        <button type="button" onClick={() => setEntries([])}
+          className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] px-4 py-2.5 text-xs font-extrabold hover:border-[var(--brand)]">
+          <Trash2 size={14} /> Limpar visualização
+        </button>
+      </div>
+      {error && <p role="alert" className="mt-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+      <div ref={scrollRef} role="log" aria-label="Registros de auditoria"
+        className="mt-3 h-80 overflow-y-auto overscroll-contain rounded-2xl bg-[#0a0f1a] p-3 font-mono text-[11px] leading-relaxed text-slate-300 sm:text-xs">
+        <p className="text-slate-500">$ tail -f auditoria.log{paused ? "  # pausado" : ""}</p>
+        {visible.map((e) => (
+          <p key={e.id} className="break-words">
+            <span className="text-slate-500">[{new Date(e.createdAt).toLocaleString("pt-BR")}]</span>{" "}
+            <span className={`font-bold ${lineColor(e.action)}`}>{auditLabel(e.action)}</span>
+            {e.detail ? <span className="text-slate-200"> · {e.detail}</span> : null}
+            <span className="text-slate-500"> — {e.actorEmail ?? "sistema"}</span>
+          </p>
+        ))}
+        {loaded && visible.length === 0 && (
+          <p className="text-slate-500">
+            {search ? "Nenhuma linha combina com o filtro." : "Aguardando registros…"}
+          </p>
+        )}
+        {!loaded && !error && <p className="text-slate-500">Carregando…</p>}
+        <p className="text-emerald-400">$ <span className="animate-pulse">▊</span></p>
+      </div>
+      <p className="mt-2 text-[11px] text-[var(--dim)]">
+        Limpar só esvazia a tela; os registros continuam guardados no servidor.
+      </p>
+    </section>
+  );
+}
+
+/* Estatísticas de uso (analytics) do painel admin. */
+function StatsSection() {
+  const { token } = useAuth();
+  const stats = useQuery({
+    queryKey: ["admin-stats"],
+    queryFn: () => api.adminStats({ token }),
+    refetchInterval: 60_000,
+  });
+  const d = stats.data;
+  const maxActivity = Math.max(
+    1, ...(d?.activity14.map((x) => Math.max(x.logins, x.transactions)) ?? [1]),
+  );
+  const card = (label: string, value: number | string, hint: string) => (
+    <div className="rounded-2xl bg-[var(--surface-alt)] px-4 py-3">
+      <p className="text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">{label}</p>
+      <p className="num mt-0.5 text-2xl font-black tracking-tight">{value}</p>
+      <p className="text-xs font-semibold text-[var(--dim)]">{hint}</p>
+    </div>
+  );
+  return (
+    <section aria-label="Estatísticas de uso" className="card min-w-0 p-4 sm:p-5">
+      <div className="flex items-center gap-2">
+        <BarChart3 size={18} className="text-[var(--brand)]" />
+        <h2 className="text-lg font-black tracking-tight">Estatísticas de uso</h2>
+      </div>
+      {stats.isPending && <p className="mt-3 text-sm text-[var(--dim)]">Carregando estatísticas…</p>}
+      {stats.error && (
+        <p role="alert" className="mt-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">
+          Não foi possível carregar as estatísticas.
+        </p>
+      )}
+      {d && (
+        <>
+          <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+            {card("Usuários", d.users.total,
+              `${d.users.new7} novo(s) em 7 dias · ${d.users.active7} ativo(s)`)}
+            {card("Lançamentos", d.transactions.total,
+              `${d.transactions.last7} em 7 dias · ${d.transactions.last30} em 30`)}
+            {card("Logins", d.logins.last24h,
+              `nas últimas 24h · ${d.logins.last7} em 7 dias`)}
+            {card("Tickets abertos", d.tickets.open,
+              `${d.tickets.total} no total`)}
+            {card("Assinaturas pagas", d.subscriptions.paga,
+              `${d.subscriptions.atrasada} atrasada(s) · ${d.subscriptions.gratuita} gratuita(s)`)}
+            {card("Admins", d.users.admins,
+              d.users.suspended ? `${d.users.suspended} conta(s) suspensa(s)` : "nenhuma conta suspensa")}
+            {card("Ativos em 30 dias", d.users.active30,
+              `${d.users.new30} conta(s) nova(s) no período`)}
+            {card("Eventos de auditoria", d.auditEvents7, "nos últimos 7 dias")}
+          </div>
+
+          <h3 className="mt-5 text-sm font-black">Atividade dos últimos 14 dias</h3>
+          <p className="text-xs font-semibold text-[var(--dim)]">
+            <span className="text-[var(--brand)]">■</span> logins ·{" "}
+            <span className="text-[var(--accent)]">■</span> lançamentos criados
+          </p>
+          <div className="mt-2 flex h-28 items-end gap-1 sm:gap-1.5" role="img"
+            aria-label="Gráfico de logins e lançamentos por dia nos últimos 14 dias">
+            {d.activity14.map((day) => (
+              <div key={day.date} className="flex min-w-0 flex-1 flex-col items-center gap-1">
+                <div className="flex h-20 w-full items-end justify-center gap-0.5">
+                  <div title={`${day.date}: ${day.logins} login(s)`}
+                    className="w-1/3 rounded-t bg-[var(--brand)]"
+                    style={{ height: `${Math.max(3, (day.logins / maxActivity) * 100)}%` }} />
+                  <div title={`${day.date}: ${day.transactions} lançamento(s)`}
+                    className="w-1/3 rounded-t bg-[var(--accent)]"
+                    style={{ height: `${Math.max(3, (day.transactions / maxActivity) * 100)}%` }} />
+                </div>
+                <span className="num text-[9px] font-bold text-[var(--dim)]">
+                  {day.date.slice(8, 10)}/{day.date.slice(5, 7)}
+                </span>
+              </div>
+            ))}
+          </div>
+
+          <h3 className="mt-5 text-sm font-black">Logins recentes</h3>
+          <ul className="mt-2 divide-y divide-[var(--border)]">
+            {d.recentLogins.map((l, i) => (
+              <li key={i} className="flex flex-wrap items-baseline gap-x-2 py-2 text-sm">
+                <span className="font-black">{l.name}</span>
+                {l.username && <span className="font-bold text-[var(--brand)]">@{l.username}</span>}
+                <span className="break-words text-xs text-[var(--dim)]">
+                  {l.email} · {l.method} · {l.deviceLabel} ·{" "}
+                  {new Date(l.createdAt).toLocaleString("pt-BR")}
+                </span>
+              </li>
+            ))}
+            {d.recentLogins.length === 0 && (
+              <li className="py-2 text-sm font-semibold text-[var(--dim)]">Nenhum login registrado ainda.</li>
+            )}
+          </ul>
+        </>
+      )}
+    </section>
+  );
+}
+
+type AdminUserRow = ApiResponse<typeof api, "adminOverview">["users"][number];
+
+/* Financeiro/assinaturas: quem está gratuita, paga ou atrasada,
+   organizado por status com contadores. Sem cobrança real. */
+function SubscriptionsSection({ users, showNotice }: {
+  users: AdminUserRow[]; showNotice: (m: string) => void;
+}) {
+  const { token } = useAuth();
+  const queryClient = useQueryClient();
+  const [filter, setFilter] = useState<"todas" | SubscriptionStatus>("todas");
+  const [error, setError] = useState("");
+  const counts = {
+    gratuita: users.filter((u) => u.subscriptionStatus === "gratuita").length,
+    paga: users.filter((u) => u.subscriptionStatus === "paga").length,
+    atrasada: users.filter((u) => u.subscriptionStatus === "atrasada").length,
+  };
+  const setStatus = useMutation({
+    mutationFn: (args: { userId: number; status: SubscriptionStatus }) =>
+      api.adminSetSubscription({ token, ...args }),
+    onSuccess: (_r, args) => {
+      setError("");
+      queryClient.invalidateQueries({ queryKey: ["admin"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-stats"] });
+      showNotice(`Assinatura marcada como ${SUBSCRIPTION_LABELS[args.status].toLowerCase()}.`);
+    },
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível salvar."),
+  });
+  const visible = users.filter((u) => filter === "todas" || u.subscriptionStatus === filter);
+  const chip = (value: "todas" | SubscriptionStatus, label: string, n: number) => (
+    <button type="button" aria-pressed={filter === value}
+      onClick={() => setFilter(value)}
+      className={`rounded-full border px-3.5 py-2 text-xs font-extrabold ${filter === value ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)]" : "border-[var(--border)] text-[var(--dim)]"}`}>
+      {label} · <span className="num">{n}</span>
+    </button>
+  );
+  return (
+    <section aria-label="Financeiro e assinaturas" className="card min-w-0 p-4 sm:p-5">
+      <div className="flex items-center gap-2">
+        <Wallet size={18} className="text-[var(--brand)]" />
+        <h2 className="text-lg font-black tracking-tight">Financeiro · assinaturas</h2>
+      </div>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Controle manual de quem está com a assinatura gratuita, paga ou
+        atrasada. Não há cobrança automática — é só a organização.
+      </p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {chip("todas", "Todas", users.length)}
+        {chip("paga", "Pagas", counts.paga)}
+        {chip("atrasada", "Atrasadas", counts.atrasada)}
+        {chip("gratuita", "Gratuitas", counts.gratuita)}
+      </div>
+      {error && <p role="alert" className="mt-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+      <ul className="mt-3 divide-y divide-[var(--border)]">
+        {visible.map((u) => (
+          <li key={u.id} className="flex flex-wrap items-center gap-2 py-3">
+            <div className="min-w-0 flex-1">
+              <p className="flex flex-wrap items-center gap-2 text-sm font-black">
+                <span className="break-words">{u.name}</span>
+                {u.username && <span className="text-[var(--brand)]">@{u.username}</span>}
+                <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${u.subscriptionStatus === "paga" ? "bg-[var(--brand-soft)] text-[var(--brand)]" : u.subscriptionStatus === "atrasada" ? "bg-[var(--expense)] text-white" : "bg-[var(--surface-alt)] text-[var(--dim)]"}`}>
+                  {SUBSCRIPTION_LABELS[u.subscriptionStatus]}
+                </span>
+              </p>
+              <p className="break-words text-xs text-[var(--dim)]">
+                {u.email}
+                {u.planName ? ` · plano ${u.planName}` : " · sem plano"}
+                {u.planExpiresAt
+                  ? ` até ${new Date(u.planExpiresAt).toLocaleDateString("pt-BR")}` : ""}
+                {u.subscriptionUpdatedAt
+                  ? ` · atualizado em ${new Date(u.subscriptionUpdatedAt).toLocaleDateString("pt-BR")}` : ""}
+              </p>
+            </div>
+            <label className="text-xs font-extrabold text-[var(--dim)]">
+              Status
+              <select aria-label={`Assinatura de ${u.name}`}
+                value={u.subscriptionStatus}
+                disabled={setStatus.isPending}
+                onChange={(e) => setStatus.mutate({
+                  userId: u.id, status: e.target.value as SubscriptionStatus,
+                })}
+                className="ml-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-2 text-sm font-bold text-[var(--text)] outline-none focus:border-[var(--brand)]">
+                <option value="gratuita">Gratuita</option>
+                <option value="paga">Paga</option>
+                <option value="atrasada">Atrasada</option>
+              </select>
+            </label>
+          </li>
+        ))}
+        {visible.length === 0 && (
+          <li className="py-3 text-sm font-semibold text-[var(--dim)]">
+            Nenhum usuário com esse status.
+          </li>
+        )}
+      </ul>
+    </section>
+  );
+}
+
+/* Edição do nickname (@) de um usuário, dentro da lista do admin. */
+function UsernameEditor({ user, showNotice }: {
+  user: AdminUserRow; showNotice: (m: string) => void;
+}) {
+  const { token } = useAuth();
+  const queryClient = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [value, setValue] = useState(user.username ?? "");
+  const [error, setError] = useState("");
+  const save = useMutation({
+    mutationFn: () => api.adminSetUsername({
+      token, userId: user.id, username: value.trim() || null,
+    }),
+    onSuccess: (r) => {
+      setError(""); setOpen(false);
+      queryClient.invalidateQueries({ queryKey: ["admin"] });
+      showNotice(r.username ? `Nickname @${r.username} salvo.` : "Nickname removido.");
+    },
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível salvar."),
+  });
+  if (!open) {
+    return (
+      <button type="button"
+        onClick={() => { setValue(user.username ?? ""); setOpen(true); }}
+        aria-label={`Editar nickname de ${user.name}`}
+        className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold hover:border-[var(--brand)]">
+        <AtSign size={13} /> {user.username ? "Editar @" : "Definir @"}
+      </button>
+    );
+  }
+  return (
+    <span className="flex flex-wrap items-center gap-1.5">
+      <input value={value} onChange={(e) => setValue(e.target.value)}
+        aria-label={`Nickname de ${user.name}`} placeholder="@nickname" maxLength={32}
+        className="w-36 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-2 text-sm font-bold outline-none focus:border-[var(--brand)]" />
+      <button type="button" disabled={save.isPending} onClick={() => save.mutate()}
+        className="rounded-full bg-[var(--accent)] px-3.5 py-2 text-xs font-black text-[var(--on-accent)] disabled:opacity-60">
+        {save.isPending ? "Salvando…" : "Salvar"}
+      </button>
+      <button type="button" onClick={() => { setOpen(false); setError(""); }}
+        className="rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold">
+        Cancelar
+      </button>
+      {error && <span role="alert" className="w-full text-xs font-bold text-[var(--expense)]">{error}</span>}
+    </span>
+  );
+}
+
+/* Planos, cupons e licenças VIP (admin). */
+function CommerceSections({ showNotice }: { showNotice: (m: string) => void }) {
+  const { token } = useAuth();
+  const queryClient = useQueryClient();
+  const [error, setError] = useState("");
+  const commerce = useQuery({
+    queryKey: ["commerce"],
+    queryFn: () => api.adminCommerce({ token }),
+  });
+  const plans = commerce.data?.plans ?? [];
+  const coupons = commerce.data?.coupons ?? [];
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: ["commerce"] });
+    queryClient.invalidateQueries({ queryKey: ["licenses"] });
+    queryClient.invalidateQueries({ queryKey: ["admin"] });
+  };
+  const fail = (e: unknown) =>
+    setError(e instanceof Error ? e.message : "Não foi possível concluir.");
+  const done = (msg: string) => { setError(""); refresh(); showNotice(msg); };
+
+  /* --- planos --- */
+  const [planId, setPlanId] = useState<number | null>(null);
+  const [planName, setPlanName] = useState("");
+  const [planPrice, setPlanPrice] = useState("");
+  const [planFeatures, setPlanFeatures] = useState("");
+  const [planActive, setPlanActive] = useState(true);
+  const savePlan = useMutation({
+    mutationFn: () => {
+      const priceCents = parseMoneyAllowZero(planPrice);
+      if (priceCents === null) throw new Error("Informe o preço do plano (ex.: 19,90 ou 0).");
+      return api.adminPlanSave({
+        token, id: planId, name: planName.trim(), priceCents,
+        features: planFeatures, active: planActive,
+      });
+    },
+    onSuccess: () => {
+      setPlanId(null); setPlanName(""); setPlanPrice("");
+      setPlanFeatures(""); setPlanActive(true);
+      done("Plano salvo.");
+    },
+    onError: fail,
+  });
+  const deletePlan = useMutation({
+    mutationFn: (id: number) => api.adminPlanDelete({ token, id }),
+    onSuccess: () => done("Plano excluído."),
+    onError: fail,
+  });
+
+  /* --- cupons --- */
+  const [couponId, setCouponId] = useState<number | null>(null);
+  const [couponCode, setCouponCode] = useState("");
+  const [couponPercent, setCouponPercent] = useState("");
+  const [couponPlanId, setCouponPlanId] = useState<number | 0>(0);
+  const [couponMaxUses, setCouponMaxUses] = useState("");
+  const [couponExpires, setCouponExpires] = useState("");
+  const [couponActive, setCouponActive] = useState(true);
+  const saveCoupon = useMutation({
+    mutationFn: (override?: { id: number; active: boolean }) => {
+      if (override) {
+        const c = coupons.find((x) => x.id === override.id);
+        if (!c) throw new Error("Cupom não encontrado.");
+        return api.adminCouponSave({
+          token, id: c.id, code: c.code, percent: c.percent,
+          planId: c.planId, maxUses: c.maxUses,
+          expiresAt: c.expiresAt, active: override.active,
+        });
+      }
+      const percent = Number(couponPercent);
+      if (!Number.isInteger(percent) || percent < 1 || percent > 100) {
+        throw new Error("Desconto entre 1% e 100%.");
+      }
+      return api.adminCouponSave({
+        token, id: couponId, code: couponCode.trim(), percent,
+        planId: couponPlanId || null,
+        maxUses: couponMaxUses.trim() ? Number(couponMaxUses) : null,
+        expiresAt: couponExpires ? `${couponExpires}T23:59:59` : null,
+        active: couponActive,
+      });
+    },
+    onSuccess: () => {
+      setCouponId(null); setCouponCode(""); setCouponPercent("");
+      setCouponPlanId(0); setCouponMaxUses(""); setCouponExpires("");
+      setCouponActive(true);
+      done("Cupom salvo.");
+    },
+    onError: fail,
+  });
+  const deleteCoupon = useMutation({
+    mutationFn: (id: number) => api.adminCouponDelete({ token, id }),
+    onSuccess: () => done("Cupom excluído."),
+    onError: fail,
+  });
+
+  /* --- licenças --- */
+  const [licPlanId, setLicPlanId] = useState<number | 0>(0);
+  const [licDuration, setLicDuration] = useState<"30" | "90" | "365" | "vitalicia">("365");
+  const [licQty, setLicQty] = useState("1");
+  const [generated, setGenerated] = useState<string[]>([]);
+  const [licSearch, setLicSearch] = useState("");
+  const [licStatus, setLicStatus] = useState<"todas" | "disponivel" | "resgatada" | "revogada">("todas");
+  const licenses = useQuery({
+    queryKey: ["licenses", licSearch, licStatus],
+    queryFn: () => api.adminLicenseList({
+      token, query: licSearch.trim() || undefined, status: licStatus,
+    }),
+  });
+  const generate = useMutation({
+    mutationFn: () => {
+      if (!licPlanId) throw new Error("Escolha o plano da licença.");
+      return api.adminLicenseGenerate({
+        token, planId: licPlanId,
+        durationDays: licDuration === "vitalicia"
+          ? null : (Number(licDuration) as 30 | 90 | 365),
+        quantity: Math.max(1, Math.min(100, Number(licQty) || 1)),
+      });
+    },
+    onSuccess: (r) => { setGenerated(r.codes); done(`${r.codes.length} licença(s) gerada(s).`); },
+    onError: fail,
+  });
+  const revokeLicense = useMutation({
+    mutationFn: (id: number) => api.adminLicenseRevoke({ token, id }),
+    onSuccess: () => done("Licença revogada."),
+    onError: fail,
+  });
+  const deleteLicense = useMutation({
+    mutationFn: (id: number) => api.adminLicenseDelete({ token, id }),
+    onSuccess: () => done("Licença excluída."),
+    onError: fail,
+  });
+
+  const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--brand)]";
+  const labelCls = "block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]";
+  const btnCls = "rounded-full bg-[var(--accent)] px-5 py-2.5 text-sm font-black text-[var(--on-accent)] disabled:opacity-60";
+  const ghostCls = "rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold hover:border-[var(--brand)] disabled:opacity-60";
+
+  return (
+    <>
+      {error && (
+        <p role="alert" className="rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>
+      )}
+
+      <section aria-label="Preços dos planos" className="card min-w-0 p-4 sm:p-5">
+        <div className="flex items-center gap-2">
+          <Crown size={18} className="text-[var(--brand)]" />
+          <h2 className="text-lg font-black tracking-tight">Preços dos planos</h2>
+        </div>
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          Nome, preço e recursos de cada plano. Sem cobrança real: o plano
+          é ativado por licença ou pelo controle de assinaturas.
+        </p>
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {plans.map((pl) => (
+            <article key={pl.id} className="rounded-2xl border border-[var(--border)] p-4">
+              <p className="flex flex-wrap items-center gap-2 text-sm font-black">
+                {pl.name}
+                {!pl.active && (
+                  <span className="rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--dim)]">inativo</span>
+                )}
+              </p>
+              <p className="num mt-1 text-2xl font-black tracking-tight">
+                {pl.priceCents === 0 ? "Grátis" : fmt(pl.priceCents)}
+                {pl.priceCents > 0 && <span className="text-xs font-bold text-[var(--dim)]">/mês</span>}
+              </p>
+              <ul className="mt-2 space-y-1 text-xs font-semibold text-[var(--dim)]">
+                {pl.features.map((f) => (
+                  <li key={f} className="flex gap-1.5"><Check size={13} className="mt-0.5 shrink-0 text-[var(--brand)]" />{f}</li>
+                ))}
+              </ul>
+              <p className="num mt-2 text-xs font-bold text-[var(--dim)]">
+                {pl.userCount} usuário(s) neste plano
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button type="button" className={ghostCls}
+                  onClick={() => {
+                    setPlanId(pl.id); setPlanName(pl.name);
+                    setPlanPrice(centsToInput(pl.priceCents));
+                    setPlanFeatures(pl.features.join("\n"));
+                    setPlanActive(pl.active);
+                  }}>
+                  <Pencil size={13} className="mr-1 inline" />Editar
+                </button>
+                <button type="button" className={`${ghostCls} text-[var(--expense)]`}
+                  disabled={deletePlan.isPending}
+                  onClick={() => deletePlan.mutate(pl.id)}>
+                  Excluir
+                </button>
+              </div>
+            </article>
+          ))}
+          {commerce.data && plans.length === 0 && (
+            <p className="text-sm font-semibold text-[var(--dim)]">Nenhum plano ainda. Crie o primeiro abaixo.</p>
+          )}
+        </div>
+        <form className="mt-4 grid gap-3 rounded-2xl bg-[var(--surface-alt)] p-4 sm:grid-cols-2"
+          onSubmit={(e) => { e.preventDefault(); savePlan.mutate(); }}>
+          <p className="text-sm font-black sm:col-span-2">
+            {planId ? "Editar plano" : "Novo plano"}
+          </p>
+          <label className={labelCls}>Nome
+            <input aria-label="Nome do plano" value={planName} maxLength={60}
+              onChange={(e) => setPlanName(e.target.value)} placeholder="Ex.: PRO"
+              className={inputCls} />
+          </label>
+          <label className={labelCls}>Preço mensal (R$)
+            <input aria-label="Preço do plano" value={planPrice} inputMode="decimal"
+              onChange={(e) => setPlanPrice(e.target.value)} placeholder="19,90"
+              className={`${inputCls} num`} />
+          </label>
+          <label className={`${labelCls} sm:col-span-2`}>Recursos (um por linha)
+            <textarea aria-label="Recursos do plano" value={planFeatures} rows={3}
+              onChange={(e) => setPlanFeatures(e.target.value)}
+              placeholder={"Tudo do Grátis\nRelatórios e exportação"}
+              className={inputCls} />
+          </label>
+          <label className="flex cursor-pointer items-center gap-2 text-sm font-black">
+            <input type="checkbox" checked={planActive}
+              onChange={(e) => setPlanActive(e.target.checked)}
+              aria-label="Plano ativo" className="h-5 w-5 accent-[#D97706]" />
+            Plano ativo (visível para os usuários)
+          </label>
+          <div className="flex flex-wrap gap-2 sm:justify-end">
+            {planId && (
+              <button type="button" className={ghostCls}
+                onClick={() => {
+                  setPlanId(null); setPlanName(""); setPlanPrice("");
+                  setPlanFeatures(""); setPlanActive(true);
+                }}>
+                Cancelar edição
+              </button>
+            )}
+            <button type="submit" disabled={savePlan.isPending} className={btnCls}>
+              {savePlan.isPending ? "Salvando…" : planId ? "Salvar plano" : "Criar plano"}
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <section aria-label="Gestão de cupons" className="card min-w-0 p-4 sm:p-5">
+        <div className="flex items-center gap-2">
+          <Tag size={18} className="text-[var(--brand)]" />
+          <h2 className="text-lg font-black tracking-tight">Cupons</h2>
+        </div>
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          Código com % de desconto, plano de aplicação, limite de usos e validade.
+        </p>
+        <ul className="mt-3 divide-y divide-[var(--border)]">
+          {coupons.map((c) => (
+            <li key={c.id} className="flex flex-wrap items-center gap-2 py-3">
+              <div className="min-w-0 flex-1">
+                <p className="flex flex-wrap items-center gap-2 text-sm font-black">
+                  <span className="font-mono">{c.code}</span>
+                  <span className="rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--brand)]">
+                    −{c.percent}%
+                  </span>
+                  {!c.active && (
+                    <span className="rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--dim)]">desativado</span>
+                  )}
+                </p>
+                <p className="text-xs text-[var(--dim)]">
+                  {c.planName ? `Plano ${c.planName}` : "Todos os planos"} ·{" "}
+                  <span className="num">{c.usedCount}</span>
+                  {c.maxUses !== null ? ` de ${c.maxUses}` : ""} uso(s)
+                  {c.expiresAt
+                    ? ` · válido até ${new Date(c.expiresAt).toLocaleDateString("pt-BR")}`
+                    : " · sem validade"}
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className={ghostCls} disabled={saveCoupon.isPending}
+                  onClick={() => saveCoupon.mutate({ id: c.id, active: !c.active })}>
+                  {c.active ? "Desativar" : "Ativar"}
+                </button>
+                <button type="button" className={ghostCls}
+                  onClick={() => {
+                    setCouponId(c.id); setCouponCode(c.code);
+                    setCouponPercent(String(c.percent));
+                    setCouponPlanId(c.planId ?? 0);
+                    setCouponMaxUses(c.maxUses !== null ? String(c.maxUses) : "");
+                    setCouponExpires(c.expiresAt ? c.expiresAt.slice(0, 10) : "");
+                    setCouponActive(c.active);
+                  }}>
+                  Editar
+                </button>
+                <button type="button" className={`${ghostCls} text-[var(--expense)]`}
+                  disabled={deleteCoupon.isPending}
+                  onClick={() => deleteCoupon.mutate(c.id)}>
+                  Excluir
+                </button>
+              </div>
+            </li>
+          ))}
+          {commerce.data && coupons.length === 0 && (
+            <li className="py-3 text-sm font-semibold text-[var(--dim)]">Nenhum cupom ainda.</li>
+          )}
+        </ul>
+        <form className="mt-4 grid gap-3 rounded-2xl bg-[var(--surface-alt)] p-4 sm:grid-cols-2 lg:grid-cols-3"
+          onSubmit={(e) => { e.preventDefault(); saveCoupon.mutate(undefined); }}>
+          <p className="text-sm font-black sm:col-span-2 lg:col-span-3">
+            {couponId ? "Editar cupom" : "Novo cupom"}
+          </p>
+          <label className={labelCls}>Código
+            <input aria-label="Código do cupom" value={couponCode} maxLength={40}
+              onChange={(e) => setCouponCode(e.target.value.toUpperCase())}
+              placeholder="BEMVINDO20" className={`${inputCls} font-mono uppercase`} />
+          </label>
+          <label className={labelCls}>Desconto (%)
+            <input aria-label="Percentual de desconto" value={couponPercent}
+              inputMode="numeric" min={1} max={100}
+              onChange={(e) => setCouponPercent(e.target.value.replace(/\D/g, ""))}
+              placeholder="20" className={`${inputCls} num`} />
+          </label>
+          <label className={labelCls}>Plano
+            <select aria-label="Plano do cupom" value={couponPlanId}
+              onChange={(e) => setCouponPlanId(Number(e.target.value))}
+              className={inputCls}>
+              <option value={0}>Todos os planos</option>
+              {plans.map((pl) => <option key={pl.id} value={pl.id}>{pl.name}</option>)}
+            </select>
+          </label>
+          <label className={labelCls}>Limite de usos (vazio = sem limite)
+            <input aria-label="Limite de usos do cupom" value={couponMaxUses}
+              inputMode="numeric"
+              onChange={(e) => setCouponMaxUses(e.target.value.replace(/\D/g, ""))}
+              placeholder="100" className={`${inputCls} num`} />
+          </label>
+          <label className={labelCls}>Validade (vazio = sem validade)
+            <input aria-label="Validade do cupom" type="date" value={couponExpires}
+              onChange={(e) => setCouponExpires(e.target.value)}
+              className={inputCls} />
+          </label>
+          <label className="flex cursor-pointer items-center gap-2 self-end pb-1 text-sm font-black">
+            <input type="checkbox" checked={couponActive}
+              onChange={(e) => setCouponActive(e.target.checked)}
+              aria-label="Cupom ativo" className="h-5 w-5 accent-[#D97706]" />
+            Cupom ativo
+          </label>
+          <div className="flex flex-wrap gap-2 sm:col-span-2 lg:col-span-3 sm:justify-end">
+            {couponId && (
+              <button type="button" className={ghostCls}
+                onClick={() => {
+                  setCouponId(null); setCouponCode(""); setCouponPercent("");
+                  setCouponPlanId(0); setCouponMaxUses(""); setCouponExpires("");
+                  setCouponActive(true);
+                }}>
+                Cancelar edição
+              </button>
+            )}
+            <button type="submit" disabled={saveCoupon.isPending} className={btnCls}>
+              {saveCoupon.isPending ? "Salvando…" : couponId ? "Salvar cupom" : "Criar cupom"}
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <section aria-label="Licenças VIP" className="card min-w-0 p-4 sm:p-5">
+        <div className="flex flex-wrap items-center gap-2">
+          <KeyRound size={18} className="text-[var(--brand)]" />
+          <h2 className="text-lg font-black tracking-tight">Licenças VIP</h2>
+          {commerce.data && (
+            <span className="num ml-auto text-xs font-semibold text-[var(--dim)]">
+              {commerce.data.licenses.disponivel} disponível(is) ·{" "}
+              {commerce.data.licenses.resgatada} resgatada(s) ·{" "}
+              {commerce.data.licenses.revogada} revogada(s)
+            </span>
+          )}
+        </div>
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          Chaves de ativação de um plano. O usuário resgata em
+          Mais ações → Meu plano e o plano fica ativo pelo prazo da licença.
+        </p>
+        <form className="mt-4 grid gap-3 rounded-2xl bg-[var(--surface-alt)] p-4 sm:grid-cols-2 lg:grid-cols-4"
+          onSubmit={(e) => { e.preventDefault(); generate.mutate(); }}>
+          <label className={labelCls}>Plano
+            <select aria-label="Plano da licença" value={licPlanId}
+              onChange={(e) => setLicPlanId(Number(e.target.value))}
+              className={inputCls}>
+              <option value={0}>Escolha…</option>
+              {plans.map((pl) => <option key={pl.id} value={pl.id}>{pl.name}</option>)}
+            </select>
+          </label>
+          <label className={labelCls}>Validade
+            <select aria-label="Validade da licença" value={licDuration}
+              onChange={(e) => setLicDuration(e.target.value as typeof licDuration)}
+              className={inputCls}>
+              <option value="30">30 dias</option>
+              <option value="90">90 dias</option>
+              <option value="365">365 dias</option>
+              <option value="vitalicia">Vitalícia</option>
+            </select>
+          </label>
+          <label className={labelCls}>Quantidade
+            <input aria-label="Quantidade de licenças" value={licQty}
+              inputMode="numeric" min={1} max={100}
+              onChange={(e) => setLicQty(e.target.value.replace(/\D/g, ""))}
+              className={`${inputCls} num`} />
+          </label>
+          <div className="flex items-end">
+            <button type="submit" disabled={generate.isPending} className={`${btnCls} w-full`}>
+              {generate.isPending ? "Gerando…" : "Gerar licenças"}
+            </button>
+          </div>
+        </form>
+        {generated.length > 0 && (
+          <div className="mt-3 rounded-2xl bg-[#0a0f1a] p-4 font-mono text-sm text-emerald-300">
+            <p className="mb-2 font-sans text-xs font-extrabold uppercase tracking-wide text-slate-400">
+              Licenças geradas agora — copie e envie para quem vai usar
+            </p>
+            {generated.map((code) => <p key={code} className="break-all">{code}</p>)}
+            <button type="button"
+              onClick={() => {
+                void navigator.clipboard?.writeText(generated.join("\n"))
+                  .then(() => showNotice("Licenças copiadas."))
+                  .catch(() => showNotice("Não foi possível copiar automaticamente."));
+              }}
+              className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-white/10 px-4 py-2 font-sans text-xs font-extrabold text-white">
+              <Copy size={13} /> Copiar todas
+            </button>
+          </div>
+        )}
+        <div className="mt-4 flex flex-wrap items-center gap-2">
+          <label className="relative min-w-0 flex-1 basis-48">
+            <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--dim)]" aria-hidden />
+            <input value={licSearch} onChange={(e) => setLicSearch(e.target.value)}
+              aria-label="Buscar licenças" placeholder="Buscar por código, plano ou usuário…"
+              className="w-full rounded-full border border-[var(--border)] bg-[var(--bg)] py-2.5 pl-9 pr-3 text-sm font-semibold outline-none focus:border-[var(--brand)]" />
+          </label>
+          {(["todas", "disponivel", "resgatada", "revogada"] as const).map((st) => (
+            <button key={st} type="button" aria-pressed={licStatus === st}
+              onClick={() => setLicStatus(st)}
+              className={`rounded-full border px-3.5 py-2 text-xs font-extrabold ${licStatus === st ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)]" : "border-[var(--border)] text-[var(--dim)]"}`}>
+              {st === "todas" ? "Todas" : st === "disponivel" ? "Disponíveis" : st === "resgatada" ? "Resgatadas" : "Revogadas"}
+            </button>
+          ))}
+        </div>
+        <ul className="mt-3 divide-y divide-[var(--border)]">
+          {(licenses.data?.licenses ?? []).map((lic) => (
+            <li key={lic.id} className="flex flex-wrap items-center gap-2 py-3">
+              <div className="min-w-0 flex-1">
+                <p className="flex flex-wrap items-center gap-2 text-sm font-black">
+                  <span className="break-all font-mono">{lic.code}</span>
+                  <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${lic.status === "disponivel" ? "bg-[var(--brand-soft)] text-[var(--brand)]" : lic.status === "resgatada" ? "bg-[var(--amber-soft)] text-[var(--warn)]" : "bg-[var(--surface-alt)] text-[var(--dim)]"}`}>
+                    {lic.status === "disponivel" ? "disponível" : lic.status}
+                  </span>
+                </p>
+                <p className="text-xs text-[var(--dim)]">
+                  Plano {lic.planName} · {durationLabel(lic.durationDays)}
+                  {lic.redeemedByName
+                    ? ` · resgatada por ${lic.redeemedByName}${lic.redeemedByUsername ? ` (@${lic.redeemedByUsername})` : ""} em ${lic.redeemedAt ? new Date(lic.redeemedAt).toLocaleDateString("pt-BR") : ""}`
+                    : ` · gerada em ${new Date(lic.createdAt).toLocaleDateString("pt-BR")}`}
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {lic.status === "disponivel" && (
+                  <button type="button" className={ghostCls}
+                    disabled={revokeLicense.isPending}
+                    onClick={() => revokeLicense.mutate(lic.id)}>
+                    Revogar
+                  </button>
+                )}
+                {lic.status !== "resgatada" && (
+                  <button type="button" className={`${ghostCls} text-[var(--expense)]`}
+                    disabled={deleteLicense.isPending}
+                    onClick={() => deleteLicense.mutate(lic.id)}>
+                    Excluir
+                  </button>
+                )}
+              </div>
+            </li>
+          ))}
+          {licenses.data && licenses.data.licenses.length === 0 && (
+            <li className="py-3 text-sm font-semibold text-[var(--dim)]">
+              Nenhuma licença encontrada.
+            </li>
+          )}
+        </ul>
+      </section>
+    </>
+  );
+}
+
+/* Conversa de um ticket (usuário dono ou admin). */
+function TicketDetailView({ ticketId, isAdmin, showNotice }: {
+  ticketId: number; isAdmin: boolean; showNotice: (m: string) => void;
+}) {
+  const { token, user } = useAuth();
+  const queryClient = useQueryClient();
+  const [body, setBody] = useState("");
+  const [error, setError] = useState("");
+  const detail = useQuery({
+    queryKey: ["ticket", ticketId],
+    queryFn: () => api.ticketGet({ token, ticketId }),
+    refetchInterval: 10_000,
+  });
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: ["ticket", ticketId] });
+    queryClient.invalidateQueries({ queryKey: ["tickets"] });
+    queryClient.invalidateQueries({ queryKey: ["admin-tickets"] });
+    queryClient.invalidateQueries({ queryKey: ["admin-stats"] });
+  };
+  const fail = (e: unknown) =>
+    setError(e instanceof Error ? e.message : "Não foi possível concluir.");
+  const reply = useMutation({
+    mutationFn: () => api.ticketReply({ token, ticketId, body: body.trim() }),
+    onSuccess: () => { setBody(""); setError(""); refresh(); },
+    onError: fail,
+  });
+  const close = useMutation({
+    mutationFn: () => api.ticketClose({ token, ticketId }),
+    onSuccess: () => { setError(""); refresh(); showNotice("Ticket fechado."); },
+    onError: fail,
+  });
+  const reopen = useMutation({
+    mutationFn: () => api.ticketReopen({ token, ticketId }),
+    onSuccess: () => { setError(""); refresh(); showNotice("Ticket reaberto."); },
+    onError: fail,
+  });
+  const claim = useMutation({
+    mutationFn: () => api.adminTicketClaim({ token, ticketId }),
+    onSuccess: () => { setError(""); refresh(); showNotice("Ticket assumido por você."); },
+    onError: fail,
+  });
+  const release = useMutation({
+    mutationFn: () => api.adminTicketRelease({ token, ticketId }),
+    onSuccess: () => { setError(""); refresh(); showNotice("Ticket liberado para a fila."); },
+    onError: fail,
+  });
+
+  if (detail.isPending) return <p className="py-6 text-center text-sm text-[var(--dim)]">Carregando ticket…</p>;
+  if (detail.error || !detail.data) {
+    return <ErrorCard title="Não foi possível carregar o ticket." onRetry={() => detail.refetch()} />;
+  }
+  const t = detail.data.ticket;
+  const mine = t.assignedAdminId === user?.id;
+  const lockedByOther = isAdmin && t.assignedAdminId !== null && !mine
+    && t.userId !== user?.id;
+  const ghostCls = "rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold hover:border-[var(--brand)] disabled:opacity-60";
+
+  return (
+    <div>
+      <p className="flex flex-wrap items-center gap-2 text-sm font-black">
+        <span className="break-words">#{t.id} · {t.subject}</span>
+        <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${ticketStatusCls(t.status)}`}>
+          {ticketStatusLabel(t.status)}
+        </span>
+        <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${priorityCls(t.priority)}`}>
+          {TICKET_PRIORITY_LABELS[t.priority]}
+        </span>
+      </p>
+      <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
+        {TICKET_CATEGORY_LABELS[t.category]}
+        {t.ownerName ? ` · ${t.ownerName}` : ""}
+        {t.ownerUsername ? ` (@${t.ownerUsername})` : ""}
+        {t.assignedName ? ` · em atendimento por ${t.assignedName}` : " · aguardando atendimento"}
+        {" · aberto em "}{new Date(t.createdAt).toLocaleString("pt-BR")}
+      </p>
+      {lockedByOther && (
+        <p className="mt-2 rounded-lg bg-[var(--amber-soft)] px-3 py-2.5 text-xs font-bold text-[var(--warn)]">
+          Esse ticket está em atendimento por {t.assignedName}. Só quem assumiu responde ou fecha.
+        </p>
+      )}
+      <div className="mt-3 max-h-96 space-y-2 overflow-y-auto overscroll-contain rounded-2xl bg-[var(--surface-alt)] p-3">
+        {detail.data.messages.map((m) => {
+          const fromAdmin = m.authorRole === "admin";
+          return (
+            <div key={m.id} className={`flex ${fromAdmin ? "justify-end" : "justify-start"}`}>
+              <div className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm ${fromAdmin ? "bg-[var(--brand)] text-white" : "bg-[var(--surface)]"}`}>
+                <p className={`text-[11px] font-extrabold ${fromAdmin ? "text-white/80" : "text-[var(--dim)]"}`}>
+                  {m.authorName}{m.authorUsername ? ` (@${m.authorUsername})` : ""}
+                  {fromAdmin ? " · suporte" : ""} · {new Date(m.createdAt).toLocaleString("pt-BR")}
+                </p>
+                <p className="mt-0.5 whitespace-pre-wrap break-words font-semibold">{m.body}</p>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      {error && <p role="alert" className="mt-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+      {t.status !== "fechado" ? (
+        <form className="mt-3" onSubmit={(e) => { e.preventDefault(); if (body.trim()) reply.mutate(); }}>
+          <label className="block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
+            Responder
+            <textarea aria-label="Resposta do ticket" value={body} rows={3} maxLength={4000}
+              onChange={(e) => setBody(e.target.value)}
+              placeholder={isAdmin ? "Resposta do suporte…" : "Escreva sua mensagem…"}
+              className="mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold normal-case tracking-normal outline-none focus:border-[var(--brand)]" />
+          </label>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button type="submit" disabled={reply.isPending || !body.trim() || lockedByOther}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent)] px-5 py-2.5 text-sm font-black text-[var(--on-accent)] disabled:opacity-60">
+              <Send size={14} /> {reply.isPending ? "Enviando…" : "Enviar resposta"}
+            </button>
+            {isAdmin && !t.assignedAdminId && (
+              <button type="button" className={ghostCls} disabled={claim.isPending}
+                onClick={() => claim.mutate()}>
+                Assumir ticket
+              </button>
+            )}
+            {isAdmin && mine && (
+              <button type="button" className={ghostCls} disabled={release.isPending}
+                onClick={() => release.mutate()}>
+                Liberar para a fila
+              </button>
+            )}
+            <button type="button" className={`${ghostCls} text-[var(--expense)]`}
+              disabled={close.isPending || lockedByOther}
+              onClick={() => close.mutate()}>
+              Fechar ticket
+            </button>
+          </div>
+        </form>
+      ) : (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <p className="text-sm font-semibold text-[var(--dim)]">Ticket fechado.</p>
+          <button type="button" className={ghostCls} disabled={reopen.isPending}
+            onClick={() => reopen.mutate()}>
+            Reabrir ticket
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TicketListItem({ t, showOwner, onOpen }: {
+  t: TicketOut; showOwner: boolean; onOpen: () => void;
+}) {
+  return (
+    <li>
+      <button type="button" onClick={onOpen}
+        className="flex w-full flex-wrap items-center gap-2 rounded-2xl border border-[var(--border)] px-4 py-3 text-left hover:border-[var(--brand)]">
+        <span className="min-w-0 flex-1">
+          <span className="flex flex-wrap items-center gap-2 text-sm font-black">
+            <span className="break-words">#{t.id} · {t.subject}</span>
+            <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${ticketStatusCls(t.status)}`}>
+              {ticketStatusLabel(t.status)}
+            </span>
+            <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${priorityCls(t.priority)}`}>
+              {TICKET_PRIORITY_LABELS[t.priority]}
+            </span>
+          </span>
+          <span className="mt-0.5 block break-words text-xs font-semibold text-[var(--dim)]">
+            {TICKET_CATEGORY_LABELS[t.category]}
+            {showOwner && t.ownerName
+              ? ` · ${t.ownerName}${t.ownerUsername ? ` (@${t.ownerUsername})` : ""}` : ""}
+            {t.assignedName ? ` · ${t.assignedName}` : ""}
+            {" · atualizado em "}{new Date(t.updatedAt).toLocaleString("pt-BR")}
+          </span>
+        </span>
+        <ChevronRight size={16} className="shrink-0 text-[var(--dim)]" aria-hidden />
+      </button>
+    </li>
+  );
+}
+
+/* Fila de tickets do admin, com filtros e trava de atendimento. */
+function AdminTicketsSection({ showNotice }: { showNotice: (m: string) => void }) {
+  const { token } = useAuth();
+  const [filter, setFilter] = useState<"todos" | "abertos" | "em_atendimento" | "fechados" | "meus">("todos");
+  const [search, setSearch] = useState("");
+  const [selected, setSelected] = useState<number | null>(null);
+  const list = useQuery({
+    queryKey: ["admin-tickets", filter, search],
+    queryFn: () => api.adminTicketList({
+      token, filter, query: search.trim() || undefined,
+    }),
+    refetchInterval: 15_000,
+  });
+  const counts = list.data?.counts;
+  const chip = (
+    value: typeof filter, label: string, n?: number,
+  ) => (
+    <button type="button" aria-pressed={filter === value}
+      onClick={() => setFilter(value)}
+      className={`rounded-full border px-3.5 py-2 text-xs font-extrabold ${filter === value ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)]" : "border-[var(--border)] text-[var(--dim)]"}`}>
+      {label}{n !== undefined ? <> · <span className="num">{n}</span></> : null}
+    </button>
+  );
+  return (
+    <section aria-label="Tickets de suporte" className="card min-w-0 p-4 sm:p-5">
+      <div className="flex items-center gap-2">
+        <Ticket size={18} className="text-[var(--brand)]" />
+        <h2 className="text-lg font-black tracking-tight">Tickets de suporte</h2>
+      </div>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Fila de atendimento: um admin por ticket — quem assume, responde e fecha.
+      </p>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        {chip("todos", "Todos")}
+        {chip("abertos", "Abertos", counts?.aberto)}
+        {chip("em_atendimento", "Em atendimento", counts?.emAtendimento)}
+        {chip("meus", "Meus")}
+        {chip("fechados", "Fechados", counts?.fechado)}
+        <label className="relative min-w-0 flex-1 basis-44">
+          <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--dim)]" aria-hidden />
+          <input value={search} onChange={(e) => setSearch(e.target.value)}
+            aria-label="Buscar tickets" placeholder="Buscar assunto ou usuário…"
+            className="w-full rounded-full border border-[var(--border)] bg-[var(--bg)] py-2.5 pl-9 pr-3 text-sm font-semibold outline-none focus:border-[var(--brand)]" />
+        </label>
+      </div>
+      {selected !== null ? (
+        <div className="mt-4">
+          <button type="button" onClick={() => setSelected(null)}
+            className="mb-3 inline-flex items-center gap-1 text-sm font-extrabold text-[var(--brand)]">
+            <ChevronLeft size={15} /> Voltar para a fila
+          </button>
+          <TicketDetailView ticketId={selected} isAdmin showNotice={showNotice} />
+        </div>
+      ) : (
+        <ul className="mt-4 space-y-2">
+          {(list.data?.tickets ?? []).map((t) => (
+            <TicketListItem key={t.id} t={t} showOwner onOpen={() => setSelected(t.id)} />
+          ))}
+          {list.data && list.data.tickets.length === 0 && (
+            <li className="py-3 text-sm font-semibold text-[var(--dim)]">
+              Nenhum ticket nessa fila.
+            </li>
+          )}
+          {list.isPending && (
+            <li className="py-3 text-sm font-semibold text-[var(--dim)]">Carregando tickets…</li>
+          )}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+/* Suporte do usuário: meus tickets, abrir novo, conversar. */
+function TicketsModal({ onClose, showNotice }: {
+  onClose: () => void; showNotice: (m: string) => void;
+}) {
+  const { token } = useAuth();
+  const queryClient = useQueryClient();
+  const [selected, setSelected] = useState<number | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [subject, setSubject] = useState("");
+  const [category, setCategory] = useState<TicketCategory>("geral");
+  const [priority, setPriority] = useState<TicketPriority>("media");
+  const [description, setDescription] = useState("");
+  const [error, setError] = useState("");
+  const list = useQuery({
+    queryKey: ["tickets", "mine"],
+    queryFn: () => api.ticketListMine({ token }),
+    refetchInterval: 15_000,
+  });
+  const create = useMutation({
+    mutationFn: () => api.ticketCreate({
+      token, subject: subject.trim(), category, priority,
+      description: description.trim(),
+    }),
+    onSuccess: (r) => {
+      setError(""); setCreating(false);
+      setSubject(""); setDescription("");
+      queryClient.invalidateQueries({ queryKey: ["tickets"] });
+      showNotice(`Ticket #${r.id} aberto. O suporte responde por aqui.`);
+      setSelected(r.id);
+    },
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível abrir o ticket."),
+  });
+  const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--brand)]";
+  const labelCls = "block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]";
+  const openCount = (list.data?.tickets ?? []).filter((t) => t.status !== "fechado").length;
+
+  return (
+    <Modal title="Suporte · tickets" onClose={onClose} wide>
+      {selected !== null ? (
+        <div>
+          <button type="button" onClick={() => setSelected(null)}
+            className="mb-3 inline-flex items-center gap-1 text-sm font-extrabold text-[var(--brand)]">
+            <ChevronLeft size={15} /> Meus tickets
+          </button>
+          <TicketDetailView ticketId={selected} isAdmin={false} showNotice={showNotice} />
+        </div>
+      ) : creating ? (
+        <form onSubmit={(e) => { e.preventDefault(); create.mutate(); }}
+          className="space-y-3">
+          <label className={labelCls}>Assunto
+            <input aria-label="Assunto do ticket" value={subject} maxLength={120}
+              onChange={(e) => setSubject(e.target.value)}
+              placeholder="Ex.: não consigo lançar uma despesa"
+              className={inputCls} />
+          </label>
+          <div className="grid grid-cols-2 gap-3">
+            <label className={labelCls}>Categoria
+              <select aria-label="Categoria do ticket" value={category}
+                onChange={(e) => setCategory(e.target.value as TicketCategory)}
+                className={inputCls}>
+                {(Object.keys(TICKET_CATEGORY_LABELS) as TicketCategory[]).map((c) => (
+                  <option key={c} value={c}>{TICKET_CATEGORY_LABELS[c]}</option>
+                ))}
+              </select>
+            </label>
+            <label className={labelCls}>Prioridade
+              <select aria-label="Prioridade do ticket" value={priority}
+                onChange={(e) => setPriority(e.target.value as TicketPriority)}
+                className={inputCls}>
+                {(Object.keys(TICKET_PRIORITY_LABELS) as TicketPriority[]).map((pr) => (
+                  <option key={pr} value={pr}>{TICKET_PRIORITY_LABELS[pr]}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <label className={labelCls}>Descrição
+            <textarea aria-label="Descrição do ticket" value={description} rows={5}
+              maxLength={4000}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Conte o que aconteceu ou o que você precisa…"
+              className={inputCls} />
+          </label>
+          {error && <p role="alert" className="rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+          <div className="flex flex-wrap gap-2">
+            <button type="submit" disabled={create.isPending}
+              className="rounded-full bg-[var(--accent)] px-5 py-2.5 text-sm font-black text-[var(--on-accent)] disabled:opacity-60">
+              {create.isPending ? "Abrindo…" : "Abrir ticket"}
+            </button>
+            <button type="button" onClick={() => { setCreating(false); setError(""); }}
+              className="rounded-full border border-[var(--border)] px-4 py-2.5 text-sm font-extrabold">
+              Cancelar
+            </button>
+          </div>
+        </form>
+      ) : (
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="min-w-0 flex-1 text-sm font-semibold text-[var(--dim)]">
+              Fale com o administrador por ticket: dúvida, problema ou sugestão.
+              {list.data ? ` Você tem ${openCount} de ${list.data.maxOpen} tickets abertos.` : ""}
+            </p>
+            <button type="button" onClick={() => setCreating(true)}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent)] px-4 py-2.5 text-sm font-black text-[var(--on-accent)]">
+              <Plus size={15} /> Novo ticket
+            </button>
+          </div>
+          <ul className="mt-4 space-y-2">
+            {(list.data?.tickets ?? []).map((t) => (
+              <TicketListItem key={t.id} t={t} showOwner={false}
+                onOpen={() => setSelected(t.id)} />
+            ))}
+            {list.data && list.data.tickets.length === 0 && (
+              <li className="py-4 text-center text-sm font-semibold text-[var(--dim)]">
+                Nenhum ticket ainda. Abra o primeiro quando precisar de ajuda.
+              </li>
+            )}
+            {list.isPending && (
+              <li className="py-4 text-center text-sm font-semibold text-[var(--dim)]">
+                Carregando tickets…
+              </li>
+            )}
+          </ul>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+/* Meu plano: plano atual, resgate de licença VIP e teste de cupom. */
+function MyPlanModal({ onClose, showNotice }: {
+  onClose: () => void; showNotice: (m: string) => void;
+}) {
+  const { token } = useAuth();
+  const queryClient = useQueryClient();
+  const [licenseCode, setLicenseCode] = useState("");
+  const [couponCode, setCouponCode] = useState("");
+  const [couponPlanId, setCouponPlanId] = useState<number | 0>(0);
+  const [couponResult, setCouponResult] = useState("");
+  const [error, setError] = useState("");
+  const my = useQuery({
+    queryKey: ["my-plan"],
+    queryFn: () => api.myPlan({ token }),
+  });
+  const redeem = useMutation({
+    mutationFn: () => api.licenseRedeem({ token, code: licenseCode.trim() }),
+    onSuccess: (r) => {
+      setError(""); setLicenseCode("");
+      queryClient.invalidateQueries({ queryKey: ["my-plan"] });
+      queryClient.invalidateQueries({ queryKey: ["auth"] });
+      showNotice(
+        `Plano ${r.planName} ativado${r.planExpiresAt
+          ? ` até ${new Date(r.planExpiresAt).toLocaleDateString("pt-BR")}`
+          : " (vitalício)"}.`,
+      );
+    },
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível resgatar."),
+  });
+  const validateCoupon = useMutation({
+    mutationFn: () => api.couponValidate({
+      token, code: couponCode.trim(), planId: couponPlanId || null,
+    }),
+    onSuccess: (r) => {
+      setError("");
+      setCouponResult(
+        r.discountedPriceCents !== null && r.priceCents !== null
+          ? `Cupom ${r.code}: −${r.percent}% no plano ${r.planName ?? ""} — de ${fmt(r.priceCents)} por ${fmt(r.discountedPriceCents)}.`
+          : `Cupom ${r.code} válido: −${r.percent}%${r.planName ? ` no plano ${r.planName}` : ""}.`,
+      );
+    },
+    onError: (e) => {
+      setCouponResult("");
+      setError(e instanceof Error ? e.message : "Cupom inválido.");
+    },
+  });
+  const d = my.data;
+  const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--brand)]";
+  const labelCls = "block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]";
+  return (
+    <Modal title="Meu plano" onClose={onClose} wide>
+      {my.isPending && <p className="py-6 text-center text-sm text-[var(--dim)]">Carregando seu plano…</p>}
+      {d && (
+        <div className="space-y-5">
+          <div className="rounded-2xl bg-[var(--surface-alt)] p-4">
+            <p className="flex flex-wrap items-center gap-2 text-sm font-black">
+              <Crown size={16} className="text-[var(--brand)]" />
+              {d.plan ? `Plano ${d.plan.name}` : "Sem plano ativo"}
+              <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${d.subscriptionStatus === "paga" ? "bg-[var(--brand-soft)] text-[var(--brand)]" : d.subscriptionStatus === "atrasada" ? "bg-[var(--expense)] text-white" : "bg-[var(--surface)] text-[var(--dim)]"}`}>
+                assinatura {SUBSCRIPTION_LABELS[d.subscriptionStatus].toLowerCase()}
+              </span>
+            </p>
+            <p className="mt-1 text-sm font-semibold text-[var(--dim)]">
+              {d.plan
+                ? d.planExpiresAt
+                  ? d.planExpired
+                    ? `Venceu em ${new Date(d.planExpiresAt).toLocaleDateString("pt-BR")}. Resgate uma nova licença para renovar.`
+                    : `Válido até ${new Date(d.planExpiresAt).toLocaleDateString("pt-BR")}.`
+                  : "Licença vitalícia, sem vencimento."
+                : "Resgate uma licença VIP abaixo para ativar um plano."}
+            </p>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {d.plans.map((pl) => (
+              <article key={pl.id}
+                className={`rounded-2xl border p-4 ${d.plan?.id === pl.id ? "border-[var(--brand)] bg-[var(--brand-soft)]" : "border-[var(--border)]"}`}>
+                <p className="text-sm font-black">{pl.name}</p>
+                <p className="num mt-1 text-xl font-black tracking-tight">
+                  {pl.priceCents === 0 ? "Grátis" : fmt(pl.priceCents)}
+                  {pl.priceCents > 0 && <span className="text-xs font-bold text-[var(--dim)]">/mês</span>}
+                </p>
+                <ul className="mt-2 space-y-1 text-xs font-semibold text-[var(--dim)]">
+                  {pl.features.map((f) => (
+                    <li key={f} className="flex gap-1.5">
+                      <Check size={13} className="mt-0.5 shrink-0 text-[var(--brand)]" />{f}
+                    </li>
+                  ))}
+                </ul>
+              </article>
+            ))}
+          </div>
+
+          {error && <p role="alert" className="rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+
+          <form onSubmit={(e) => { e.preventDefault(); if (licenseCode.trim()) redeem.mutate(); }}
+            className="flex flex-wrap items-end gap-2">
+            <label className={`${labelCls} min-w-0 flex-1 basis-56`}>
+              Resgatar licença VIP
+              <input aria-label="Código da licença" value={licenseCode} maxLength={60}
+                onChange={(e) => setLicenseCode(e.target.value.toUpperCase())}
+                placeholder="PF-XXXX-XXXX-XXXX"
+                className={`${inputCls} font-mono uppercase`} />
+            </label>
+            <button type="submit" disabled={redeem.isPending || !licenseCode.trim()}
+              className="rounded-full bg-[var(--accent)] px-5 py-2.5 text-sm font-black text-[var(--on-accent)] disabled:opacity-60">
+              {redeem.isPending ? "Ativando…" : "Ativar plano"}
+            </button>
+          </form>
+
+          <form onSubmit={(e) => { e.preventDefault(); if (couponCode.trim()) validateCoupon.mutate(); }}
+            className="flex flex-wrap items-end gap-2">
+            <label className={`${labelCls} min-w-0 flex-1 basis-40`}>
+              Testar cupom de desconto
+              <input aria-label="Código do cupom" value={couponCode} maxLength={40}
+                onChange={(e) => setCouponCode(e.target.value.toUpperCase())}
+                placeholder="BEMVINDO20"
+                className={`${inputCls} font-mono uppercase`} />
+            </label>
+            <label className={`${labelCls} basis-40`}>
+              Plano
+              <select aria-label="Plano do cupom" value={couponPlanId}
+                onChange={(e) => setCouponPlanId(Number(e.target.value))}
+                className={inputCls}>
+                <option value={0}>Qualquer</option>
+                {d.plans.map((pl) => <option key={pl.id} value={pl.id}>{pl.name}</option>)}
+              </select>
+            </label>
+            <button type="submit" disabled={validateCoupon.isPending || !couponCode.trim()}
+              className="rounded-full border border-[var(--border)] px-5 py-2.5 text-sm font-extrabold hover:border-[var(--brand)] disabled:opacity-60">
+              {validateCoupon.isPending ? "Conferindo…" : "Conferir cupom"}
+            </button>
+          </form>
+          {couponResult && (
+            <p role="status" className="rounded-lg bg-[var(--brand-soft)] px-3 py-2.5 text-sm font-bold text-[var(--brand)]">
+              {couponResult}
+            </p>
+          )}
+        </div>
+      )}
+    </Modal>
+  );
+}
 
 function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
   const { token, user } = useAuth();
@@ -6184,9 +7639,15 @@ function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
     },
     onError: fail,
   });
-  const audit = useQuery({
-    queryKey: ["audit", user?.id],
-    queryFn: () => api.adminAuditLog({ token }),
+  const setMaintenance = useMutation({
+    mutationFn: (enabled: boolean) => api.adminSetMaintenance({ token, enabled }),
+    onSuccess: (_r, enabled) => {
+      setError(""); refresh();
+      showNotice(enabled
+        ? "Modo manutenção ligado: só você (admin) usa o painel."
+        : "Modo manutenção desligado: painel liberado.");
+    },
+    onError: fail,
   });
   const setSuspended = useMutation({
     mutationFn: (args: { userId: number; suspended: boolean }) => api.adminSetUserSuspended({ token, ...args }),
@@ -6251,7 +7712,26 @@ function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
             Atenção: o limite atual ({maxUsers}) já foi atingido — aumente o limite para liberar um novo registro.
           </p>
         )}
+        <label className="mt-4 flex w-full max-w-full cursor-pointer items-center gap-3 rounded-xl bg-[var(--surface-alt)] px-4 py-3">
+          <input type="checkbox" checked={data.maintenanceEnabled}
+            disabled={setMaintenance.isPending}
+            onChange={(e) => setMaintenance.mutate(e.target.checked)}
+            aria-label="Ligar o modo manutenção" className="h-5 w-5 shrink-0 accent-[#D97706]" />
+          <span className="min-w-0 flex-1 break-words text-sm font-black">
+            <span className="inline-flex items-center gap-1.5">
+              <Wrench size={15} aria-hidden />
+              {data.maintenanceEnabled ? "Modo manutenção ligado" : "Modo manutenção desligado"}
+            </span>
+            <span className="block text-xs font-semibold text-[var(--dim)]">
+              {data.maintenanceEnabled
+                ? "Só você (admin) usa o painel; os demais veem a tela de manutenção."
+                : "Ligue para bloquear o acesso de todos, menos o seu, durante ajustes."}
+            </span>
+          </span>
+        </label>
       </section>
+
+      <StatsSection />
 
       <section aria-label="Usuários" className="card min-w-0 p-4 sm:p-5">
         <div className="flex items-center gap-2">
@@ -6265,6 +7745,7 @@ function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
               <div className="min-w-0 flex-1">
                 <p className="flex flex-wrap items-center gap-2 text-sm font-black">
                   <span className="break-words">{u.name}</span>
+                  {u.username && <span className="text-[var(--brand)]">@{u.username}</span>}
                   {u.id === user?.id && <span className="text-[11px] font-extrabold text-[var(--dim)]">(você)</span>}
                   <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${u.role === "admin" ? "bg-[var(--brand-soft)] text-[var(--brand)]" : "bg-[var(--surface-alt)] text-[var(--dim)]"}`}>
                     {u.role === "admin" ? "admin" : "usuário"}
@@ -6276,9 +7757,12 @@ function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
                 <p className="break-words text-xs text-[var(--dim)]">
                   {u.email} · desde {new Date(u.createdAt).toLocaleDateString("pt-BR")} ·{" "}
                   <span className="num">{u.transactionCount}</span> lançamento{u.transactionCount === 1 ? "" : "s"}
+                  {" · assinatura "}{SUBSCRIPTION_LABELS[u.subscriptionStatus].toLowerCase()}
+                  {u.planName ? ` · plano ${u.planName}` : ""}
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
+                <UsernameEditor user={u} showNotice={showNotice} />
                 {u.id !== user?.id && (
                   <>
                     <button type="button" disabled={busy}
@@ -6348,33 +7832,15 @@ function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
 
       <SecuritySection showNotice={showNotice} />
 
+      <SubscriptionsSection users={data.users} showNotice={showNotice} />
+
+      <CommerceSections showNotice={showNotice} />
+
+      <AdminTicketsSection showNotice={showNotice} />
+
       <BackupSection showNotice={showNotice} />
 
-      <section aria-label="Registro de ações" className="card min-w-0 p-4 sm:p-5">
-        <div className="flex items-center gap-2">
-          <ShieldCheck size={18} className="text-[var(--brand)]" />
-          <h2 className="text-lg font-black tracking-tight">Registro de ações</h2>
-        </div>
-        <p className="mt-1 text-sm text-[var(--dim)]">
-          Logins, 2FA, backup, usuários e configurações — os 100 registros mais recentes.
-        </p>
-        <ul className="mt-3 divide-y divide-[var(--border)]">
-          {(audit.data?.entries ?? []).map((e) => (
-            <li key={e.id} className="py-2.5">
-              <p className="text-sm font-black">
-                {auditLabel(e.action)}
-                {e.detail ? <span className="font-semibold text-[var(--dim)]"> · {e.detail}</span> : null}
-              </p>
-              <p className="text-xs text-[var(--dim)]">
-                {e.actorEmail ?? "sistema"} · {new Date(e.createdAt).toLocaleString("pt-BR")}
-              </p>
-            </li>
-          ))}
-          {audit.data && audit.data.entries.length === 0 && (
-            <li className="py-3 text-sm font-semibold text-[var(--dim)]">Nenhum registro ainda.</li>
-          )}
-        </ul>
-      </section>
+      <AuditConsole />
     </div>
   );
 }
@@ -6458,15 +7924,46 @@ export function App() {
     return <ErrorScreen kind="carregamento" onRetry={() => auth.refetch()} />;
   }
 
-  const { user, isFirstSetup, canRegister, publicViewEnabled } = auth.data;
+  const { user, isFirstSetup, canRegister, publicViewEnabled, maintenanceEnabled } = auth.data;
   if (isFirstSetup) {
     return <AuthScreen isFirstSetup canRegister={canRegister} onAuthed={onAuthed} />;
   }
 
+  // Modo manutenção: usuário comum logado vê só a tela de manutenção
+  // (a API também recusa as ações dele). O admin segue normalmente.
+  if (maintenanceEnabled && user && user.role !== "admin") {
+    return (
+      <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
+        <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col justify-center px-4 py-10">
+          <section className="hero-panel overflow-hidden rounded-[calc(var(--radius)+8px)] px-6 py-7 shadow-lg">
+            <p className="inline-flex items-center gap-2 text-xs font-extrabold uppercase tracking-[0.16em] opacity-80">
+              <Wrench size={15} aria-hidden /> Painel Financeiro
+            </p>
+            <h1 className="mt-2 text-3xl font-black leading-tight tracking-tight">
+              Em manutenção.
+            </h1>
+            <p className="mt-2 text-sm opacity-90">
+              Estamos fazendo ajustes no painel. Seus dados estão guardados —
+              tente de novo daqui a pouco.
+            </p>
+          </section>
+          <button type="button" onClick={logout}
+            className="mt-4 inline-flex items-center justify-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] py-3.5 text-sm font-black">
+            <LogOut size={15} aria-hidden /> Sair
+          </button>
+        </main>
+      </div>
+    );
+  }
+
   // Visão pública desligada e sem sessão: tela de login limpa,
-  // sem nenhum dado do painel.
-  if (!user && !publicViewEnabled) {
-    return <AuthScreen isFirstSetup={false} canRegister={canRegister} onAuthed={onAuthed} />;
+  // sem nenhum dado do painel. Em manutenção, o login continua
+  // disponível para o administrador entrar e desligar.
+  if (!user && (!publicViewEnabled || maintenanceEnabled)) {
+    return (
+      <AuthScreen isFirstSetup={false} canRegister={canRegister}
+        onAuthed={onAuthed} maintenance={maintenanceEnabled} />
+    );
   }
 
   // Token guardado mas inválido/expirado: trata como visitante.
