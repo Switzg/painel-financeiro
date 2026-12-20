@@ -9,7 +9,7 @@ import {
   Upload, UserPlus, Users, Wallet, X,
   ArrowLeft, AtSign, BarChart3, Crown, MessageSquare, Pause, Play, Send, Tag, Terminal, Ticket, Wrench,
 } from "lucide-react";
-import { api, type ApiResponse, type CaixinhaKind, type CaixinhaOut, type CardInvoiceOut, type ImportEntry, type PaymentMethod, type SubscriptionStatus, type TicketCategory, type TicketOut, type TicketPriority, type YearReviewOut } from "./api";
+import { api, type ApiResponse, type CaixinhaKind, type CaixinhaOut, type CardInvoiceOut, type ImportEntry, type PaymentMethod, type SubscriptionStatus, type SiteSettingsOut, type TicketOut, type TicketPriority, type YearReviewOut } from "./api";
 import { parseQuickEntry, type QuickEntryResult } from "./quickEntry";
 import qrcode from "qrcode-generator";
 import { ErrorCard, ErrorScreen, isKnownPath } from "./ErrorPage";
@@ -46,6 +46,7 @@ type Session = {
   token: string;
   user: AuthUser;
   canRegister: boolean;
+  site: SiteSettingsOut;
   logout: () => void;
   requireLogin: () => void;
 };
@@ -4230,19 +4231,19 @@ function AuthForm({ isFirstSetup, canRegister, onAuthed, intro }: {
 /* Tela cheia de entrada: só na primeira configuração (criar o admin).
    Depois disso, a página inicial é o painel público somente leitura e
    o login aparece como modal ao tentar lançar/editar/exportar. */
-function AuthScreen({ isFirstSetup, canRegister, onAuthed, maintenance = false }: {
+function AuthScreen({ isFirstSetup, canRegister, onAuthed, maintenance = false, site }: {
   isFirstSetup: boolean; canRegister: boolean; onAuthed: () => void;
-  maintenance?: boolean;
+  maintenance?: boolean; site?: SiteSettingsOut;
 }) {
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
       <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col justify-center px-4 py-10">
         <section className="hero-panel overflow-hidden rounded-[calc(var(--radius)+8px)] px-6 py-7 shadow-lg">
           <p className="inline-flex items-center gap-2 text-xs font-extrabold uppercase tracking-[0.16em] opacity-80">
-            <Wallet size={15} /> Painel Financeiro
+            <Wallet size={15} /> {site?.siteName ?? "Painel Financeiro"}
           </p>
           <h1 className="mt-2 text-3xl font-black leading-tight tracking-tight">
-            Suas finanças, só suas.
+            {site?.siteDescription || "Suas finanças, só suas."}
           </h1>
           <p className="mt-2 text-sm opacity-90">
             {isFirstSetup
@@ -4254,7 +4255,8 @@ function AuthScreen({ isFirstSetup, canRegister, onAuthed, maintenance = false }
         {maintenance && (
           <p role="status" className="mt-4 flex items-start gap-2 rounded-2xl bg-[var(--amber-soft)] px-4 py-3 text-sm font-bold text-[var(--warn)]">
             <Wrench size={16} className="mt-0.5 shrink-0" aria-hidden />
-            O painel está em manutenção. Só o administrador consegue entrar agora.
+            {site?.maintenanceMessage
+              || "O painel está em manutenção. Só o administrador consegue entrar agora."}
           </p>
         )}
         <section className="card mt-4 p-5">
@@ -6383,6 +6385,12 @@ const AUDIT_LABELS: Record<string, string> = {
   ticket_aberto: "Ticket aberto", ticket_resposta: "Ticket respondido",
   ticket_fechado: "Ticket fechado", ticket_reaberto: "Ticket reaberto",
   ticket_assumido: "Ticket assumido", ticket_liberado: "Ticket liberado",
+  ticket_transferido: "Ticket transferido", ticket_atualizado: "Ticket atualizado",
+  ticket_nota_interna: "Nota interna de ticket",
+  ticket_categoria_criada: "Categoria de ticket criada",
+  ticket_categoria_editada: "Categoria de ticket editada",
+  ticket_categoria_excluida: "Categoria de ticket excluída",
+  config_site: "Configurações do site",
 };
 const auditLabel = (action: string) => AUDIT_LABELS[action] ?? action;
 
@@ -6392,21 +6400,27 @@ const auditLabel = (action: string) => AUDIT_LABELS[action] ?? action;
 const SUBSCRIPTION_LABELS: Record<SubscriptionStatus, string> = {
   gratuita: "Gratuita", paga: "Paga", atrasada: "Atrasada",
 };
-const TICKET_CATEGORY_LABELS: Record<TicketCategory, string> = {
+const TICKET_CATEGORY_LABELS: Record<string, string> = {
   geral: "Geral", conta: "Conta", pagamento: "Pagamento",
   tecnico: "Técnico", sugestao: "Sugestão", outro: "Outro",
 };
+const ticketCategoryLabel = (t: { category: string; categoryName: string | null }) =>
+  t.categoryName ?? TICKET_CATEGORY_LABELS[t.category] ?? t.category;
 const TICKET_PRIORITY_LABELS: Record<TicketPriority, string> = {
   baixa: "Baixa", media: "Média", alta: "Alta",
 };
 const ticketStatusLabel = (st: string) =>
-  st === "aberto" ? "Aberto" : st === "em_atendimento" ? "Em atendimento" : "Fechado";
+  st === "aberto" ? "Aberto"
+    : st === "em_atendimento" ? "Em atendimento"
+    : st === "aguardando_usuario" ? "Aguardando usuário" : "Fechado";
 const ticketStatusCls = (st: string) =>
   st === "aberto"
     ? "bg-[var(--amber-soft)] text-[var(--warn)]"
     : st === "em_atendimento"
       ? "bg-[var(--brand-soft)] text-[var(--brand)]"
-      : "bg-[var(--surface-alt)] text-[var(--dim)]";
+      : st === "aguardando_usuario"
+        ? "bg-[var(--surface-alt)] text-[var(--brand)]"
+        : "bg-[var(--surface-alt)] text-[var(--dim)]";
 const priorityCls = (pr: string) =>
   pr === "alta"
     ? "bg-[var(--expense)] text-white"
@@ -6812,6 +6826,7 @@ function CommerceSections({ showNotice }: { showNotice: (m: string) => void }) {
   const [planPrice, setPlanPrice] = useState("");
   const [planFeatures, setPlanFeatures] = useState("");
   const [planActive, setPlanActive] = useState(true);
+  const [planSupport, setPlanSupport] = useState<TicketPriority>("baixa");
   const savePlan = useMutation({
     mutationFn: () => {
       const priceCents = parseMoneyAllowZero(planPrice);
@@ -6819,11 +6834,12 @@ function CommerceSections({ showNotice }: { showNotice: (m: string) => void }) {
       return api.adminPlanSave({
         token, id: planId, name: planName.trim(), priceCents,
         features: planFeatures, active: planActive,
+        supportPriority: planSupport,
       });
     },
     onSuccess: () => {
       setPlanId(null); setPlanName(""); setPlanPrice("");
-      setPlanFeatures(""); setPlanActive(true);
+      setPlanFeatures(""); setPlanActive(true); setPlanSupport("baixa");
       done("Plano salvo.");
     },
     onError: fail,
@@ -6933,8 +6949,9 @@ function CommerceSections({ showNotice }: { showNotice: (m: string) => void }) {
           <h2 className="text-lg font-black tracking-tight">Preços dos planos</h2>
         </div>
         <p className="mt-1 text-sm text-[var(--dim)]">
-          Nome, preço e recursos de cada plano. Sem cobrança real: o plano
-          é ativado por licença ou pelo controle de assinaturas.
+          Nome, preço, recursos e prioridade de suporte de cada plano.
+          A prioridade de suporte entra no cálculo da prioridade dos
+          tickets de quem assina. Sem cobrança real.
         </p>
         <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {plans.map((pl) => (
@@ -6955,7 +6972,8 @@ function CommerceSections({ showNotice }: { showNotice: (m: string) => void }) {
                 ))}
               </ul>
               <p className="num mt-2 text-xs font-bold text-[var(--dim)]">
-                {pl.userCount} usuário(s) neste plano
+                {pl.userCount} usuário(s) neste plano · suporte{" "}
+                {TICKET_PRIORITY_LABELS[pl.supportPriority].toLowerCase()}
               </p>
               <div className="mt-3 flex flex-wrap gap-2">
                 <button type="button" className={ghostCls}
@@ -6964,6 +6982,7 @@ function CommerceSections({ showNotice }: { showNotice: (m: string) => void }) {
                     setPlanPrice(centsToInput(pl.priceCents));
                     setPlanFeatures(pl.features.join("\n"));
                     setPlanActive(pl.active);
+                    setPlanSupport(pl.supportPriority);
                   }}>
                   <Pencil size={13} className="mr-1 inline" />Editar
                 </button>
@@ -7000,6 +7019,14 @@ function CommerceSections({ showNotice }: { showNotice: (m: string) => void }) {
               placeholder={"Tudo do Grátis\nRelatórios e exportação"}
               className={inputCls} />
           </label>
+          <label className={labelCls}>Prioridade de suporte do plano
+            <Dropdown ariaLabel="Prioridade de suporte do plano" value={planSupport}
+              onChange={(v) => setPlanSupport(v as TicketPriority)}
+              className={inputCls}
+              options={(Object.keys(TICKET_PRIORITY_LABELS) as TicketPriority[]).map((pr) => ({
+                value: pr, label: TICKET_PRIORITY_LABELS[pr],
+              }))} />
+          </label>
           <label className="flex cursor-pointer items-center gap-2 text-sm font-black">
             <input type="checkbox" checked={planActive}
               onChange={(e) => setPlanActive(e.target.checked)}
@@ -7011,7 +7038,7 @@ function CommerceSections({ showNotice }: { showNotice: (m: string) => void }) {
               <button type="button" className={ghostCls}
                 onClick={() => {
                   setPlanId(null); setPlanName(""); setPlanPrice("");
-                  setPlanFeatures(""); setPlanActive(true);
+                  setPlanFeatures(""); setPlanActive(true); setPlanSupport("baixa");
                 }}>
                 Cancelar edição
               </button>
@@ -7270,6 +7297,9 @@ function TicketDetailView({ ticketId, isAdmin, showNotice }: {
   const { token, user } = useAuth();
   const queryClient = useQueryClient();
   const [body, setBody] = useState("");
+  const [internal, setInternal] = useState(false);
+  const [resolution, setResolution] = useState("");
+  const [transferTo, setTransferTo] = useState<number | 0>(0);
   const [error, setError] = useState("");
   const detail = useQuery({
     queryKey: ["ticket", ticketId],
@@ -7284,29 +7314,53 @@ function TicketDetailView({ ticketId, isAdmin, showNotice }: {
   };
   const fail = (e: unknown) =>
     setError(e instanceof Error ? e.message : "Não foi possível concluir.");
+  const done = (msg?: string) => () => {
+    setError(""); refresh(); if (msg) showNotice(msg);
+  };
   const reply = useMutation({
-    mutationFn: () => api.ticketReply({ token, ticketId, body: body.trim() }),
-    onSuccess: () => { setBody(""); setError(""); refresh(); },
+    mutationFn: () => api.ticketReply({
+      token, ticketId, body: body.trim(),
+      asAdmin: isAdmin, internal: isAdmin && internal,
+    }),
+    onSuccess: () => { setBody(""); setInternal(false); done()(); },
     onError: fail,
   });
   const close = useMutation({
-    mutationFn: () => api.ticketClose({ token, ticketId }),
-    onSuccess: () => { setError(""); refresh(); showNotice("Ticket fechado."); },
+    mutationFn: () => api.ticketClose({
+      token, ticketId, asAdmin: isAdmin,
+      resolution: resolution.trim() || undefined,
+    }),
+    onSuccess: done("Ticket fechado."),
     onError: fail,
   });
   const reopen = useMutation({
-    mutationFn: () => api.ticketReopen({ token, ticketId }),
-    onSuccess: () => { setError(""); refresh(); showNotice("Ticket reaberto."); },
+    mutationFn: () => api.ticketReopen({ token, ticketId, asAdmin: isAdmin }),
+    onSuccess: done("Ticket reaberto."),
     onError: fail,
   });
   const claim = useMutation({
     mutationFn: () => api.adminTicketClaim({ token, ticketId }),
-    onSuccess: () => { setError(""); refresh(); showNotice("Ticket assumido por você."); },
+    onSuccess: done("Ticket assumido por você."),
     onError: fail,
   });
   const release = useMutation({
     mutationFn: () => api.adminTicketRelease({ token, ticketId }),
-    onSuccess: () => { setError(""); refresh(); showNotice("Ticket liberado para a fila."); },
+    onSuccess: done("Ticket liberado para a fila."),
+    onError: fail,
+  });
+  const transfer = useMutation({
+    mutationFn: () => api.adminTicketTransfer({
+      token, ticketId, toAdminId: transferTo,
+    }),
+    onSuccess: done("Ticket transferido."),
+    onError: fail,
+  });
+  const update = useMutation({
+    mutationFn: (args: {
+      status?: "aberto" | "em_atendimento" | "aguardando_usuario" | "fechado";
+      priority?: TicketPriority; categoryId?: number;
+    }) => api.adminTicketUpdate({ token, ticketId, ...args }),
+    onSuccess: done("Ticket atualizado."),
     onError: fail,
   });
 
@@ -7316,9 +7370,9 @@ function TicketDetailView({ ticketId, isAdmin, showNotice }: {
   }
   const t = detail.data.ticket;
   const mine = t.assignedAdminId === user?.id;
-  const lockedByOther = isAdmin && t.assignedAdminId !== null && !mine
-    && t.userId !== user?.id;
+  const lockedByOther = isAdmin && t.assignedAdminId !== null && !mine;
   const ghostCls = "rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold hover:border-[var(--brand)] disabled:opacity-60";
+  const inputCls = "w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--brand)]";
 
   return (
     <div>
@@ -7328,30 +7382,99 @@ function TicketDetailView({ ticketId, isAdmin, showNotice }: {
           {ticketStatusLabel(t.status)}
         </span>
         <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${priorityCls(t.priority)}`}>
-          {TICKET_PRIORITY_LABELS[t.priority]}
+          prioridade {TICKET_PRIORITY_LABELS[t.priority].toLowerCase()}
         </span>
       </p>
       <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
-        {TICKET_CATEGORY_LABELS[t.category]}
+        {ticketCategoryLabel(t)}
         {t.ownerName ? ` · ${t.ownerName}` : ""}
         {t.ownerUsername ? ` (@${t.ownerUsername})` : ""}
         {t.assignedName ? ` · em atendimento por ${t.assignedName}` : " · aguardando atendimento"}
         {" · aberto em "}{new Date(t.createdAt).toLocaleString("pt-BR")}
+        {t.prioritySource ? <span className="block">Prioridade definida por: {t.prioritySource}</span> : null}
+        {t.resolution ? <span className="block">Resolução: {t.resolution}</span> : null}
       </p>
       {lockedByOther && (
         <p className="mt-2 rounded-lg bg-[var(--amber-soft)] px-3 py-2.5 text-xs font-bold text-[var(--warn)]">
-          Esse ticket está em atendimento por {t.assignedName}. Só quem assumiu responde ou fecha.
+          Esse ticket está em atendimento por {t.assignedName}. Só quem assumiu responde ou fecha — ou transfira abaixo.
         </p>
       )}
+
+      {isAdmin && (
+        <div className="mt-3 grid gap-2 rounded-2xl bg-[var(--surface-alt)] p-3 sm:grid-cols-2 lg:grid-cols-4"
+          aria-label="Opções do ticket (admin)">
+          <label className="block text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">
+            Status
+            <Dropdown ariaLabel="Status do ticket" value={t.status}
+              onChange={(v) => update.mutate({ status: v as typeof t.status })}
+              className={`${inputCls} mt-1`}
+              options={[
+                { value: "aberto", label: "Aberto" },
+                { value: "em_atendimento", label: "Em atendimento" },
+                { value: "aguardando_usuario", label: "Aguardando usuário" },
+                { value: "fechado", label: "Fechado" },
+              ]} />
+          </label>
+          <label className="block text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">
+            Prioridade (admin)
+            <Dropdown ariaLabel="Prioridade do ticket" value={t.priority}
+              onChange={(v) => update.mutate({ priority: v as TicketPriority })}
+              className={`${inputCls} mt-1`}
+              options={(Object.keys(TICKET_PRIORITY_LABELS) as TicketPriority[]).map((pr) => ({
+                value: pr, label: TICKET_PRIORITY_LABELS[pr],
+              }))} />
+          </label>
+          <label className="block text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">
+            Categoria
+            <Dropdown ariaLabel="Categoria do ticket"
+              value={t.categoryId ? String(t.categoryId) : ""}
+              onChange={(v) => update.mutate({ categoryId: Number(v) })}
+              className={`${inputCls} mt-1`}
+              options={detail.data.categories.map((c) => ({
+                value: String(c.id),
+                label: `${c.name}${c.active ? "" : " (desativada)"}`,
+              }))} />
+          </label>
+          <label className="block text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">
+            Transferir para
+            <span className="mt-1 flex gap-1.5">
+              <Dropdown ariaLabel="Transferir ticket para outro admin"
+                value={transferTo ? String(transferTo) : ""}
+                onChange={(v) => setTransferTo(Number(v))}
+                className={`${inputCls} min-w-0 flex-1`}
+                options={[
+                  { value: "", label: "Escolher admin…" },
+                  ...detail.data.admins
+                    .filter((a) => a.id !== t.assignedAdminId)
+                    .map((a) => ({
+                      value: String(a.id),
+                      label: a.username ? `${a.name} (@${a.username})` : a.name,
+                    })),
+                ]} />
+              <button type="button" className={ghostCls}
+                disabled={!transferTo || transfer.isPending || t.status === "fechado"}
+                onClick={() => transfer.mutate()}>
+                Transferir
+              </button>
+            </span>
+          </label>
+        </div>
+      )}
+
       <div className="mt-3 max-h-96 space-y-2 overflow-y-auto overscroll-contain rounded-2xl bg-[var(--surface-alt)] p-3">
         {detail.data.messages.map((m) => {
           const fromAdmin = m.authorRole === "admin";
           return (
             <div key={m.id} className={`flex ${fromAdmin ? "justify-end" : "justify-start"}`}>
-              <div className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm ${fromAdmin ? "bg-[var(--brand)] text-white" : "bg-[var(--surface)]"}`}>
-                <p className={`text-[11px] font-extrabold ${fromAdmin ? "text-white/80" : "text-[var(--dim)]"}`}>
-                  {m.authorName}{m.authorUsername ? ` (@${m.authorUsername})` : ""}
-                  {fromAdmin ? " · suporte" : ""} · {new Date(m.createdAt).toLocaleString("pt-BR")}
+              <div className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm ${m.isInternal
+                ? "border border-dashed border-[var(--warn)] bg-[var(--amber-soft)]"
+                : fromAdmin ? "bg-[var(--brand)] text-white" : "bg-[var(--surface)]"}`}>
+                <p className={`text-[11px] font-extrabold ${fromAdmin && !m.isInternal ? "text-white/85" : "text-[var(--dim)]"}`}>
+                  {fromAdmin
+                    ? `Suporte · ${m.authorName}${m.authorUsername ? ` (@${m.authorUsername})` : ""}`
+                    : `${m.authorName}${m.authorUsername ? ` (@${m.authorUsername})` : ""} · usuário`}
+                  {m.isInternal ? " · nota interna (usuário não vê)" : ""}
+                  {" · "}{new Date(m.createdAt).toLocaleString("pt-BR")}
                 </p>
                 <p className="mt-0.5 whitespace-pre-wrap break-words font-semibold">{m.body}</p>
               </div>
@@ -7363,16 +7486,24 @@ function TicketDetailView({ ticketId, isAdmin, showNotice }: {
       {t.status !== "fechado" ? (
         <form className="mt-3" onSubmit={(e) => { e.preventDefault(); if (body.trim()) reply.mutate(); }}>
           <label className="block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
-            Responder
+            {isAdmin ? "Responder como suporte" : "Responder"}
             <textarea aria-label="Resposta do ticket" value={body} rows={3} maxLength={4000}
               onChange={(e) => setBody(e.target.value)}
               placeholder={isAdmin ? "Resposta do suporte…" : "Escreva sua mensagem…"}
               className="mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold normal-case tracking-normal outline-none focus:border-[var(--brand)]" />
           </label>
+          {isAdmin && (
+            <label className="mt-2 flex cursor-pointer items-center gap-2 text-xs font-extrabold text-[var(--dim)]">
+              <input type="checkbox" checked={internal}
+                onChange={(e) => setInternal(e.target.checked)}
+                aria-label="Nota interna" className="h-4 w-4 accent-[#D97706]" />
+              Nota interna (só admins veem)
+            </label>
+          )}
           <div className="mt-2 flex flex-wrap gap-2">
             <button type="submit" disabled={reply.isPending || !body.trim() || lockedByOther}
               className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent)] px-5 py-2.5 text-sm font-black text-[var(--on-accent)] disabled:opacity-60">
-              <Send size={14} /> {reply.isPending ? "Enviando…" : "Enviar resposta"}
+              <Send size={14} /> {reply.isPending ? "Enviando…" : internal && isAdmin ? "Salvar nota" : "Enviar resposta"}
             </button>
             {isAdmin && !t.assignedAdminId && (
               <button type="button" className={ghostCls} disabled={claim.isPending}
@@ -7386,6 +7517,15 @@ function TicketDetailView({ ticketId, isAdmin, showNotice }: {
                 Liberar para a fila
               </button>
             )}
+          </div>
+          <div className="mt-3 flex flex-wrap items-end gap-2">
+            <label className="min-w-0 flex-1 basis-56 text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
+              Resolução ao fechar (opcional)
+              <input aria-label="Resolução do ticket" value={resolution} maxLength={500}
+                onChange={(e) => setResolution(e.target.value)}
+                placeholder="Ex.: problema corrigido, senha redefinida…"
+                className={`${inputCls} mt-1 normal-case tracking-normal`} />
+            </label>
             <button type="button" className={`${ghostCls} text-[var(--expense)]`}
               disabled={close.isPending || lockedByOther}
               onClick={() => close.mutate()}>
@@ -7424,7 +7564,7 @@ function TicketListItem({ t, showOwner, onOpen }: {
             </span>
           </span>
           <span className="mt-0.5 block break-words text-xs font-semibold text-[var(--dim)]">
-            {TICKET_CATEGORY_LABELS[t.category]}
+            {ticketCategoryLabel(t)}
             {showOwner && t.ownerName
               ? ` · ${t.ownerName}${t.ownerUsername ? ` (@${t.ownerUsername})` : ""}` : ""}
             {t.assignedName ? ` · ${t.assignedName}` : ""}
@@ -7437,20 +7577,27 @@ function TicketListItem({ t, showOwner, onOpen }: {
   );
 }
 
-/* Fila de tickets do admin, com filtros e trava de atendimento. */
 function AdminTicketsSection({ showNotice }: { showNotice: (m: string) => void }) {
   const { token } = useAuth();
-  const [filter, setFilter] = useState<"todos" | "abertos" | "em_atendimento" | "fechados" | "meus">("todos");
+  const queryClient = useQueryClient();
+  const [filter, setFilter] = useState<
+    "todos" | "abertos" | "em_atendimento" | "aguardando_usuario" | "fechados" | "meus"
+  >("todos");
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<number | null>(null);
+  const [catFilter, setCatFilter] = useState<number | 0>(0);
+  const [priFilter, setPriFilter] = useState<string>("");
   const list = useQuery({
-    queryKey: ["admin-tickets", filter, search],
+    queryKey: ["admin-tickets", filter, search, catFilter, priFilter],
     queryFn: () => api.adminTicketList({
       token, filter, query: search.trim() || undefined,
+      categoryId: catFilter || undefined,
+      priority: (priFilter || undefined) as TicketPriority | undefined,
     }),
     refetchInterval: 15_000,
   });
   const counts = list.data?.counts;
+  const categories = list.data?.categories ?? [];
   const chip = (
     value: typeof filter, label: string, n?: number,
   ) => (
@@ -7460,7 +7607,39 @@ function AdminTicketsSection({ showNotice }: { showNotice: (m: string) => void }
       {label}{n !== undefined ? <> · <span className="num">{n}</span></> : null}
     </button>
   );
+  const inputCls = "w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--brand)]";
+
+  /* Categorias configuráveis */
+  const [catId, setCatId] = useState<number | null>(null);
+  const [catName, setCatName] = useState("");
+  const [catDesc, setCatDesc] = useState("");
+  const [catPriority, setCatPriority] = useState<TicketPriority>("media");
+  const [catActive, setCatActive] = useState(true);
+  const [catError, setCatError] = useState("");
+  const refreshCats = () => {
+    queryClient.invalidateQueries({ queryKey: ["admin-tickets"] });
+    queryClient.invalidateQueries({ queryKey: ["ticket-categories"] });
+  };
+  const saveCat = useMutation({
+    mutationFn: () => api.adminTicketCategorySave({
+      token, id: catId, name: catName.trim(), description: catDesc.trim(),
+      basePriority: catPriority, active: catActive,
+    }),
+    onSuccess: () => {
+      setCatError(""); setCatId(null); setCatName(""); setCatDesc("");
+      setCatPriority("media"); setCatActive(true);
+      refreshCats(); showNotice("Categoria de ticket salva.");
+    },
+    onError: (e) => setCatError(e instanceof Error ? e.message : "Não foi possível salvar."),
+  });
+  const deleteCat = useMutation({
+    mutationFn: (id: number) => api.adminTicketCategoryDelete({ token, id }),
+    onSuccess: () => { setCatError(""); refreshCats(); showNotice("Categoria excluída."); },
+    onError: (e) => setCatError(e instanceof Error ? e.message : "Não foi possível excluir."),
+  });
+
   return (
+    <div className="space-y-6">
     <section aria-label="Tickets de suporte" className="card min-w-0 p-4 sm:p-5">
       <div className="flex items-center gap-2">
         <Ticket size={18} className="text-[var(--brand)]" />
@@ -7468,11 +7647,13 @@ function AdminTicketsSection({ showNotice }: { showNotice: (m: string) => void }
       </div>
       <p className="mt-1 text-sm text-[var(--dim)]">
         Fila de atendimento: um admin por ticket — quem assume, responde e fecha.
+        A prioridade vem da categoria × plano do usuário; você pode ajustar no ticket.
       </p>
       <div className="mt-3 flex flex-wrap items-center gap-2">
         {chip("todos", "Todos")}
         {chip("abertos", "Abertos", counts?.aberto)}
         {chip("em_atendimento", "Em atendimento", counts?.emAtendimento)}
+        {chip("aguardando_usuario", "Aguardando usuário", counts?.aguardandoUsuario)}
         {chip("meus", "Meus")}
         {chip("fechados", "Fechados", counts?.fechado)}
         <label className="relative min-w-0 flex-1 basis-44">
@@ -7481,6 +7662,24 @@ function AdminTicketsSection({ showNotice }: { showNotice: (m: string) => void }
             aria-label="Buscar tickets" placeholder="Buscar assunto ou usuário…"
             className="w-full rounded-full border border-[var(--border)] bg-[var(--bg)] py-2.5 pl-9 pr-3 text-sm font-semibold outline-none focus:border-[var(--brand)]" />
         </label>
+      </div>
+      <div className="mt-2 grid gap-2 sm:grid-cols-2">
+        <Dropdown ariaLabel="Filtrar por categoria"
+          value={catFilter ? String(catFilter) : ""}
+          onChange={(v) => setCatFilter(v ? Number(v) : 0)}
+          className={inputCls}
+          options={[
+            { value: "", label: "Todas as categorias" },
+            ...categories.map((c) => ({ value: String(c.id), label: c.name })),
+          ]} />
+        <Dropdown ariaLabel="Filtrar por prioridade" value={priFilter}
+          onChange={setPriFilter} className={inputCls}
+          options={[
+            { value: "", label: "Todas as prioridades" },
+            ...(Object.keys(TICKET_PRIORITY_LABELS) as TicketPriority[]).map((pr) => ({
+              value: pr, label: `Prioridade ${TICKET_PRIORITY_LABELS[pr].toLowerCase()}`,
+            })),
+          ]} />
       </div>
       {selected !== null ? (
         <div className="mt-4">
@@ -7506,10 +7705,108 @@ function AdminTicketsSection({ showNotice }: { showNotice: (m: string) => void }
         </ul>
       )}
     </section>
+
+    <section aria-label="Categorias de ticket" className="card min-w-0 p-4 sm:p-5">
+      <h2 className="text-lg font-black tracking-tight">Categorias de ticket</h2>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        O usuário escolhe a categoria ao abrir o ticket. A prioridade base
+        daqui combina com a prioridade de suporte do plano dele — ele não
+        escolhe prioridade. Desativar esconde a categoria de novos tickets.
+      </p>
+      <ul className="mt-3 divide-y divide-[var(--border)]">
+        {categories.map((c) => (
+          <li key={c.id} className="flex flex-wrap items-center gap-2 py-3">
+            <div className="min-w-0 flex-1">
+              <p className="flex flex-wrap items-center gap-2 text-sm font-black">
+                {c.name}
+                <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${priorityCls(c.basePriority)}`}>
+                  base {TICKET_PRIORITY_LABELS[c.basePriority].toLowerCase()}
+                </span>
+                {!c.active && (
+                  <span className="rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--dim)]">
+                    desativada
+                  </span>
+                )}
+              </p>
+              {c.description && (
+                <p className="text-xs font-semibold text-[var(--dim)]">{c.description}</p>
+              )}
+            </div>
+            <button type="button"
+              className="rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold hover:border-[var(--brand)]"
+              onClick={() => {
+                setCatId(c.id); setCatName(c.name); setCatDesc(c.description);
+                setCatPriority(c.basePriority); setCatActive(c.active);
+              }}>
+              Editar
+            </button>
+            <button type="button" disabled={deleteCat.isPending}
+              className="rounded-full border border-[var(--expense)] px-3.5 py-2 text-xs font-extrabold text-[var(--expense)] disabled:opacity-60"
+              onClick={() => deleteCat.mutate(c.id)}>
+              Excluir
+            </button>
+          </li>
+        ))}
+      </ul>
+      <form className="mt-4 grid gap-3 sm:grid-cols-2"
+        onSubmit={(e) => { e.preventDefault(); saveCat.mutate(); }}>
+        <label className="block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
+          {catId ? "Editar categoria" : "Nova categoria"}
+          <input aria-label="Nome da categoria de ticket" value={catName} maxLength={60}
+            onChange={(e) => setCatName(e.target.value)}
+            placeholder="Ex.: Financeiro" className={`${inputCls} mt-1 normal-case tracking-normal`} />
+        </label>
+        <label className="block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
+          Prioridade base
+          <Dropdown ariaLabel="Prioridade base da categoria" value={catPriority}
+            onChange={(v) => setCatPriority(v as TicketPriority)}
+            className={`${inputCls} mt-1`}
+            options={(Object.keys(TICKET_PRIORITY_LABELS) as TicketPriority[]).map((pr) => ({
+              value: pr, label: TICKET_PRIORITY_LABELS[pr],
+            }))} />
+        </label>
+        <label className="block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)] sm:col-span-2">
+          Descrição (o usuário vê ao escolher)
+          <input aria-label="Descrição da categoria de ticket" value={catDesc} maxLength={200}
+            onChange={(e) => setCatDesc(e.target.value)}
+            placeholder="Ex.: dúvidas sobre assinatura e plano"
+            className={`${inputCls} mt-1 normal-case tracking-normal`} />
+        </label>
+        <label className="flex cursor-pointer items-center gap-2 text-sm font-extrabold">
+          <input type="checkbox" checked={catActive}
+            onChange={(e) => setCatActive(e.target.checked)}
+            aria-label="Categoria ativa" className="h-5 w-5 accent-[#D97706]" />
+          Categoria ativa
+        </label>
+        <div className="flex flex-wrap gap-2 sm:justify-end">
+          {catId && (
+            <button type="button"
+              className="rounded-full border border-[var(--border)] px-4 py-2.5 text-sm font-extrabold"
+              onClick={() => {
+                setCatId(null); setCatName(""); setCatDesc("");
+                setCatPriority("media"); setCatActive(true);
+              }}>
+              Cancelar edição
+            </button>
+          )}
+          <button type="submit" disabled={saveCat.isPending || !catName.trim()}
+            className="rounded-full bg-[var(--accent)] px-5 py-2.5 text-sm font-black text-[var(--on-accent)] disabled:opacity-60">
+            {saveCat.isPending ? "Salvando…" : catId ? "Salvar categoria" : "Criar categoria"}
+          </button>
+        </div>
+      </form>
+      {catError && (
+        <p role="alert" className="mt-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">
+          {catError}
+        </p>
+      )}
+    </section>
+    </div>
   );
 }
 
-/* Suporte do usuário: meus tickets, abrir novo, conversar. */
+/* Suporte do usuário: meus tickets, abrir novo (sem escolher
+   prioridade — ela vem da categoria × plano), conversar. */
 function TicketsModal({ onClose, showNotice }: {
   onClose: () => void; showNotice: (m: string) => void;
 }) {
@@ -7518,8 +7815,7 @@ function TicketsModal({ onClose, showNotice }: {
   const [selected, setSelected] = useState<number | null>(null);
   const [creating, setCreating] = useState(false);
   const [subject, setSubject] = useState("");
-  const [category, setCategory] = useState<TicketCategory>("geral");
-  const [priority, setPriority] = useState<TicketPriority>("media");
+  const [categoryId, setCategoryId] = useState<number | 0>(0);
   const [description, setDescription] = useState("");
   const [error, setError] = useState("");
   const list = useQuery({
@@ -7527,16 +7823,24 @@ function TicketsModal({ onClose, showNotice }: {
     queryFn: () => api.ticketListMine({ token }),
     refetchInterval: 15_000,
   });
+  const cats = useQuery({
+    queryKey: ["ticket-categories"],
+    queryFn: () => api.ticketCategories({ token }),
+  });
+  const categories = cats.data?.categories ?? [];
+  const chosen = categories.find((c) => c.id === categoryId) ?? categories[0];
   const create = useMutation({
     mutationFn: () => api.ticketCreate({
-      token, subject: subject.trim(), category, priority,
-      description: description.trim(),
+      token, subject: subject.trim(),
+      categoryId: chosen?.id, description: description.trim(),
     }),
     onSuccess: (r) => {
       setError(""); setCreating(false);
       setSubject(""); setDescription("");
       queryClient.invalidateQueries({ queryKey: ["tickets"] });
-      showNotice(`Ticket #${r.id} aberto. O suporte responde por aqui.`);
+      showNotice(
+        `Ticket #${r.id} aberto com prioridade ${TICKET_PRIORITY_LABELS[r.priority].toLowerCase()} (categoria × seu plano).`,
+      );
       setSelected(r.id);
     },
     onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível abrir o ticket."),
@@ -7564,24 +7868,27 @@ function TicketsModal({ onClose, showNotice }: {
               placeholder="Ex.: não consigo lançar uma despesa"
               className={inputCls} />
           </label>
-          <div className="grid grid-cols-2 gap-3">
-            <label className={labelCls}>Categoria
-              <Dropdown ariaLabel="Categoria do ticket" value={category}
-                onChange={(v) => setCategory(v as TicketCategory)}
-                className={inputCls}
-                options={(Object.keys(TICKET_CATEGORY_LABELS) as TicketCategory[]).map((c) => ({
-                  value: c, label: TICKET_CATEGORY_LABELS[c],
-                }))} />
-            </label>
-            <label className={labelCls}>Prioridade
-              <Dropdown ariaLabel="Prioridade do ticket" value={priority}
-                onChange={(v) => setPriority(v as TicketPriority)}
-                className={inputCls}
-                options={(Object.keys(TICKET_PRIORITY_LABELS) as TicketPriority[]).map((pr) => ({
-                  value: pr, label: TICKET_PRIORITY_LABELS[pr],
-                }))} />
-            </label>
-          </div>
+          <label className={labelCls}>Categoria
+            <Dropdown ariaLabel="Categoria do ticket"
+              value={chosen ? String(chosen.id) : ""}
+              onChange={(v) => setCategoryId(Number(v))}
+              className={inputCls}
+              options={categories.map((c) => ({
+                value: String(c.id), label: c.name,
+              }))} />
+          </label>
+          {chosen && (
+            <p className="rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-xs font-bold text-[var(--dim)]">
+              {chosen.description ? `${chosen.description}. ` : ""}
+              Prioridade automática:{" "}
+              <span className="text-[var(--text)]">
+                {chosen.derivedPriority
+                  ? TICKET_PRIORITY_LABELS[chosen.derivedPriority].toLowerCase()
+                  : "média"}
+              </span>{" "}
+              — definida pela categoria e pelo seu plano, sem você precisar escolher.
+            </p>
+          )}
           <label className={labelCls}>Descrição
             <textarea aria-label="Descrição do ticket" value={description} rows={5}
               maxLength={4000}
@@ -7591,7 +7898,7 @@ function TicketsModal({ onClose, showNotice }: {
           </label>
           {error && <p role="alert" className="rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
           <div className="flex flex-wrap gap-2">
-            <button type="submit" disabled={create.isPending}
+            <button type="submit" disabled={create.isPending || !chosen}
               className="rounded-full bg-[var(--accent)] px-5 py-2.5 text-sm font-black text-[var(--on-accent)] disabled:opacity-60">
               {create.isPending ? "Abrindo…" : "Abrir ticket"}
             </button>
@@ -7605,7 +7912,8 @@ function TicketsModal({ onClose, showNotice }: {
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <p className="min-w-0 flex-1 text-sm font-semibold text-[var(--dim)]">
-              Fale com o administrador por ticket: dúvida, problema ou sugestão.
+              {cats.data?.supportNotice
+                ?? "Fale com o administrador por ticket: dúvida, problema ou sugestão."}
               {list.data ? ` Você tem ${openCount} de ${list.data.maxOpen} tickets abertos.` : ""}
             </p>
             <button type="button" onClick={() => setCreating(true)}
@@ -7635,21 +7943,28 @@ function TicketsModal({ onClose, showNotice }: {
   );
 }
 
-
 /* Perfil de membro (estilo veja.zip): nome + @nickname, bio e
    visibilidade público/privado. Perfil público de outro membro só
    mostra nome, @, bio, plano e desde quando — sem e-mail e sem
    nenhum dado financeiro. */
+function ProfileAvatar({ name, size = "md" }: { name: string; size?: "md" | "lg" }) {
+  const initials = name.trim().split(/\s+/).slice(0, 2)
+    .map((w) => w[0]?.toUpperCase()).join("");
+  return (
+    <span aria-hidden
+      className={`grid shrink-0 place-items-center rounded-full bg-[var(--brand)] font-black text-white ${size === "lg" ? "h-20 w-20 text-2xl" : "h-12 w-12 text-base"}`}>
+      {initials || "?"}
+    </span>
+  );
+}
+
 function ProfileCard({ name, username, bio, planName, memberSince, badge }: {
   name: string; username: string | null; bio: string | null;
   planName: string | null; memberSince: string; badge?: string;
 }) {
-  const initials = name.trim().split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase()).join("");
   return (
     <div className="flex min-w-0 items-start gap-3 rounded-2xl bg-[var(--surface-alt)] p-4">
-      <span aria-hidden className="grid h-12 w-12 shrink-0 place-items-center rounded-full bg-[var(--brand)] text-base font-black text-white">
-        {initials || "?"}
-      </span>
+      <ProfileAvatar name={name} />
       <div className="min-w-0">
         <p className="flex flex-wrap items-center gap-2 text-sm font-black">
           {name}
@@ -7668,31 +7983,142 @@ function ProfileCard({ name, username, bio, planName, memberSince, badge }: {
   );
 }
 
+/* Página de perfil do membro (estilo veja): tela própria com capa,
+   avatar, nome/@, bio, plano, papel e desde quando é membro.
+   Nunca mostra e-mail nem dados financeiros. */
+function MemberProfilePage({ username, onBack, onEditAccount }: {
+  username: string; onBack: () => void; onEditAccount: () => void;
+}) {
+  const { token } = useAuth();
+  const profile = useQuery({
+    queryKey: ["member-profile", username],
+    queryFn: () => api.getMemberProfile({ token, username }),
+  });
+  const p = profile.data?.profile;
+  return (
+    <div>
+      <button type="button" onClick={onBack}
+        className="mb-3 inline-flex items-center gap-1 text-sm font-extrabold text-[var(--brand)]">
+        <ChevronLeft size={15} /> Voltar aos membros
+      </button>
+      {profile.isPending && (
+        <p className="py-6 text-center text-sm text-[var(--dim)]">Abrindo perfil…</p>
+      )}
+      {profile.error && (
+        <p role="alert" className="rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-sm font-bold text-[var(--expense)]">
+          {profile.error instanceof Error
+            ? profile.error.message : "Perfil não encontrado ou privado."}
+        </p>
+      )}
+      {p && (
+        <article aria-label={`Perfil de ${p.name}`} className="overflow-hidden rounded-3xl border border-[var(--border)]">
+          <div className="hero-panel px-5 pb-5 pt-6">
+            <div className="flex flex-wrap items-end gap-4">
+              <ProfileAvatar name={p.name} size="lg" />
+              <div className="min-w-0 flex-1">
+                <h3 className="break-words text-2xl font-black tracking-tight">{p.name}</h3>
+                {p.username && (
+                  <p className="text-sm font-extrabold opacity-90">@{p.username}</p>
+                )}
+                <p className="mt-2 flex flex-wrap gap-1.5">
+                  {p.isMe && (
+                    <span className="rounded-full bg-black/25 px-2.5 py-1 text-[11px] font-extrabold">você</span>
+                  )}
+                  <span className="rounded-full bg-black/25 px-2.5 py-1 text-[11px] font-extrabold">
+                    {p.visibility === "publico" ? "perfil público" : "perfil privado"}
+                  </span>
+                  {p.role === "admin" && (
+                    <span className="rounded-full bg-black/25 px-2.5 py-1 text-[11px] font-extrabold">
+                      administrador
+                    </span>
+                  )}
+                  {p.planName && (
+                    <span className="rounded-full bg-black/25 px-2.5 py-1 text-[11px] font-extrabold">
+                      plano {p.planName}
+                    </span>
+                  )}
+                </p>
+              </div>
+            </div>
+          </div>
+          <div className="space-y-4 bg-[var(--surface)] px-5 py-5">
+            <div>
+              <h4 className="text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">Sobre</h4>
+              <p className="mt-1 break-words text-sm font-semibold">
+                {p.bio || "Este membro ainda não escreveu uma bio."}
+              </p>
+            </div>
+            <dl className="grid gap-3 sm:grid-cols-3">
+              <div className="rounded-2xl bg-[var(--surface-alt)] px-4 py-3">
+                <dt className="text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">Membro desde</dt>
+                <dd className="mt-0.5 text-sm font-black">
+                  {new Date(p.memberSince).toLocaleDateString("pt-BR")}
+                </dd>
+              </div>
+              <div className="rounded-2xl bg-[var(--surface-alt)] px-4 py-3">
+                <dt className="text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">Plano</dt>
+                <dd className="mt-0.5 text-sm font-black">{p.planName ?? "Sem plano"}</dd>
+              </div>
+              <div className="rounded-2xl bg-[var(--surface-alt)] px-4 py-3">
+                <dt className="text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">Visibilidade</dt>
+                <dd className="mt-0.5 text-sm font-black">
+                  {p.visibility === "publico" ? "Público" : "Privado"}
+                </dd>
+              </div>
+            </dl>
+            <p className="text-xs font-semibold text-[var(--dim)]">
+              Perfil de membro mostra só nome, @, bio e plano.
+              E-mail e dados financeiros nunca aparecem aqui.
+            </p>
+            {p.isMe && (
+              <button type="button" onClick={onEditAccount}
+                className="rounded-full border border-[var(--border)] px-4 py-2 text-sm font-extrabold hover:border-[var(--brand)]">
+                Editar perfil e visibilidade
+              </button>
+            )}
+          </div>
+        </article>
+      )}
+    </div>
+  );
+}
+
 function ProfileModal({ onClose, showNotice, onEditAccount }: {
   onClose: () => void; showNotice: (m: string) => void; onEditAccount: () => void;
 }) {
   const { token, user } = useAuth();
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
-  const [error, setError] = useState("");
   const members = useQuery({
     queryKey: ["public-members", query],
     queryFn: () => api.listPublicMembers({ token, query: query || undefined }),
   });
-  const profile = useQuery({
-    queryKey: ["member-profile", selected],
-    queryFn: () => api.getMemberProfile({ token, username: selected! }),
-    enabled: Boolean(selected),
-  });
   const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--brand)]";
+  // Deduplicação também no cliente: um card por @, sempre.
+  const seen = new Set<string>();
+  const uniqueMembers = (members.data?.members ?? []).filter((m) => {
+    const key = (m.username ?? m.name).toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
   return (
-    <Modal title="Meu perfil e membros" onClose={onClose} wide>
+    <Modal title={selected ? "Perfil do membro" : "Meu perfil e membros"}
+      onClose={onClose} wide>
+      {selected ? (
+        <MemberProfilePage username={selected}
+          onBack={() => setSelected(null)} onEditAccount={onEditAccount} />
+      ) : (
       <div className="space-y-5">
         {user && (
           <div className="space-y-2">
-            <ProfileCard name={user.name} username={user.username} bio={user.bio}
-              planName={null} memberSince={user.memberSince}
-              badge={user.profileVisibility === "publico" ? "perfil público" : "perfil privado"} />
+            <button type="button" className="w-full text-left"
+              disabled={!user.username}
+              onClick={() => user.username && setSelected(user.username)}>
+              <ProfileCard name={user.name} username={user.username} bio={user.bio}
+                planName={null} memberSince={user.memberSince}
+                badge={user.profileVisibility === "publico" ? "perfil público" : "perfil privado"} />
+            </button>
             <p className="text-xs font-semibold text-[var(--dim)]">
               {user.profileVisibility === "publico"
                 ? "Outros membros logados veem seu nome, @, bio e plano. Nada financeiro, nunca."
@@ -7708,42 +8134,28 @@ function ProfileModal({ onClose, showNotice, onEditAccount }: {
         <div>
           <label className="block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
             Buscar membro público (nome ou @)
-            <input value={query} onChange={(e) => { setQuery(e.target.value); setSelected(null); }}
+            <input value={query} onChange={(e) => setQuery(e.target.value)}
               placeholder="ex.: @gustavo" className={inputCls} />
           </label>
           {members.isPending && <p className="py-4 text-sm text-[var(--dim)]">Carregando membros…</p>}
-          {members.data && members.data.members.length === 0 && (
+          {members.data && uniqueMembers.length === 0 && (
             <p className="py-4 text-sm font-semibold text-[var(--dim)]">
               Nenhum membro com perfil público{query ? " para essa busca" : " ainda"}.
             </p>
           )}
           <ul className="mt-3 space-y-2">
-            {members.data?.members.map((m) => (
+            {uniqueMembers.map((m) => (
               <li key={m.username ?? m.name}>
                 <button type="button" className="w-full text-left"
-                  onClick={() => { setError(""); setSelected(m.username); }}>
+                  onClick={() => m.username && setSelected(m.username)}>
                   <ProfileCard {...m} badge={m.username === user?.username ? "você" : undefined} />
                 </button>
               </li>
             ))}
           </ul>
-          {profile.isPending && selected && (
-            <p className="py-3 text-sm text-[var(--dim)]">Abrindo perfil…</p>
-          )}
-          {profile.error && (
-            <p role="alert" className="mt-3 rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-sm font-bold text-[var(--expense)]">
-              {profile.error instanceof Error ? profile.error.message : "Perfil não encontrado ou privado."}
-            </p>
-          )}
-          {profile.data && (
-            <div className="mt-3">
-              <ProfileCard {...profile.data.profile}
-                badge={profile.data.profile.isMe ? "você" : "perfil público"} />
-            </div>
-          )}
-          {error && <p role="alert" className="mt-2 text-sm font-bold text-[var(--expense)]">{error}</p>}
         </div>
       </div>
+      )}
     </Modal>
   );
 }
@@ -7967,6 +8379,91 @@ function MyPlanModal({ onClose, showNotice }: {
   );
 }
 
+/* Configurações do site (estilo veja, adaptado): nome, descrição,
+   mensagem de manutenção, aviso de suporte e limite de tickets
+   abertos por conta. Persistido no servidor e aplicado na tela de
+   entrada, na manutenção e nas regras de ticket. */
+function SiteSettingsSection({ site, showNotice }: {
+  site: SiteSettingsOut; showNotice: (m: string) => void;
+}) {
+  const { token } = useAuth();
+  const queryClient = useQueryClient();
+  const [form, setForm] = useState<SiteSettingsOut>(site);
+  const [error, setError] = useState("");
+  useEffect(() => { setForm(site); }, [site]);
+  const save = useMutation({
+    mutationFn: () => api.adminSiteSettingsSave({ token, ...form }),
+    onSuccess: () => {
+      setError("");
+      queryClient.invalidateQueries({ queryKey: ["admin"] });
+      queryClient.invalidateQueries({ queryKey: ["auth"] });
+      showNotice("Configurações do site salvas e aplicadas.");
+    },
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível salvar."),
+  });
+  const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--brand)]";
+  const labelCls = "block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]";
+  const set = (patch: Partial<SiteSettingsOut>) =>
+    setForm((f) => ({ ...f, ...patch }));
+  return (
+    <section aria-label="Configurações do site" className="card min-w-0 p-4 sm:p-5">
+      <div className="flex items-center gap-2">
+        <Wrench size={18} className="text-[var(--brand)]" />
+        <h2 className="text-lg font-black tracking-tight">Configurações do site</h2>
+      </div>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Nome e descrição aparecem na tela de entrada; a mensagem de
+        manutenção aparece para quem não é admin; o aviso de suporte
+        aparece na central de tickets.
+      </p>
+      <form className="mt-4 grid gap-3 sm:grid-cols-2"
+        onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
+        <label className={labelCls}>Nome do site
+          <input aria-label="Nome do site" value={form.siteName} maxLength={60}
+            onChange={(e) => set({ siteName: e.target.value })}
+            className={`${inputCls} normal-case tracking-normal`} />
+        </label>
+        <label className={labelCls}>Descrição do site
+          <input aria-label="Descrição do site" value={form.siteDescription} maxLength={160}
+            onChange={(e) => set({ siteDescription: e.target.value })}
+            className={`${inputCls} normal-case tracking-normal`} />
+        </label>
+        <label className={`${labelCls} sm:col-span-2`}>Mensagem de manutenção
+          <textarea aria-label="Mensagem de manutenção" value={form.maintenanceMessage}
+            rows={2} maxLength={300}
+            onChange={(e) => set({ maintenanceMessage: e.target.value })}
+            className={`${inputCls} normal-case tracking-normal`} />
+        </label>
+        <label className={`${labelCls} sm:col-span-2`}>Aviso na central de suporte
+          <textarea aria-label="Aviso de suporte" value={form.supportNotice}
+            rows={2} maxLength={300}
+            onChange={(e) => set({ supportNotice: e.target.value })}
+            className={`${inputCls} normal-case tracking-normal`} />
+        </label>
+        <label className={labelCls}>Tickets abertos por conta (máx.)
+          <input aria-label="Limite de tickets abertos por conta" type="number"
+            min={1} max={50} inputMode="numeric" value={form.maxOpenTickets}
+            onChange={(e) => set({
+              maxOpenTickets: Math.max(1, Math.min(50, Number(e.target.value) || 1)),
+            })}
+            className={`${inputCls} num w-28 normal-case tracking-normal`} />
+        </label>
+        <div className="flex items-end sm:justify-end">
+          <button type="submit" disabled={save.isPending || !form.siteName.trim()}
+            className="rounded-full bg-[var(--accent)] px-5 py-2.5 text-sm font-black text-[var(--on-accent)] disabled:opacity-60">
+            {save.isPending ? "Salvando…" : "Salvar configurações"}
+          </button>
+        </div>
+      </form>
+      {error && (
+        <p role="alert" className="mt-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}
+
 function AdminPanel({ section, showNotice }: { section: AdminSection; showNotice: (m: string) => void }) {
   const { token, user } = useAuth();
   const queryClient = useQueryClient();
@@ -8117,6 +8614,8 @@ function AdminPanel({ section, showNotice }: { section: AdminSection; showNotice
           </span>
         </label>
       </section>
+
+      <SiteSettingsSection site={data.site} showNotice={showNotice} />
 
       <StatsSection />
       </>)}
@@ -8275,6 +8774,10 @@ export function App() {
     enabled: !unknownPath,
   });
 
+  useEffect(() => {
+    if (auth.data?.site?.siteName) document.title = auth.data.site.siteName;
+  }, [auth.data?.site?.siteName]);
+
   const onAuthed = () => {
     try { localStorage.removeItem(TOKEN_KEY); } catch { /* ok */ }
     setToken("sessao");
@@ -8318,9 +8821,9 @@ export function App() {
     return <ErrorScreen kind="carregamento" onRetry={() => auth.refetch()} />;
   }
 
-  const { user, isFirstSetup, canRegister, publicViewEnabled, maintenanceEnabled } = auth.data;
+  const { user, isFirstSetup, canRegister, publicViewEnabled, maintenanceEnabled, site } = auth.data;
   if (isFirstSetup) {
-    return <AuthScreen isFirstSetup canRegister={canRegister} onAuthed={onAuthed} />;
+    return <AuthScreen isFirstSetup canRegister={canRegister} onAuthed={onAuthed} site={site} />;
   }
 
   // Modo manutenção: usuário comum logado vê só a tela de manutenção
@@ -8331,14 +8834,13 @@ export function App() {
         <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col justify-center px-4 py-10">
           <section className="hero-panel overflow-hidden rounded-[calc(var(--radius)+8px)] px-6 py-7 shadow-lg">
             <p className="inline-flex items-center gap-2 text-xs font-extrabold uppercase tracking-[0.16em] opacity-80">
-              <Wrench size={15} aria-hidden /> Painel Financeiro
+              <Wrench size={15} aria-hidden /> {site.siteName}
             </p>
             <h1 className="mt-2 text-3xl font-black leading-tight tracking-tight">
               Em manutenção.
             </h1>
             <p className="mt-2 text-sm opacity-90">
-              Estamos fazendo ajustes no painel. Seus dados estão guardados —
-              tente de novo daqui a pouco.
+              {site.maintenanceMessage}
             </p>
           </section>
           <button type="button" onClick={logout}
@@ -8356,7 +8858,7 @@ export function App() {
   if (!user && (!publicViewEnabled || maintenanceEnabled)) {
     return (
       <AuthScreen isFirstSetup={false} canRegister={canRegister}
-        onAuthed={onAuthed} maintenance={maintenanceEnabled} />
+        onAuthed={onAuthed} maintenance={maintenanceEnabled} site={site} />
     );
   }
 
@@ -8370,6 +8872,7 @@ export function App() {
         token: sessionToken,
         user,
         canRegister,
+        site,
         logout,
         requireLogin: () => setLoginOpen(true),
       }}

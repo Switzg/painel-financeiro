@@ -31,11 +31,18 @@ export type UserOut = {
 export type MemberProfileOut = {
   name: string; username: string | null; bio: string | null;
   planName: string | null; memberSince: string;
+  role?: Role; visibility?: ProfileVisibility;
+  isMe?: boolean; subscriptionStatus?: SubscriptionStatus | null;
+};
+export type SiteSettingsOut = {
+  siteName: string; siteDescription: string; maintenanceMessage: string;
+  supportNotice: string; maxOpenTickets: number;
 };
 
 export type PlanOut = {
   id: number; name: string; priceCents: number;
   features: string[]; active: boolean;
+  supportPriority: TicketPriority;
 };
 export type CouponOut = {
   id: number; code: string; percent: number;
@@ -51,13 +58,21 @@ export type LicenseOut = {
   redeemedByUsername: string | null;
   redeemedAt: string | null; createdAt: string;
 };
-export type TicketCategory =
-  | "geral" | "conta" | "pagamento" | "tecnico" | "sugestao" | "outro";
+export type TicketCategory = string;
 export type TicketPriority = "baixa" | "media" | "alta";
-export type TicketStatus = "aberto" | "em_atendimento" | "fechado";
+export type TicketStatus =
+  | "aberto" | "em_atendimento" | "aguardando_usuario" | "fechado";
+export type TicketCategoryOut = {
+  id: number; slug: string; name: string; description: string;
+  basePriority: TicketPriority; active: boolean; sort: number;
+  derivedPriority?: TicketPriority;
+};
 export type TicketOut = {
   id: number; userId: number; subject: string;
-  category: TicketCategory; priority: TicketPriority; status: TicketStatus;
+  category: TicketCategory; categoryId: number | null;
+  categoryName: string | null;
+  priority: TicketPriority; prioritySource: string | null;
+  resolution: string | null; status: TicketStatus;
   assignedAdminId: number | null; assignedName: string | null;
   ownerName: string | null; ownerEmail: string | null;
   ownerUsername: string | null;
@@ -66,6 +81,7 @@ export type TicketOut = {
 export type TicketMessageOut = {
   id: number; authorUserId: number; authorName: string;
   authorUsername: string | null; authorRole: Role;
+  isInternal: boolean;
   body: string; createdAt: string;
 };
 
@@ -429,6 +445,7 @@ export interface Actions {
     result: {
       user: UserOut | null; isFirstSetup: boolean; canRegister: boolean;
       publicViewEnabled: boolean; maintenanceEnabled: boolean;
+      site: SiteSettingsOut;
     };
   };
   register: {
@@ -592,7 +609,12 @@ export interface Actions {
       publicMaskValues: boolean;
       publicViewEnabled: boolean;
       maintenanceEnabled: boolean;
+      site: SiteSettingsOut;
     };
+  };
+  adminSiteSettingsSave: {
+    args: { token: string } & SiteSettingsOut;
+    result: { ok: boolean; site: SiteSettingsOut };
   };
   adminUpdateRegistration: {
     args: { token: string; registrationOpen: boolean; maxUsers: number };
@@ -648,7 +670,7 @@ export interface Actions {
   adminPlanSave: {
     args: {
       token: string; id?: number | null; name: string;
-      priceCents: number; features: string; active: boolean;
+      priceCents: number; features: string; active: boolean; supportPriority: TicketPriority;
     };
     result: { ok: boolean; id: number };
   };
@@ -711,12 +733,16 @@ export interface Actions {
       priceCents: number | null; discountedPriceCents: number | null;
     };
   };
+  ticketCategories: {
+    args: { token: string };
+    result: { categories: TicketCategoryOut[]; supportNotice: string };
+  };
   ticketCreate: {
     args: {
-      token: string; subject: string; category: TicketCategory;
-      priority: TicketPriority; description: string;
+      token: string; subject: string; categoryId?: number;
+      category?: string; description: string;
     };
-    result: { ok: boolean; id: number };
+    result: { ok: boolean; id: number; priority: TicketPriority; prioritySource: string };
   };
   ticketListMine: {
     args: { token: string };
@@ -724,29 +750,46 @@ export interface Actions {
   };
   ticketGet: {
     args: { token: string; ticketId: number };
-    result: { ticket: TicketOut; messages: TicketMessageOut[] };
+    result: {
+      ticket: TicketOut; messages: TicketMessageOut[];
+      admins: { id: number; name: string; username: string | null }[];
+      categories: TicketCategoryOut[];
+    };
   };
   ticketReply: {
-    args: { token: string; ticketId: number; body: string };
+    args: {
+      token: string; ticketId: number; body: string;
+      asAdmin?: boolean; internal?: boolean;
+    };
     result: { ok: boolean };
   };
   ticketClose: {
-    args: { token: string; ticketId: number };
+    args: {
+      token: string; ticketId: number;
+      resolution?: string; asAdmin?: boolean;
+    };
     result: { ok: boolean };
   };
   ticketReopen: {
-    args: { token: string; ticketId: number };
+    args: {
+      token: string; ticketId: number;
+      message?: string; asAdmin?: boolean;
+    };
     result: { ok: boolean };
   };
   adminTicketList: {
     args: {
       token: string;
-      filter?: "todos" | "abertos" | "em_atendimento" | "fechados" | "meus";
-      query?: string;
+      filter?: "todos" | "abertos" | "em_atendimento" | "aguardando_usuario" | "fechados" | "meus";
+      query?: string; categoryId?: number; priority?: TicketPriority;
     };
     result: {
       tickets: TicketOut[];
-      counts: { aberto: number; emAtendimento: number; fechado: number };
+      counts: {
+        aberto: number; emAtendimento: number;
+        aguardandoUsuario: number; fechado: number;
+      };
+      categories: TicketCategoryOut[];
     };
   };
   adminTicketClaim: {
@@ -755,6 +798,31 @@ export interface Actions {
   };
   adminTicketRelease: {
     args: { token: string; ticketId: number };
+    result: { ok: boolean };
+  };
+  adminTicketTransfer: {
+    args: {
+      token: string; ticketId: number; toAdminId: number; reason?: string;
+    };
+    result: { ok: boolean };
+  };
+  adminTicketUpdate: {
+    args: {
+      token: string; ticketId: number;
+      status?: TicketStatus; priority?: TicketPriority; categoryId?: number;
+    };
+    result: { ok: boolean };
+  };
+  adminTicketCategorySave: {
+    args: {
+      token: string; id?: number | null; name: string;
+      description: string; basePriority: TicketPriority;
+      active: boolean; sort?: number;
+    };
+    result: { ok: boolean; id: number };
+  };
+  adminTicketCategoryDelete: {
+    args: { token: string; id: number };
     result: { ok: boolean };
   };
   backupStatus: { args: { token: string }; result: BackupStatusOut };
