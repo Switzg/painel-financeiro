@@ -2317,10 +2317,11 @@ async function notifyAdmins(exceptUserId: number, opts: NotifyOpts) {
   } catch { /* notificação não derruba a ação */ }
 }
 
-/** Comunicado/notícia para todo mundo (menos o autor), respeitando a
+/** Comunicado/notícia para todo mundo (inclusive o autor — senão, com
+    uma conta só, o aviso não chega a ninguém e parece quebrado), respeitando a
     preferência indicada. Devolve quantas notificações foram criadas. */
 async function notifyEveryoneExcept(
-  exceptUserId: number, pref: NotifyPref, opts: NotifyOpts,
+  _authorId: number, pref: NotifyPref, opts: NotifyOpts,
 ): Promise<number> {
   const res = await exec(
     `INSERT INTO notifications
@@ -2328,10 +2329,10 @@ async function notifyEveryoneExcept(
      SELECT u.id, ?, ?, ?, ?, ?, NULL, ?
      FROM users u
      LEFT JOIN user_preferences p ON p.user_id = u.id
-     WHERE u.id <> ? AND u.suspended = 0
+     WHERE u.suspended = 0
        AND coalesce(p.${NOTIFY_PREF_COLUMN[pref]}, 1) = 1`,
     [opts.type, opts.title.slice(0, 160), opts.message.slice(0, 1000),
-     opts.linkKind ?? null, opts.linkId ?? null, Date.now(), exceptUserId],
+     opts.linkKind ?? null, opts.linkId ?? null, Date.now()],
   );
   return Number(res.rowsAffected ?? 0);
 }
@@ -6974,7 +6975,7 @@ export const actions: Record<string, Handler> = {
     },
   ),
 
-  /* Comunicado do admin para todos (menos ele), respeitando quem
+  /* Comunicado do admin para todos (inclusive ele), respeitando quem
      desligou "comunicados" nas preferências. */
   adminBroadcast: defineAction(
     z.object({
