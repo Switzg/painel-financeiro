@@ -90,9 +90,27 @@ function safeEqual(a: string, b: string): boolean {
   return ba.length === bb.length && timingSafeEqual(ba, bb);
 }
 
+// Rate limit global por IP (janela de 1 min). Memória da instância:
+// serverless pode ter várias, então é uma barreira contra flood,
+// somada aos limites persistentes de login/2FA/registro no banco.
+const hits = new Map<string, number[]>();
+function rateLimited(ip: string): boolean {
+  const now = Date.now();
+  const list = (hits.get(ip) ?? []).filter((t) => now - t < 60_000);
+  list.push(now);
+  hits.set(ip, list);
+  if (hits.size > 5000) hits.clear();
+  return list.length > 240;
+}
+
 export default async function handler(req: Req, res: Res) {
   res.setHeader("cache-control", "no-store");
   res.setHeader("x-content-type-options", "nosniff");
+  if (rateLimited(clientIp(req))) {
+    res.setHeader("retry-after", "60");
+    res.status(429).json({ error: "Muitas requisições. Aguarde um minuto e tente de novo." });
+    return;
+  }
   if (req.method !== "POST") {
     res.status(405).json({ error: "Método não permitido." });
     return;
