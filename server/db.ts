@@ -48,7 +48,13 @@ const SCHEMA_STATEMENTS = [
     user_id INTEGER NOT NULL REFERENCES users(id),
     token_hash TEXT NOT NULL UNIQUE,
     expires_at INTEGER NOT NULL,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    -- Lista de sessões ativas: rótulo aproximado do aparelho/navegador
+    -- (derivado do User-Agent), último uso e hash do IP (nunca o IP
+    -- em texto puro). Sessões antigas ficam sem rótulo.
+    device_label TEXT,
+    ip_hash TEXT,
+    last_seen_at INTEGER
   )`,
   `CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)`,
   `CREATE TABLE IF NOT EXISTS app_settings (
@@ -206,6 +212,66 @@ const SCHEMA_STATEMENTS = [
     created_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_login_challenges_user ON login_challenges(user_id)`,
+  // Eventos de login para o alerta "novo acesso" dentro do painel:
+  // cada entrada (senha, 2FA, passkey, registro) vira um evento que o
+  // dono confirma com "fui eu" ou usa para revogar as outras sessões.
+  `CREATE TABLE IF NOT EXISTS login_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    session_id INTEGER,
+    method TEXT NOT NULL,
+    device_label TEXT,
+    ip_hash TEXT,
+    created_at INTEGER NOT NULL,
+    acknowledged_at INTEGER
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_login_events_user ON login_events(user_id, acknowledged_at, created_at)`,
+  // Códigos de recuperação da conta (esqueci a senha, sem e-mail):
+  // gerados na área logada, uso único, só o SHA-256 no banco.
+  `CREATE TABLE IF NOT EXISTS account_recovery_codes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    code_hash TEXT NOT NULL,
+    used_at INTEGER,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_account_recovery_user ON account_recovery_codes(user_id, used_at)`,
+  // Registro de ações relevantes (login, 2FA, backup, usuários,
+  // configurações, passkeys, senha): visível no painel admin. Nunca
+  // guarda segredo, senha, código ou token — só o fato e o contexto.
+  `CREATE TABLE IF NOT EXISTS audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor_user_id INTEGER,
+    actor_email TEXT,
+    action TEXT NOT NULL,
+    detail TEXT,
+    ip_hash TEXT,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_audit_log_created ON audit_log(created_at DESC)`,
+  // Passkeys (WebAuthn): só a chave pública fica no servidor; a chave
+  // privada nunca sai do aparelho do dono.
+  `CREATE TABLE IF NOT EXISTS passkey_credentials (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    credential_id TEXT NOT NULL UNIQUE,
+    public_key_jwk TEXT NOT NULL,
+    sign_count INTEGER NOT NULL DEFAULT 0,
+    label TEXT,
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_passkey_user ON passkey_credentials(user_id)`,
+  // Desafios WebAuthn (registro e login): só o SHA-256 do desafio,
+  // uso único, validade de 5 minutos.
+  `CREATE TABLE IF NOT EXISTS webauthn_challenges (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER,
+    purpose TEXT NOT NULL,
+    challenge_hash TEXT NOT NULL UNIQUE,
+    expires_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
 ];
 
 // Colunas acrescentadas depois da primeira versão: em bancos que já
@@ -229,6 +295,10 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: "users", column: "totp_pending_expires_at", definition: "INTEGER" },
   { table: "users", column: "totp_last_counter", definition: "INTEGER" },
   { table: "users", column: "totp_enabled_at", definition: "INTEGER" },
+  // Sessões ativas com aparelho/último uso (schema v6).
+  { table: "sessions", column: "device_label", definition: "TEXT" },
+  { table: "sessions", column: "ip_hash", definition: "TEXT" },
+  { table: "sessions", column: "last_seen_at", definition: "INTEGER" },
 ];
 
 async function addMissingColumns() {
@@ -301,7 +371,7 @@ async function finishSchemaSetup() {
 // maior parte do atraso ao abrir o painel. Com o marcador, a instância
 // fria faz 1 consulta e segue. Ao mudar o schema, suba a versão do
 // marcador para a preparação completa rodar de novo uma vez.
-const SCHEMA_MARKER = "schema_ready_v5";
+const SCHEMA_MARKER = "schema_ready_v6";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {

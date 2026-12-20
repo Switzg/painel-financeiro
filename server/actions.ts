@@ -13,7 +13,10 @@ import {
 //   exportar e o painel admin continuam exigindo sessão válida;
 // - logado, cada conta enxerga apenas os próprios dados;
 // - senhas com PBKDF2-HMAC-SHA256, sessões com token aleatório
-//   (no banco fica só o SHA-256 do token, validade de 30 dias).
+//   (no banco fica só o SHA-256 do token; o token viaja em cookie
+//   httpOnly — ver api/index.ts — com validade de 7 dias renovada
+//   pelo uso; token no corpo ainda é aceito para migrar quem já
+//   estava logado com a versão antiga).
 
 const typeEnum = z.enum(["receita", "despesa"]);
 const statusEnum = z.enum(["pago", "pendente"]);
@@ -81,6 +84,12 @@ const tokenField = z.string({ error: "Sessão inválida. Entre novamente." })
   .min(1, "Sessão inválida. Entre novamente.").max(200);
 const emailField = z.string().trim().toLowerCase().email("Informe um e-mail válido.").max(160);
 const passwordField = z.string().min(8, "A senha precisa de pelo menos 8 caracteres.").max(200);
+// Senhas NOVAS (registro, troca, recuperação): mínimo de 10 e nada de
+// senha óbvia. A senha atual de quem já tem conta não é invalidada —
+// a regra só vale quando uma senha nova é definida.
+const newPasswordField = z.string()
+  .min(10, "A senha precisa de pelo menos 10 caracteres.")
+  .max(200);
 
 const DEFAULT_CATEGORIES: { type: "receita" | "despesa"; name: string; color: string }[] = [
   { type: "receita", name: "Salário", color: "#0F766E" },
@@ -448,7 +457,7 @@ async function count(sql: string, args: (string | number | null)[] = []): Promis
 /* ---------------- Autenticação ---------------- */
 
 const PBKDF2_ITERATIONS = 600_000; // recomendação OWASP p/ PBKDF2-HMAC-SHA256
-const SESSION_DAYS = 30;
+const SESSION_DAYS = 7;
 
 function toBase64(bytes: Uint8Array): string {
   let bin = "";
@@ -510,14 +519,328 @@ async function sha256Hex(text: string): Promise<string> {
   return toHex(new Uint8Array(digest));
 }
 
-async function createSession(userId: number): Promise<string> {
+async function createSession(
+  userId: number, ctx?: ActionContext,
+): Promise<{ token: string; sessionId: number }> {
   const token = toHex(crypto.getRandomValues(new Uint8Array(32)));
   const now = Date.now();
-  await exec(
-    "INSERT INTO sessions (user_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?)",
-    [userId, await sha256Hex(token), now + SESSION_DAYS * 24 * 60 * 60 * 1000, now],
+  const rows = await query(
+    `INSERT INTO sessions
+       (user_id, token_hash, expires_at, created_at, device_label, ip_hash, last_seen_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+    [userId, await sha256Hex(token),
+     now + SESSION_DAYS * 24 * 60 * 60 * 1000, now,
+     ctx ? deviceLabel(ctx.userAgent) : null,
+     ctx ? await ipHash(ctx.ip) : null, now],
+    (r) => num(r.id),
   );
-  return token;
+  return { token, sessionId: rows[0] ?? 0 };
+}
+
+/* ---------------- Segurança da conta (sessões, auditoria, senha) ---- */
+
+/** Rótulo aproximado do aparelho a partir do User-Agent (só para a
+    lista de sessões e o alerta de novo acesso reconhecer o aparelho). */
+function deviceLabel(userAgent: string | undefined): string {
+  const ua = userAgent ?? "";
+  const browser = /Edg\//.test(ua) ? "Edge"
+    : /OPR\/|Opera/.test(ua) ? "Opera"
+    : /Firefox\//.test(ua) ? "Firefox"
+    : /Chrome\//.test(ua) ? "Chrome"
+    : /Safari\//.test(ua) ? "Safari" : "Navegador";
+  const os = /Android/.test(ua) ? "Android"
+    : /iPhone|iPad|iPod/.test(ua) ? "iPhone/iPad"
+    : /Windows/.test(ua) ? "Windows"
+    : /Mac OS X|Macintosh/.test(ua) ? "Mac"
+    : /Linux/.test(ua) ? "Linux" : "aparelho desconhecido";
+  return `${browser} no ${os}`;
+}
+
+/** IP nunca fica em texto puro: só o SHA-256, para reconhecer
+    "mesmo endereço de antes" sem guardar o endereço. */
+async function ipHash(ip: string): Promise<string> {
+  return sha256Hex(`ip:${ip}`);
+}
+
+/** Registro de ação relevante para o painel admin. Nunca recebe
+    segredo, senha, código ou token — só o fato e um detalhe curto.
+    Falha ao registrar nunca quebra a ação principal. */
+async function logAudit(
+  actor: { id: number; email: string } | null,
+  action: string, detail: string | null, ctx?: ActionContext,
+) {
+  try {
+    await exec(
+      "INSERT INTO audit_log (actor_user_id, actor_email, action, detail, ip_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      [actor?.id ?? null, actor?.email ?? null, action,
+       detail ? detail.slice(0, 200) : null,
+       ctx ? await ipHash(ctx.ip) : null, Date.now()],
+    );
+    // Mantém só os últimos ~1000 registros.
+    await exec(
+      "DELETE FROM audit_log WHERE id NOT IN (SELECT id FROM audit_log ORDER BY id DESC LIMIT 1000)",
+    );
+  } catch { /* auditoria é registro, não pode derrubar o login */ }
+}
+
+/** Registra a entrada para o alerta "novo acesso" e na auditoria. */
+async function recordLogin(
+  user: UserRow, sessionId: number, method: string, ctx: ActionContext,
+) {
+  try {
+    await exec(
+      `INSERT INTO login_events
+         (user_id, session_id, method, device_label, ip_hash, created_at, acknowledged_at)
+       VALUES (?, ?, ?, ?, ?, ?, NULL)`,
+      [user.id, sessionId || null, method, deviceLabel(ctx.userAgent),
+       await ipHash(ctx.ip), Date.now()],
+    );
+  } catch { /* idem */ }
+  await logAudit(user, "login", method, ctx);
+}
+
+const COMMON_PASSWORDS = new Set([
+  "1234567890", "12345678", "123456789", "senha123", "senha1234", "password",
+  "password1", "qwerty123", "qwertyuiop", "admin123", "administrador",
+  "painel123", "financeiro", "brasil123", "futebol123", "mudar123",
+  "trocar123", "abc123456", "abcd1234", "1111111111", "0000000000",
+  "123123123", "senha12345", "minhasenha", "deus12345", "amor12345",
+]);
+
+/** Regra de senha nova: 10+ caracteres, nada de senha comum/óbvia,
+    sequência, repetição ou igual ao e-mail/nome. Devolve a mensagem
+    de erro em pt-BR ou null se estiver boa. */
+function strongPasswordError(
+  password: string, email: string, name?: string,
+): string | null {
+  if (password.length < 10) return "A senha precisa de pelo menos 10 caracteres.";
+  const lower = password.toLowerCase();
+  const local = email.split("@")[0]?.toLowerCase() ?? "";
+  if (COMMON_PASSWORDS.has(lower)) {
+    return "Essa senha é muito comum e fácil de adivinhar. Escolha outra, mais longa e só sua.";
+  }
+  if (local.length >= 3 && (lower === local || lower === `${local}123`)) {
+    return "A senha não pode ser o seu e-mail. Escolha outra.";
+  }
+  if (name && lower === name.trim().toLowerCase().replace(/\s+/g, "")) {
+    return "A senha não pode ser o seu nome. Escolha outra.";
+  }
+  if (/^(.)\1+$/.test(password)) {
+    return "Senha só com o mesmo caractere repetido é fraca demais. Escolha outra.";
+  }
+  if (/^(0123456789|1234567890|9876543210|abcdefghij|qwertyuiop)/.test(lower)) {
+    return "Senha em sequência é fácil de adivinhar. Escolha outra.";
+  }
+  return null;
+}
+
+/** Mascara valores monetários numa resposta pública (opção do admin):
+    zera todo número cujo campo é valor/percentual, mantendo contagens,
+    datas e descrições. O visitante vê ••• e o servidor nem envia o
+    valor real. */
+const MASKED_KEY = /cents|receitas|despesas|saldo|amount|aReceber|aPagar|invested|aporte|resgate|delta|usagePct|share|percent|cdi|goal|limit|total(?!Count)|balance|projection|pace/i;
+function maskMoneyValues<T>(value: T): T {
+  if (Array.isArray(value)) return value.map((v) => maskMoneyValues(v)) as T;
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (typeof v === "number" && MASKED_KEY.test(k)) out[k] = 0;
+      else if (k === "detail" && typeof v === "string" && /R\$/.test(v)) {
+        out[k] = "Detalhes disponíveis após entrar.";
+      } else out[k] = maskMoneyValues(v);
+    }
+    return out as T;
+  }
+  return value;
+}
+
+async function publicMaskEnabled(): Promise<boolean> {
+  const row = await queryOne(
+    "SELECT value FROM app_settings WHERE key = 'public_mask_values'", [],
+    (r) => String(r.value),
+  );
+  return row === "1";
+}
+
+/* ---------------- Passkey (WebAuthn) ----------------
+   Login com biometria/PIN do aparelho, sem biblioteca externa:
+   verificação da assinatura com WebCrypto, chave pública guardada
+   como JWK. Formatos aceitos: ES256 (P-256), RS256 e EdDSA — os que
+   navegadores/aparelhos atuais oferecem. A senha (e o 2FA, se
+   ativo) continuam como caminho alternativo. */
+
+function toBase64Url(bytes: Uint8Array): string {
+  return toBase64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function fromBase64Url(s: string): Uint8Array | null {
+  try {
+    const b64 = s.replace(/-/g, "+").replace(/_/g, "/");
+    return fromBase64(b64 + "=".repeat((4 - (b64.length % 4)) % 4));
+  } catch { return null; }
+}
+
+/** Decodificador CBOR mínimo (mapas, textos, bytes, inteiros) — o
+    bastante para ler a chave pública COSE da passkey. */
+function decodeCbor(bytes: Uint8Array, offset = 0): { value: unknown; next: number } {
+  const first = bytes[offset] ?? 0;
+  const major = first >> 5;
+  let arg = first & 0x1f;
+  let pos = offset + 1;
+  if (arg === 24) { arg = bytes[pos] ?? 0; pos += 1; }
+  else if (arg === 25) { arg = ((bytes[pos] ?? 0) << 8) | (bytes[pos + 1] ?? 0); pos += 2; }
+  else if (arg === 26) {
+    arg = ((bytes[pos] ?? 0) * 2 ** 24) + ((bytes[pos + 1] ?? 0) << 16)
+      + ((bytes[pos + 2] ?? 0) << 8) + (bytes[pos + 3] ?? 0);
+    pos += 4;
+  } else if (arg === 27) {
+    let v = 0;
+    for (let i = 0; i < 8; i++) v = v * 256 + (bytes[pos + i] ?? 0);
+    arg = v; pos += 8;
+  } else if (arg > 27) throw new Error("cbor");
+  if (major === 0) return { value: arg, next: pos };
+  if (major === 1) return { value: -1 - arg, next: pos };
+  if (major === 2) return { value: bytes.slice(pos, pos + arg), next: pos + arg };
+  if (major === 3) {
+    return { value: new TextDecoder().decode(bytes.slice(pos, pos + arg)), next: pos + arg };
+  }
+  if (major === 4) {
+    const arr: unknown[] = [];
+    for (let i = 0; i < arg; i++) {
+      const item = decodeCbor(bytes, pos); arr.push(item.value); pos = item.next;
+    }
+    return { value: arr, next: pos };
+  }
+  if (major === 5) {
+    const map = new Map<unknown, unknown>();
+    for (let i = 0; i < arg; i++) {
+      const k = decodeCbor(bytes, pos); pos = k.next;
+      const v = decodeCbor(bytes, pos); pos = v.next;
+      map.set(k.value, v.value);
+    }
+    return { value: map, next: pos };
+  }
+  if (major === 7) {
+    if (arg === 20) return { value: false, next: pos };
+    if (arg === 21) return { value: true, next: pos };
+    if (arg === 22 || arg === 23) return { value: null, next: pos };
+  }
+  throw new Error("cbor");
+}
+
+/** Converte a chave pública COSE para JWK (ES256/RS256/EdDSA). */
+function coseToJwk(cose: Map<unknown, unknown>): JsonWebKey | null {
+  const kty = cose.get(1);
+  const alg = cose.get(3);
+  const b64 = (v: unknown) => (v instanceof Uint8Array ? toBase64Url(v) : null);
+  if (kty === 2 && alg === -7) { // EC2 P-256
+    const x = b64(cose.get(-2)); const y = b64(cose.get(-3));
+    if (!x || !y) return null;
+    return { kty: "EC", crv: "P-256", x, y };
+  }
+  if (kty === 3 && alg === -257) { // RSA
+    const n = b64(cose.get(-1)); const e = b64(cose.get(-2));
+    if (!n || !e) return null;
+    return { kty: "RSA", n, e };
+  }
+  if (kty === 1 && alg === -8) { // OKP Ed25519
+    const x = b64(cose.get(-2));
+    if (!x) return null;
+    return { kty: "OKP", crv: "Ed25519", x };
+  }
+  return null;
+}
+
+function jwkVerifyParams(jwk: JsonWebKey): { importAlg: AlgorithmIdentifier | RsaHashedImportParams | EcKeyImportParams; verifyAlg: AlgorithmIdentifier | EcdsaParams | RsaPssParams } | null {
+  if (jwk.kty === "EC") {
+    return {
+      importAlg: { name: "ECDSA", namedCurve: "P-256" },
+      verifyAlg: { name: "ECDSA", hash: "SHA-256" },
+    };
+  }
+  if (jwk.kty === "RSA") {
+    return {
+      importAlg: { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+      verifyAlg: { name: "RSASSA-PKCS1-v1_5" },
+    };
+  }
+  if (jwk.kty === "OKP") {
+    return { importAlg: { name: "Ed25519" }, verifyAlg: { name: "Ed25519" } };
+  }
+  return null;
+}
+
+/** RP ID da passkey: o domínio do site (sem porta). Em produção é o
+    domínio vercel.app; a passkey fica amarrada a ele. */
+function rpIdOf(ctx: ActionContext): string {
+  return (ctx.host ?? "localhost").split(":")[0]?.toLowerCase() || "localhost";
+}
+
+async function newWebauthnChallenge(
+  userId: number | null, purpose: "registro" | "login",
+): Promise<string> {
+  const challenge = toBase64Url(crypto.getRandomValues(new Uint8Array(32)));
+  const now = Date.now();
+  await exec("DELETE FROM webauthn_challenges WHERE expires_at < ?", [now]);
+  await exec(
+    "INSERT INTO webauthn_challenges (user_id, purpose, challenge_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
+    [userId, purpose, await sha256Hex(challenge), now + 5 * 60 * 1000, now],
+  );
+  return challenge;
+}
+
+/** Consome o desafio (uso único) e confere o clientDataJSON: tipo,
+    desafio e origem batendo com o domínio. Devolve o desafio usado. */
+async function consumeWebauthnChallenge(
+  purpose: "registro" | "login",
+  clientDataB64: string, ctx: ActionContext,
+): Promise<{ userId: number | null } | null> {
+  const raw = fromBase64Url(clientDataB64);
+  if (!raw) return null;
+  let clientData: { type?: string; challenge?: string; origin?: string };
+  try {
+    clientData = JSON.parse(new TextDecoder().decode(raw)) as typeof clientData;
+  } catch { return null; }
+  const expectedType = purpose === "registro" ? "webauthn.create" : "webauthn.get";
+  if (clientData.type !== expectedType || !clientData.challenge) return null;
+  // Origem precisa ser o próprio site (https, ou http só em localhost).
+  try {
+    const origin = new URL(clientData.origin ?? "");
+    const rp = rpIdOf(ctx);
+    const hostOk = origin.hostname === rp || origin.hostname.endsWith(`.${rp}`);
+    const schemeOk = origin.protocol === "https:"
+      || (origin.protocol === "http:" && rp === "localhost");
+    if (!hostOk || !schemeOk) return null;
+  } catch { return null; }
+  const rows = await query(
+    `DELETE FROM webauthn_challenges
+     WHERE challenge_hash = ? AND purpose = ? AND expires_at >= ?
+     RETURNING user_id`,
+    [await sha256Hex(clientData.challenge), purpose, Date.now()],
+    (r) => numOrNull(r.user_id),
+  );
+  if (rows.length === 0) return null;
+  return { userId: rows[0] ?? null };
+}
+
+/** Confere o hash do RP ID e as flags (presença + verificação do
+    usuário/biometria) no authenticatorData. */
+async function checkAuthData(
+  authData: Uint8Array, ctx: ActionContext,
+): Promise<{ signCount: number; rest: Uint8Array } | null> {
+  if (authData.length < 37) return null;
+  const rpHash = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(rpIdOf(ctx))),
+  );
+  let diff = 0;
+  for (let i = 0; i < 32; i++) diff |= (authData[i] ?? 0) ^ (rpHash[i] ?? 0);
+  if (diff !== 0) return null;
+  const flags = authData[32] ?? 0;
+  const userPresent = (flags & 0x01) !== 0;
+  const userVerified = (flags & 0x04) !== 0;
+  if (!userPresent || !userVerified) return null;
+  const signCount = ((authData[33] ?? 0) * 2 ** 24) + ((authData[34] ?? 0) << 16)
+    + ((authData[35] ?? 0) << 8) + (authData[36] ?? 0);
+  return { signCount, rest: authData.slice(37) };
 }
 
 /* ---------------- 2FA (TOTP) ----------------
@@ -648,7 +971,14 @@ const groupSecret = (secret: string) => secret.replace(/(.{4})/g, "$1 ").trim();
 /* Limite de tentativas: falhas de login por e-mail e por IP, e
    registros por IP, guardados no banco (instâncias serverless não
    compartilham memória). Janela de 15 min no login, 1 h no registro. */
-type ActionContext = { ip: string };
+type ActionContext = {
+  ip: string;
+  userAgent?: string;
+  /** Host da requisição (para o RP ID da passkey). */
+  host?: string;
+  /** Token da sessão vindo do cookie httpOnly (api/index.ts). */
+  sessionToken?: string;
+};
 async function countRecentAttempts(key: string, windowMs: number): Promise<number> {
   const cutoff = Date.now() - windowMs;
   await exec("DELETE FROM login_attempts WHERE key = ? AND created_at < ?", [key, Date.now() - 24 * 60 * 60 * 1000]);
@@ -669,22 +999,38 @@ async function userFromToken(token: string | undefined): Promise<UserRow | null>
   // Sessão + usuário numa consulta só (cada ida ao banco custa dezenas
   // de ms; antes eram duas em sequência em toda ação autenticada).
   const row = await queryOne(
-    `SELECT s.id AS session_id, s.expires_at AS session_expires_at, u.*
+    `SELECT s.id AS session_id, s.expires_at AS session_expires_at,
+            s.last_seen_at AS session_last_seen_at, u.*
      FROM sessions s JOIN users u ON u.id = s.user_id
      WHERE s.token_hash = ?`,
     [await sha256Hex(token)],
     (r) => ({
       sessionId: num(r.session_id),
       expiresAt: num(r.session_expires_at),
+      lastSeenAt: numOrNull(r.session_last_seen_at),
       user: toUserRow(r),
     }),
   );
   if (!row) return null;
-  if (row.expiresAt < Date.now()) {
+  const now = Date.now();
+  if (row.expiresAt < now) {
     await exec("DELETE FROM sessions WHERE id = ?", [row.sessionId]);
     return null;
   }
   if (row.user.suspended) return null;
+  // Sessão de 7 dias com renovação pelo uso: quem usa o painel não é
+  // deslogado; quem some por 7 dias precisa entrar de novo. Renova no
+  // máximo uma vez por dia e marca o último uso (a cada 5 min), para
+  // não escrever no banco em toda requisição.
+  const dayMs = 24 * 60 * 60 * 1000;
+  if (row.expiresAt - now < (SESSION_DAYS - 1) * dayMs) {
+    await exec(
+      "UPDATE sessions SET expires_at = ?, last_seen_at = ? WHERE id = ?",
+      [now + SESSION_DAYS * dayMs, now, row.sessionId],
+    );
+  } else if (!row.lastSeenAt || now - row.lastSeenAt > 5 * 60 * 1000) {
+    await exec("UPDATE sessions SET last_seen_at = ? WHERE id = ?", [now, row.sessionId]);
+  }
   return row.user;
 }
 
@@ -1618,9 +1964,11 @@ export const actions: Record<string, Handler> = {
     z.object({
       name: z.string().trim().min(2, "Informe seu nome.").max(80),
       email: emailField,
-      password: passwordField,
+      password: newPasswordField,
     }),
     async (args, ctx) => {
+      const weak = strongPasswordError(args.password, args.email, args.name);
+      if (weak) throw new Error(weak);
       const registerKey = `register:ip:${ctx.ip}`;
       if ((await countRecentAttempts(registerKey, 60 * 60 * 1000)) >= 10) {
         throw new Error("Muitas tentativas de registro. Aguarde um pouco e tente de novo.");
@@ -1674,7 +2022,9 @@ export const actions: Record<string, Handler> = {
         await exec("UPDATE caixinhas SET user_id = ? WHERE user_id IS NULL", [inserted.id]);
       }
       await ensureDefaults(inserted.id);
-      const token = await createSession(inserted.id);
+      const { token, sessionId } = await createSession(inserted.id, ctx);
+      await logAudit(inserted, "registro", inserted.role, ctx);
+      await recordLogin(inserted, sessionId, "registro", ctx);
       return { token, user: toUserOut(inserted) };
     },
   ),
@@ -1701,6 +2051,7 @@ export const actions: Record<string, Handler> = {
       );
       if (!user || !passwordOk) {
         await Promise.all([recordAttempt(emailKey), recordAttempt(ipKey)]);
+        if (user) await logAudit(user, "login_falhou", "senha incorreta", ctx);
         throw new Error("E-mail ou senha incorretos.");
       }
       if (user.suspended) throw new Error("Esta conta está suspensa. Fale com o administrador.");
@@ -1726,7 +2077,8 @@ export const actions: Record<string, Handler> = {
       }
       await clearAttempts(emailKey);
       await exec("DELETE FROM sessions WHERE expires_at < ?", [Date.now()]);
-      const token = await createSession(user.id);
+      const { token, sessionId } = await createSession(user.id, ctx);
+      await recordLogin(user, sessionId, "senha", ctx);
       return { requiresTotp: false as const, token, user: toUserOut(user) };
     },
   ),
@@ -1797,7 +2149,8 @@ export const actions: Record<string, Handler> = {
         clearAttempts(emailKey), clearAttempts(totpEmailKey),
       ]);
       await exec("DELETE FROM sessions WHERE expires_at < ?", [Date.now()]);
-      const token = await createSession(user.id);
+      const { token, sessionId } = await createSession(user.id, ctx);
+      await recordLogin(user, sessionId, "senha + 2FA", ctx);
       return { token, user: toUserOut(user) };
     },
   ),
@@ -1862,7 +2215,7 @@ export const actions: Record<string, Handler> = {
       token: tokenField,
       code: z.string().trim().min(1, "Informe o código de 6 dígitos.").max(20),
     }),
-    async (args) => {
+    async (args, ctx) => {
       const user = await requireUser(args.token);
       if (user.totpEnabled) throw new Error("A verificação em duas etapas já está ativa nesta conta.");
       if (!user.totpPendingSecret || !user.totpPendingExpiresAt
@@ -1882,6 +2235,7 @@ export const actions: Record<string, Handler> = {
         [counter, now, user.id],
       );
       const recoveryCodes = await issueRecoveryCodes(user.id);
+      await logAudit(user, "2fa_ativado", null, ctx);
       return { ok: true, recoveryCodes };
     },
   ),
@@ -1892,7 +2246,7 @@ export const actions: Record<string, Handler> = {
       password: z.string().min(1, "Informe sua senha.").max(200),
       code: z.string().trim().min(1, "Informe o código.").max(40),
     }),
-    async (args) => {
+    async (args, ctx) => {
       const user = await requireUser(args.token);
       if (!user.totpEnabled || !user.totpSecret) {
         throw new Error("A verificação em duas etapas não está ativa nesta conta.");
@@ -1920,7 +2274,496 @@ export const actions: Record<string, Handler> = {
           args: [user.id, await sha256Hex(args.token)],
         },
       ], "write");
+      await logAudit(user, "2fa_desativado", null, ctx);
       return { ok: true };
+    },
+  ),
+
+  /* ---------- Sessões ativas e alerta de novo acesso ----------
+     Lista os aparelhos logados (rótulo aproximado, criado/último
+     uso), permite revogar um ou todos os outros, e mostra os
+     acessos recentes ainda não confirmados pelo dono. */
+
+  listSessions: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const currentHash = await sha256Hex(args.token);
+      const rows = await query(
+        `SELECT id, token_hash, device_label, created_at, last_seen_at, expires_at
+         FROM sessions WHERE user_id = ? AND expires_at >= ?
+         ORDER BY coalesce(last_seen_at, created_at) DESC`,
+        [user.id, Date.now()],
+        (r) => ({
+          id: num(r.id),
+          current: String(r.token_hash) === currentHash,
+          deviceLabel: r.device_label ? String(r.device_label) : "Aparelho desconhecido",
+          createdAt: new Date(num(r.created_at)).toISOString(),
+          lastSeenAt: r.last_seen_at
+            ? new Date(num(r.last_seen_at)).toISOString() : null,
+          expiresAt: new Date(num(r.expires_at)).toISOString(),
+        }),
+      );
+      return { sessions: rows };
+    },
+  ),
+
+  revokeSession: defineAction(
+    z.object({ token: tokenField, sessionId: z.number().int().positive() }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      const rows = await query(
+        "DELETE FROM sessions WHERE id = ? AND user_id = ? RETURNING id",
+        [args.sessionId, user.id], (r) => num(r.id),
+      );
+      if (rows.length === 0) throw new Error("Sessão não encontrada.");
+      await logAudit(user, "sessao_revogada", `sessão ${args.sessionId}`, ctx);
+      return { ok: true };
+    },
+  ),
+
+  revokeOtherSessions: defineAction(
+    z.object({ token: tokenField }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      const rows = await query(
+        "DELETE FROM sessions WHERE user_id = ? AND token_hash <> ? RETURNING id",
+        [user.id, await sha256Hex(args.token)], (r) => num(r.id),
+      );
+      await logAudit(user, "sessoes_revogadas", `${rows.length} outra(s) sessão(ões)`, ctx);
+      return { ok: true, revoked: rows.length };
+    },
+  ),
+
+  loginAlerts: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const current = await queryOne(
+        "SELECT id FROM sessions WHERE token_hash = ?",
+        [await sha256Hex(args.token)], (r) => num(r.id),
+      );
+      const rows = await query(
+        `SELECT id, session_id, method, device_label, created_at
+         FROM login_events
+         WHERE user_id = ? AND acknowledged_at IS NULL
+           AND (session_id IS NULL OR session_id <> ?)
+         ORDER BY created_at DESC LIMIT 10`,
+        [user.id, current ?? -1],
+        (r) => ({
+          id: num(r.id),
+          method: String(r.method),
+          deviceLabel: r.device_label ? String(r.device_label) : "Aparelho desconhecido",
+          createdAt: new Date(num(r.created_at)).toISOString(),
+        }),
+      );
+      return { alerts: rows };
+    },
+  ),
+
+  ackLoginAlerts: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      await exec(
+        "UPDATE login_events SET acknowledged_at = ? WHERE user_id = ? AND acknowledged_at IS NULL",
+        [Date.now(), user.id],
+      );
+      return { ok: true };
+    },
+  ),
+
+  /* ---------- Senha: troca e recuperação sem e-mail ----------
+     Trocar exige a senha atual. Recuperar (esqueci a senha) usa um
+     código de recuperação da conta gerado antes, na área logada:
+     uso único, só o hash no banco. Sem serviço de e-mail pago, é o
+     caminho gratuito viável — quem nunca gerou o código e perdeu a
+     senha depende do administrador (que pode suspender/reativar,
+     mas não lê a senha de ninguém). Se o 2FA estiver ativo, a
+     recuperação pede também o código do autenticador/recuperação
+     do 2FA. Depois de recuperar, todas as sessões caem. */
+
+  changePassword: defineAction(
+    z.object({
+      token: tokenField,
+      currentPassword: z.string().min(1, "Informe a senha atual.").max(200),
+      newPassword: newPasswordField,
+    }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      if (!(await verifyPassword(args.currentPassword, user.passwordHash))) {
+        throw new Error("Senha atual incorreta.");
+      }
+      const weak = strongPasswordError(args.newPassword, user.email, user.name);
+      if (weak) throw new Error(weak);
+      await exec("UPDATE users SET password_hash = ? WHERE id = ?",
+        [await hashPassword(args.newPassword), user.id]);
+      await exec(
+        "DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?",
+        [user.id, await sha256Hex(args.token)],
+      );
+      await logAudit(user, "senha_trocada", null, ctx);
+      return { ok: true };
+    },
+  ),
+
+  accountRecoveryStatus: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const remaining = await count(
+        "SELECT count(*) AS n FROM account_recovery_codes WHERE user_id = ? AND used_at IS NULL",
+        [user.id],
+      );
+      return { codesRemaining: remaining };
+    },
+  ),
+
+  generateAccountRecoveryCodes: defineAction(
+    z.object({
+      token: tokenField,
+      password: z.string().min(1, "Informe sua senha.").max(200),
+    }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      if (!(await verifyPassword(args.password, user.passwordHash))) {
+        throw new Error("Senha incorreta.");
+      }
+      const codes = Array.from({ length: 5 }, newRecoveryCode);
+      const now = Date.now();
+      const writes: { sql: string; args: (string | number)[] }[] = [
+        { sql: "DELETE FROM account_recovery_codes WHERE user_id = ?", args: [user.id] },
+      ];
+      for (const code of codes) {
+        writes.push({
+          sql: "INSERT INTO account_recovery_codes (user_id, code_hash, used_at, created_at) VALUES (?, ?, NULL, ?)",
+          args: [user.id, await sha256Hex(normalizeRecoveryCode(code)), now],
+        });
+      }
+      await db().batch(writes, "write");
+      await logAudit(user, "codigos_recuperacao_conta", "gerados (5)", ctx);
+      return { codes };
+    },
+  ),
+
+  resetPasswordWithRecovery: defineAction(
+    z.object({
+      email: emailField,
+      code: z.string().trim().min(1, "Informe o código de recuperação da conta.").max(40),
+      newPassword: newPasswordField,
+      totpCode: z.string().trim().max(40).optional(),
+    }),
+    async (args, ctx) => {
+      const generic = "Não foi possível recuperar. Confira e-mail, código e tente de novo.";
+      const emailKey = `recover:email:${args.email}`;
+      const ipKey = `recover:ip:${ctx.ip}`;
+      const [emailFails, ipFails] = await Promise.all([
+        countRecentAttempts(emailKey, 15 * 60 * 1000),
+        countRecentAttempts(ipKey, 15 * 60 * 1000),
+      ]);
+      if (emailFails >= 5 || ipFails >= 20) {
+        throw new Error("Muitas tentativas. Aguarde 15 minutos e tente de novo.");
+      }
+      const weak = strongPasswordError(args.newPassword, args.email);
+      if (weak) throw new Error(weak);
+      const user = await queryOne(
+        "SELECT * FROM users WHERE email = ?", [args.email], toUserRow,
+      );
+      const normalized = normalizeRecoveryCode(args.code);
+      let codeOk = false;
+      if (user && normalized.length === 12) {
+        const rows = await query(
+          "SELECT id FROM account_recovery_codes WHERE user_id = ? AND code_hash = ? AND used_at IS NULL",
+          [user.id, await sha256Hex(normalized)], (r) => num(r.id),
+        );
+        codeOk = rows.length > 0;
+      }
+      if (!user || !codeOk || user.suspended) {
+        await Promise.all([recordAttempt(emailKey), recordAttempt(ipKey)]);
+        if (user) await logAudit(user, "recuperacao_falhou", null, ctx);
+        throw new Error(generic);
+      }
+      // 2FA ativo continua valendo na recuperação.
+      if (user.totpEnabled && user.totpSecret) {
+        const totp = (args.totpCode ?? "").trim();
+        const counter = totp
+          ? await verifyTotpCode(user.totpSecret, totp, user.totpLastCounter)
+          : null;
+        const recoveryOk = counter === null && totp
+          ? await consumeRecoveryCode(user.id, totp) : false;
+        if (counter === null && !recoveryOk) {
+          await Promise.all([recordAttempt(emailKey), recordAttempt(ipKey)]);
+          throw new Error(
+            "Esta conta tem verificação em duas etapas: informe também o código do autenticador (ou um código de recuperação do 2FA).",
+          );
+        }
+        if (counter !== null) {
+          await exec("UPDATE users SET totp_last_counter = ? WHERE id = ?",
+            [counter, user.id]);
+        }
+      }
+      await exec(
+        "UPDATE account_recovery_codes SET used_at = ? WHERE user_id = ? AND code_hash = ? AND used_at IS NULL",
+        [Date.now(), user.id, await sha256Hex(normalized)],
+      );
+      await exec("UPDATE users SET password_hash = ? WHERE id = ?",
+        [await hashPassword(args.newPassword), user.id]);
+      await db().batch([
+        { sql: "DELETE FROM sessions WHERE user_id = ?", args: [user.id] },
+        { sql: "DELETE FROM login_challenges WHERE user_id = ?", args: [user.id] },
+      ], "write");
+      await clearAttempts(emailKey);
+      await logAudit(user, "senha_recuperada", "código de recuperação da conta", ctx);
+      return { ok: true };
+    },
+  ),
+
+  /* ---------- Passkey (WebAuthn) ----------
+     Registrar exige sessão; entrar com passkey dispensa a senha,
+     mas se o 2FA estiver ativo ele continua sendo pedido depois.
+     Desafios de uso único com 5 minutos; só a chave pública fica
+     guardada. A passkey vale para este domínio (RP ID). */
+
+  passkeyList: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const rows = await query(
+        `SELECT id, label, created_at, last_used_at FROM passkey_credentials
+         WHERE user_id = ? ORDER BY id ASC`,
+        [user.id],
+        (r) => ({
+          id: num(r.id),
+          label: r.label ? String(r.label) : "Passkey",
+          createdAt: new Date(num(r.created_at)).toISOString(),
+          lastUsedAt: r.last_used_at
+            ? new Date(num(r.last_used_at)).toISOString() : null,
+        }),
+      );
+      return { passkeys: rows };
+    },
+  ),
+
+  passkeyRegisterOptions: defineAction(
+    z.object({ token: tokenField }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      const challenge = await newWebauthnChallenge(user.id, "registro");
+      const existing = await query(
+        "SELECT credential_id FROM passkey_credentials WHERE user_id = ?",
+        [user.id], (r) => String(r.credential_id),
+      );
+      return {
+        challenge,
+        rpId: rpIdOf(ctx),
+        userId: toBase64Url(new TextEncoder().encode(String(user.id))),
+        userName: user.email,
+        userDisplayName: user.name,
+        excludeCredentialIds: existing,
+      };
+    },
+  ),
+
+  passkeyRegister: defineAction(
+    z.object({
+      token: tokenField,
+      credentialId: z.string().min(1).max(500),
+      clientDataJSON: z.string().min(1).max(4000),
+      attestationObject: z.string().min(1).max(20000),
+      label: z.string().trim().max(60).optional(),
+    }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      const consumed = await consumeWebauthnChallenge("registro", args.clientDataJSON, ctx);
+      if (!consumed || consumed.userId !== user.id) {
+        throw new Error("O registro da passkey expirou. Tente de novo.");
+      }
+      const attRaw = fromBase64Url(args.attestationObject);
+      if (!attRaw) throw new Error("Passkey inválida. Tente de novo.");
+      let attestation: Map<unknown, unknown>;
+      try {
+        const decoded = decodeCbor(attRaw).value;
+        if (!(decoded instanceof Map)) throw new Error("cbor");
+        attestation = decoded;
+      } catch { throw new Error("Passkey inválida. Tente de novo."); }
+      const authData = attestation.get("authData");
+      if (!(authData instanceof Uint8Array)) {
+        throw new Error("Passkey inválida. Tente de novo.");
+      }
+      const checked = await checkAuthData(authData, ctx);
+      if (!checked) throw new Error("Passkey inválida para este site. Tente de novo.");
+      // Dados da credencial atestada: AAGUID (16) + tamanho do ID (2)
+      // + ID + chave pública COSE.
+      const rest = checked.rest;
+      if (rest.length < 18) throw new Error("Passkey inválida. Tente de novo.");
+      const credIdLen = ((rest[16] ?? 0) << 8) | (rest[17] ?? 0);
+      const credId = rest.slice(18, 18 + credIdLen);
+      if (toBase64Url(credId) !== args.credentialId) {
+        throw new Error("Passkey inválida. Tente de novo.");
+      }
+      let jwk: JsonWebKey | null = null;
+      try {
+        const cose = decodeCbor(rest, 18 + credIdLen).value;
+        if (cose instanceof Map) jwk = coseToJwk(cose);
+      } catch { jwk = null; }
+      if (!jwk) {
+        throw new Error("Este aparelho ofereceu um tipo de passkey que o painel ainda não aceita. Use a senha e o 2FA.");
+      }
+      try {
+        await exec(
+          `INSERT INTO passkey_credentials
+             (user_id, credential_id, public_key_jwk, sign_count, label, created_at, last_used_at)
+           VALUES (?, ?, ?, ?, ?, ?, NULL)`,
+          [user.id, args.credentialId, JSON.stringify(jwk), checked.signCount,
+           args.label?.trim() || deviceLabel(ctx.userAgent), Date.now()],
+        );
+      } catch (err) {
+        if (err instanceof Error && /unique|constraint/i.test(err.message)) {
+          throw new Error("Esta passkey já está registrada.");
+        }
+        throw err;
+      }
+      await logAudit(user, "passkey_registrada", deviceLabel(ctx.userAgent), ctx);
+      return { ok: true };
+    },
+  ),
+
+  passkeyRemove: defineAction(
+    z.object({ token: tokenField, passkeyId: z.number().int().positive() }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      const rows = await query(
+        "DELETE FROM passkey_credentials WHERE id = ? AND user_id = ? RETURNING id",
+        [args.passkeyId, user.id], (r) => num(r.id),
+      );
+      if (rows.length === 0) throw new Error("Passkey não encontrada.");
+      await logAudit(user, "passkey_removida", `passkey ${args.passkeyId}`, ctx);
+      return { ok: true };
+    },
+  ),
+
+  passkeyLoginOptions: defineAction(
+    z.object({}),
+    async (_args, ctx) => {
+      const challenge = await newWebauthnChallenge(null, "login");
+      return { challenge, rpId: rpIdOf(ctx) };
+    },
+  ),
+
+  passkeyLogin: defineAction(
+    z.object({
+      credentialId: z.string().min(1).max(500),
+      clientDataJSON: z.string().min(1).max(4000),
+      authenticatorData: z.string().min(1).max(4000),
+      signature: z.string().min(1).max(4000),
+    }),
+    async (args, ctx) => {
+      const invalid = "Não foi possível entrar com a passkey. Use e-mail e senha.";
+      const ipKey = `passkey:ip:${ctx.ip}`;
+      if ((await countRecentAttempts(ipKey, 15 * 60 * 1000)) >= 20) {
+        throw new Error("Muitas tentativas. Aguarde 15 minutos e tente de novo.");
+      }
+      const consumed = await consumeWebauthnChallenge("login", args.clientDataJSON, ctx);
+      const cred = await queryOne(
+        `SELECT p.id AS cred_id, p.public_key_jwk, p.sign_count, u.*
+         FROM passkey_credentials p JOIN users u ON u.id = p.user_id
+         WHERE p.credential_id = ?`,
+        [args.credentialId],
+        (r) => ({
+          credId: num(r.cred_id),
+          jwk: String(r.public_key_jwk),
+          signCount: num(r.sign_count),
+          user: toUserRow(r),
+        }),
+      );
+      const authData = fromBase64Url(args.authenticatorData);
+      const signature = fromBase64Url(args.signature);
+      const clientDataRaw = fromBase64Url(args.clientDataJSON);
+      if (!consumed || !cred || !authData || !signature || !clientDataRaw
+        || cred.user.suspended) {
+        await recordAttempt(ipKey);
+        throw new Error(invalid);
+      }
+      const checked = await checkAuthData(authData, ctx);
+      if (!checked) {
+        await recordAttempt(ipKey);
+        throw new Error(invalid);
+      }
+      // Contador que não avança pode ser credencial clonada.
+      if (checked.signCount > 0 && cred.signCount > 0
+        && checked.signCount <= cred.signCount) {
+        await recordAttempt(ipKey);
+        await logAudit(cred.user, "passkey_suspeita", "contador não avançou", ctx);
+        throw new Error(invalid);
+      }
+      let verified = false;
+      try {
+        const jwk = JSON.parse(cred.jwk) as JsonWebKey;
+        const params = jwkVerifyParams(jwk);
+        if (params) {
+          const key = await crypto.subtle.importKey(
+            "jwk", jwk, params.importAlg, false, ["verify"],
+          );
+          const clientHash = new Uint8Array(
+            await crypto.subtle.digest("SHA-256", clientDataRaw.buffer as ArrayBuffer),
+          );
+          const signed = new Uint8Array(authData.length + clientHash.length);
+          signed.set(authData); signed.set(clientHash, authData.length);
+          // ECDSA no WebAuthn assina em DER; o WebCrypto espera r||s.
+          let sigBytes: Uint8Array = signature;
+          if (jwk.kty === "EC") {
+            const der = signature;
+            if (der[0] === 0x30) {
+              let pos = 2;
+              const readInt = (): Uint8Array | null => {
+                if (der[pos] !== 0x02) return null;
+                const len = der[pos + 1] ?? 0;
+                let v = der.slice(pos + 2, pos + 2 + len);
+                pos += 2 + len;
+                while (v.length > 32 && v[0] === 0) v = v.slice(1);
+                if (v.length > 32) return null;
+                const out = new Uint8Array(32);
+                out.set(v, 32 - v.length);
+                return out;
+              };
+              const r = readInt(); const sPart = readInt();
+              if (r && sPart) {
+                sigBytes = new Uint8Array(64);
+                sigBytes.set(r); sigBytes.set(sPart, 32);
+              }
+            }
+          }
+          verified = await crypto.subtle.verify(
+            params.verifyAlg, key,
+            sigBytes.buffer as ArrayBuffer, signed.buffer as ArrayBuffer,
+          );
+        }
+      } catch { verified = false; }
+      if (!verified) {
+        await recordAttempt(ipKey);
+        await logAudit(cred.user, "login_falhou", "passkey inválida", ctx);
+        throw new Error(invalid);
+      }
+      await exec(
+        "UPDATE passkey_credentials SET sign_count = ?, last_used_at = ? WHERE id = ?",
+        [checked.signCount, Date.now(), cred.credId],
+      );
+      const { user } = cred;
+      // 2FA ativo continua sendo pedido depois da passkey.
+      if (user.totpEnabled && user.totpSecret) {
+        await exec("DELETE FROM login_challenges WHERE user_id = ? OR expires_at < ?",
+          [user.id, Date.now()]);
+        const challengeToken = toHex(crypto.getRandomValues(new Uint8Array(32)));
+        const now = Date.now();
+        await exec(
+          "INSERT INTO login_challenges (user_id, token_hash, attempts, expires_at, created_at) VALUES (?, ?, 0, ?, ?)",
+          [user.id, await sha256Hex(challengeToken), now + LOGIN_CHALLENGE_TTL_MS, now],
+        );
+        return { requiresTotp: true as const, challengeToken };
+      }
+      const { token, sessionId } = await createSession(user.id, ctx);
+      await recordLogin(user, sessionId, "passkey", ctx);
+      return { requiresTotp: false as const, token, user: toUserOut(user) };
     },
   ),
 
@@ -1947,6 +2790,7 @@ export const actions: Record<string, Handler> = {
         })),
         registrationOpen: config.registrationOpen,
         maxUsers: config.maxUsers,
+        publicMaskValues: await publicMaskEnabled(),
       };
     },
   ),
@@ -1957,21 +2801,23 @@ export const actions: Record<string, Handler> = {
       registrationOpen: z.boolean(),
       maxUsers: z.number().int().min(1, "O limite precisa ser pelo menos 1.").max(1000),
     }),
-    async (args) => {
-      await requireAdmin(args.token);
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
       const total = await countUsers();
       if (args.maxUsers < total) {
         throw new Error(`Já existem ${total} contas; o limite não pode ser menor que isso.`);
       }
       await setSetting("registration_open", args.registrationOpen ? "1" : "0");
       await setSetting("max_users", String(args.maxUsers));
+      await logAudit(admin, "config_registros",
+        `abertos=${args.registrationOpen ? "sim" : "não"}, limite=${args.maxUsers}`, ctx);
       return { ok: true };
     },
   ),
 
   adminSetUserRole: defineAction(
     z.object({ token: tokenField, userId: z.number().int().positive(), role: roleEnum }),
-    async (args) => {
+    async (args, ctx) => {
       const admin = await requireAdmin(args.token);
       const target = await queryOne("SELECT * FROM users WHERE id = ?", [args.userId], toUserRow);
       if (!target) throw new Error("Usuário não encontrado.");
@@ -1981,13 +2827,14 @@ export const actions: Record<string, Handler> = {
         if (admins <= 1) throw new Error("Precisa existir pelo menos um administrador.");
       }
       await exec("UPDATE users SET role = ? WHERE id = ?", [args.role, args.userId]);
+      await logAudit(admin, "usuario_papel", `${target.email} -> ${args.role}`, ctx);
       return { ok: true };
     },
   ),
 
   adminSetUserSuspended: defineAction(
     z.object({ token: tokenField, userId: z.number().int().positive(), suspended: z.boolean() }),
-    async (args) => {
+    async (args, ctx) => {
       const admin = await requireAdmin(args.token);
       if (args.userId === admin.id) throw new Error("Você não pode suspender a própria conta.");
       const target = await queryOne("SELECT * FROM users WHERE id = ?", [args.userId], toUserRow);
@@ -2000,7 +2847,42 @@ export const actions: Record<string, Handler> = {
         await exec("DELETE FROM sessions WHERE user_id = ?", [args.userId]);
         await exec("DELETE FROM login_challenges WHERE user_id = ?", [args.userId]);
       }
+      await logAudit(admin, args.suspended ? "usuario_suspenso" : "usuario_reativado",
+        target.email, ctx);
       return { ok: true };
+    },
+  ),
+
+
+  /* Registro de ações (auditoria) e máscara da visão pública. */
+  adminAuditLog: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      await requireAdmin(args.token);
+      const rows = await query(
+        `SELECT id, actor_email, action, detail, created_at FROM audit_log
+         ORDER BY id DESC LIMIT 100`,
+        [],
+        (r) => ({
+          id: num(r.id),
+          actorEmail: r.actor_email ? String(r.actor_email) : null,
+          action: String(r.action),
+          detail: r.detail ? String(r.detail) : null,
+          createdAt: new Date(num(r.created_at)).toISOString(),
+        }),
+      );
+      return { entries: rows };
+    },
+  ),
+
+  adminSetPublicMask: defineAction(
+    z.object({ token: tokenField, masked: z.boolean() }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      await setSetting("public_mask_values", args.masked ? "1" : "0");
+      await logAudit(admin, "visao_publica_mascara",
+        args.masked ? "valores mascarados" : "valores visíveis", ctx);
+      return { ok: true, publicMaskValues: args.masked };
     },
   ),
 
@@ -2020,17 +2902,20 @@ export const actions: Record<string, Handler> = {
 
   backupConnectStart: defineAction(
     z.object({ token: tokenField }),
-    async (args) => {
-      await requireAdmin(args.token);
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      await logAudit(admin, "backup_conectar_inicio", null, ctx);
       return startOneDriveConnect();
     },
   ),
 
   backupDisconnect: defineAction(
     z.object({ token: tokenField }),
-    async (args) => {
-      await requireAdmin(args.token);
-      return disconnectOneDrive();
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      const result = await disconnectOneDrive();
+      await logAudit(admin, "backup_desconectado", null, ctx);
+      return result;
     },
   ),
 
@@ -2041,25 +2926,31 @@ export const actions: Record<string, Handler> = {
       currentPassword: z.string().max(200).optional(),
       reset: z.boolean().optional(),
     }),
-    async (args) => {
-      await requireAdmin(args.token);
-      return setBackupPassword(args.password, args.currentPassword, args.reset);
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      const result = await setBackupPassword(args.password, args.currentPassword, args.reset);
+      await logAudit(admin, "backup_senha_definida", args.reset ? "redefinição" : null, ctx);
+      return result;
     },
   ),
 
   backupNow: defineAction(
     z.object({ token: tokenField }),
-    async (args) => {
+    async (args, ctx) => {
       const admin = await requireAdmin(args.token);
-      return runBackup(admin.id, "manual");
+      const result = await runBackup(admin.id, "manual");
+      await logAudit(admin, "backup_manual", result.fileName, ctx);
+      return result;
     },
   ),
 
   backupDownload: defineAction(
     z.object({ token: tokenField }),
-    async (args) => {
+    async (args, ctx) => {
       const admin = await requireAdmin(args.token);
-      return downloadBackup(admin.id);
+      const result = await downloadBackup(admin.id);
+      await logAudit(admin, "backup_baixado", result.fileName, ctx);
+      return result;
     },
   ),
 
@@ -2070,9 +2961,12 @@ export const actions: Record<string, Handler> = {
       password: z.string().min(1, "Informe a senha de backup.").max(200),
       confirm: z.literal(true, { error: "Confirme a restauração para continuar." }),
     }),
-    async (args) => {
+    async (args, ctx) => {
       const admin = await requireAdmin(args.token);
-      return restoreBackup(admin.id, args.fileContent, args.password);
+      const result = await restoreBackup(admin.id, args.fileContent, args.password);
+      await logAudit(admin, "backup_restaurado",
+        `${result.transactions} lançamentos`, ctx);
+      return result;
     },
   ),
 
@@ -3872,12 +4766,38 @@ export const actions: Record<string, Handler> = {
   ),
 };
 
-/** Executa uma ação pelo nome, garantindo o schema antes. */
+/** Executa uma ação pelo nome, garantindo o schema antes. O token da
+    sessão vem do cookie httpOnly (api/index.ts injeta em ctx); um
+    token explícito no corpo continua aceito para migrar sessões da
+    versão antiga (localStorage) sem deslogar ninguém. */
 export async function runAction(
   action: string, args: unknown, ctx: ActionContext = { ip: "desconhecido" },
 ): Promise<unknown> {
   const handler = actions[action];
   if (!handler) throw new Error("Ação desconhecida.");
   await ensureSchema();
-  return handler(args as never, ctx);
+  let finalArgs = args;
+  if (ctx.sessionToken && args && typeof args === "object" && !Array.isArray(args)) {
+    const obj = args as Record<string, unknown>;
+    if (typeof obj.token !== "string" || obj.token.length === 0) {
+      finalArgs = { ...obj, token: ctx.sessionToken };
+    }
+  }
+  const result = await handler(finalArgs as never, ctx);
+  // Máscara da visão pública (opção do admin, padrão desligada): o
+  // visitante recebe os valores zerados do servidor e a tela mostra
+  // •••. Logado, nada muda.
+  if ((action === "getDashboard" || action === "getYearReview"
+      || action === "listCaixinhas")
+    && result && typeof result === "object"
+    && (result as { readOnly?: unknown }).readOnly === true
+    && await publicMaskEnabled()) {
+    return { ...maskMoneyValues(result as Record<string, unknown>), maskedValues: true };
+  }
+  if (result && typeof result === "object"
+    && (action === "getDashboard" || action === "getYearReview"
+      || action === "listCaixinhas")) {
+    return { ...(result as Record<string, unknown>), maskedValues: false };
+  }
+  return result;
 }
