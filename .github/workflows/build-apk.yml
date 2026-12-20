@@ -47,7 +47,7 @@ jobs:
 
       - name: Compilar APK (assinado com a chave de depuração, instalável manualmente)
         working-directory: android-app/android
-        run: ./gradlew assembleDebug --stacktrace
+        run: bash gradlew assembleDebug --stacktrace
 
       - name: Renomear o APK
         run: cp android/app/build/outputs/apk/debug/app-debug.apk painel-financeiro.apk
