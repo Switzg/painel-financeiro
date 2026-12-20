@@ -37,7 +37,8 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - uses: android-actions/setup-android@v3
+      # O runner ubuntu-latest já traz o Android SDK instalado;
+      # o setup-android falhava ao procurar o pacote 'tools'.
 
       - name: Instalar dependências e sincronizar o Capacitor
         run: |
