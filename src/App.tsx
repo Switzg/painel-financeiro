@@ -744,7 +744,7 @@ function MonthSummaryCard({ data, month }: { data: Dashboard; month: string }) {
   const row = "flex items-baseline justify-between gap-2 py-1.5";
   return (
     <section aria-label="Resumo do mês" className="card min-w-0 p-4 sm:p-5">
-      <h2 className="inline-flex items-center gap-2 text-base font-black tracking-tight">
+      <h2 className="inline-flex min-w-0 items-center gap-2 text-base font-black tracking-tight">
         <Sparkles size={17} className="text-[var(--brand)]" /> Resumo de {monthLabel(month).toLowerCase()}
       </h2>
       <dl className="mt-2 divide-y divide-[var(--border)] text-sm">
@@ -812,10 +812,10 @@ function PatrimonyCard({ data }: { data: Dashboard }) {
     ? Math.min(100, Math.max(0, Math.round((p.caixinhasCents / p.totalCents) * 100))) : 0;
   return (
     <section aria-label="Patrimônio total" className="card min-w-0 p-4 sm:p-5">
-      <h2 className="inline-flex items-center gap-2 text-base font-black tracking-tight">
+      <h2 className="inline-flex min-w-0 items-center gap-2 text-base font-black tracking-tight">
         <Landmark size={17} className="text-[var(--brand)]" /> Patrimônio total
       </h2>
-      <p className={`num mt-3 break-words text-4xl font-semibold leading-none tracking-tight ${p.totalCents < 0 ? "text-[var(--expense)]" : ""}`}>
+      <p className={`num mt-3 break-words text-[clamp(1.6rem,9vw,2.25rem)] font-semibold leading-none tracking-tight ${p.totalCents < 0 ? "text-[var(--expense)]" : ""}`}>
         {fmt(p.totalCents)}
       </p>
       <p className="mt-1.5 text-xs font-semibold text-[var(--dim)]">
@@ -901,7 +901,7 @@ function FinancialCalendar({ data, month, onEdit, onDelete, onToggle }: {
     <section aria-label={`Calendário financeiro de ${monthLabel(month)}`}
       className="card mt-4 min-w-0 p-3.5 sm:p-5">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="inline-flex items-center gap-2 text-base font-black tracking-tight">
+        <h2 className="inline-flex min-w-0 items-center gap-2 text-base font-black tracking-tight">
           <CalendarRange size={17} className="text-[var(--brand)]" />
           Calendário de {monthLabel(month).toLowerCase()}
         </h2>
@@ -1093,7 +1093,7 @@ function CardsCard({ data, onChanged, showNotice }: {
           <p className="eyebrow mt-2 text-[var(--warn)]">
             A pagar (aproximado)
           </p>
-          <p className="num mt-1 break-words text-[2rem] font-semibold leading-none tracking-tight">{fmt(inv.approxPayableCents)}</p>
+          <p className="num mt-1 break-words text-[clamp(1.45rem,8vw,2rem)] font-semibold leading-none tracking-tight">{fmt(inv.approxPayableCents)}</p>
           <p className="mt-1.5 text-xs font-semibold text-[var(--dim)]">
             {inv.payableClosed ? "fatura fechada" : "fatura atual"} {fmt(inv.payableTotalCents)}
             {inv.pendingPreviousCents > 0
@@ -1339,7 +1339,7 @@ function SummaryHero({ data, month, onAdd, readOnly = false }: { data: Dashboard
         <div className="flex flex-wrap items-start gap-x-8 gap-y-4">
           <div className="min-w-0">
             <p className="eyebrow opacity-75">Saldo realizado · {monthLabel(month)}</p>
-            <p className={`num mt-2 break-words text-[2.75rem] font-semibold leading-none tracking-tight min-[420px]:text-5xl sm:text-[4.25rem] ${saldo < 0 ? "text-[#fdba74]" : ""}`}>
+            <p className={`num mt-2 break-words text-[clamp(1.9rem,11vw,2.75rem)] font-semibold leading-none tracking-tight min-[420px]:text-5xl sm:text-[4.25rem] ${saldo < 0 ? "text-[#fdba74]" : ""}`}>
               {fmt(saldo)}
             </p>
             <p className="mt-3"><DeltaChip current={saldo} previous={previous.saldo} /></p>
@@ -1955,7 +1955,7 @@ function PaymentMethodCard({ data, month }: { data: Dashboard; month: string }) 
   return (
     <section aria-label="Visão por forma de pagamento" className="card min-w-0 p-4 sm:p-5">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="inline-flex items-center gap-2 text-base font-black tracking-tight">
+        <h2 className="inline-flex min-w-0 items-center gap-2 text-base font-black tracking-tight">
           <Wallet size={17} className="text-[var(--brand)]" /> Por forma de pagamento
         </h2>
         <div className="seg ml-auto flex rounded-full border border-[var(--border)] p-0.5 text-xs font-bold">
@@ -2045,7 +2045,7 @@ function OpenInstallmentsCard({ data }: { data: Dashboard }) {
   return (
     <section aria-label="Parcelamentos abertos" className="card min-w-0 p-4 sm:p-5">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="inline-flex items-center gap-2 text-base font-black tracking-tight">
+        <h2 className="inline-flex min-w-0 items-center gap-2 text-base font-black tracking-tight">
           <Layers size={17} className="text-[var(--brand)]" /> Parcelamentos abertos
         </h2>
         {summary.openCount > 0 && (
@@ -4172,7 +4172,7 @@ function YearReviewPage({ onPickMonth }: { onPickMonth: (month: string) => void 
     <section aria-label="Ano em revista">
       <div className="flex flex-wrap items-center gap-3">
         <div>
-          <h2 className="inline-flex items-center gap-2 text-xl font-black tracking-tight">
+          <h2 className="inline-flex min-w-0 items-center gap-2 text-lg font-black sm:text-xl tracking-tight">
             <CalendarRange size={22} className="text-[var(--brand)]" /> Ano em revista
           </h2>
           <p className="text-sm text-[var(--dim)]">
@@ -4234,7 +4234,7 @@ function YearReviewPage({ onPickMonth }: { onPickMonth: (month: string) => void 
 
           <div className="mt-4 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
             <section aria-label="Melhor e pior mês" className="card min-w-0 p-4 sm:p-5">
-              <h3 className="inline-flex items-center gap-2 text-base font-black tracking-tight">
+              <h3 className="inline-flex min-w-0 items-center gap-2 text-base font-black tracking-tight">
                 <Trophy size={17} className="text-[var(--brand)]" /> Melhor e pior mês
               </h3>
               {data.bestMonth && data.worstMonth ? (
@@ -4256,7 +4256,7 @@ function YearReviewPage({ onPickMonth }: { onPickMonth: (month: string) => void 
             </section>
 
             <section aria-label="Categorias campeãs" className="card min-w-0 p-4 sm:p-5">
-              <h3 className="inline-flex items-center gap-2 text-base font-black tracking-tight">
+              <h3 className="inline-flex min-w-0 items-center gap-2 text-base font-black tracking-tight">
                 <Sparkles size={17} className="text-[var(--brand)]" /> Categorias campeãs
               </h3>
               <div className="mt-3 space-y-3 text-sm">
@@ -4289,7 +4289,7 @@ function YearReviewPage({ onPickMonth }: { onPickMonth: (month: string) => void 
             </section>
 
             <section aria-label="Maior despesa do ano" className="card min-w-0 p-4 sm:p-5 md:col-span-2 xl:col-span-2">
-              <h3 className="inline-flex items-center gap-2 text-base font-black tracking-tight">
+              <h3 className="inline-flex min-w-0 items-center gap-2 text-base font-black tracking-tight">
                 <Receipt size={17} className="text-[var(--brand)]" /> Maior despesa do ano
               </h3>
               {data.biggestExpense ? (
@@ -4689,7 +4689,7 @@ function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => void }) {
     <section aria-label="Caixinhas">
       <div className="flex flex-wrap items-center gap-3">
         <div>
-          <h2 className="inline-flex items-center gap-2 text-xl font-black tracking-tight">
+          <h2 className="inline-flex min-w-0 items-center gap-2 text-lg font-black sm:text-xl tracking-tight">
             <PiggyBank size={22} className="text-[var(--brand)]" /> Caixinhas
           </h2>
           <p className="text-sm text-[var(--dim)]">
@@ -4752,13 +4752,13 @@ function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => void }) {
 
           {data.caixinhas.length > 0 && (
             <section aria-label="Projeção das caixinhas" className="card mt-4 min-w-0 p-4 sm:p-5">
-              <h3 className="inline-flex items-center gap-2 text-base font-black tracking-tight">
+              <h3 className="inline-flex min-w-0 items-center gap-2 text-base font-black tracking-tight">
                 <TrendingUp size={17} className="text-[var(--brand)]" /> Projeção só com rendimento
               </h3>
               <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
                 Sem aportes novos, mantendo o CDI de hoje e o percentual de cada caixinha.
               </p>
-              <div className="mt-3 grid grid-cols-3 gap-2.5 sm:gap-3">
+              <div className="mt-3 grid grid-cols-1 gap-2.5 min-[420px]:grid-cols-3 sm:gap-3">
                 {([
                   ["Em 6 meses", data.projectionTotals.months6Cents],
                   ["Em 12 meses", data.projectionTotals.months12Cents],
@@ -4778,7 +4778,7 @@ function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => void }) {
 
           {data.realYieldTotals && (
             <section aria-label="Rendimento real das caixinhas" className="card mt-4 min-w-0 p-4 sm:p-5">
-              <h3 className="inline-flex items-center gap-2 text-base font-black tracking-tight">
+              <h3 className="inline-flex min-w-0 items-center gap-2 text-base font-black tracking-tight">
                 <TrendingUp size={17} className="text-[var(--brand)]" /> Rendimento real (acima da inflação)
               </h3>
               <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
@@ -5336,13 +5336,13 @@ function BackupSection({ showNotice }: { showNotice: (m: string) => void }) {
             </p>
             <div className="mt-2 flex flex-wrap items-end gap-3">
               {data.passwordSet && (
-                <label className="block min-w-44 flex-1 text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
+                <label className="block min-w-0 flex-1 basis-40 text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
                   Senha atual
                   <input type="password" autoComplete="current-password" value={currentPassword}
                     onChange={(e) => setCurrentPassword(e.target.value)} className={inputCls} />
                 </label>
               )}
-              <label className="block min-w-44 flex-1 text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
+              <label className="block min-w-0 flex-1 basis-40 text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
                 {data.passwordSet ? "Nova senha (mín. 10 caracteres)" : "Senha (mín. 10 caracteres)"}
                 <input type="password" autoComplete="new-password" value={password}
                   onChange={(e) => setPassword(e.target.value)} className={inputCls} />
@@ -5384,7 +5384,7 @@ function BackupSection({ showNotice }: { showNotice: (m: string) => void }) {
               orçamentos, caixinhas e cartões atuais pelos do arquivo.
             </p>
             <div className="mt-2 flex flex-wrap items-end gap-3">
-              <label className="block min-w-52 flex-1 text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
+              <label className="block min-w-0 flex-1 basis-52 text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
                 Arquivo de backup
                 <input type="file" accept=".enc,.json" className={inputCls}
                   onChange={async (e) => {
@@ -5394,7 +5394,7 @@ function BackupSection({ showNotice }: { showNotice: (m: string) => void }) {
                     setRestoreFile({ name: file.name, content: await file.text() });
                   }} />
               </label>
-              <label className="block min-w-44 flex-1 text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
+              <label className="block min-w-0 flex-1 basis-40 text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
                 Senha de backup
                 <input type="password" autoComplete="off" value={restorePassword}
                   onChange={(e) => setRestorePassword(e.target.value)} className={inputCls} />
@@ -6298,12 +6298,12 @@ function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
           ligada, o visitante vê ••• no lugar dos valores (o servidor nem envia
           os números); logado, você vê tudo normal.
         </p>
-        <label className="mt-4 flex w-max cursor-pointer items-center gap-3 rounded-xl bg-[var(--surface-alt)] px-4 py-3">
+        <label className="mt-4 flex w-full max-w-full cursor-pointer items-center gap-3 rounded-xl bg-[var(--surface-alt)] px-4 py-3">
           <input type="checkbox" checked={data.publicMaskValues}
             disabled={setMask.isPending}
             onChange={(e) => setMask.mutate(e.target.checked)}
-            aria-label="Mascarar valores na visão pública" className="h-5 w-5 accent-[#D97706]" />
-          <span className="text-sm font-black">
+            aria-label="Mascarar valores na visão pública" className="h-5 w-5 shrink-0 accent-[#D97706]" />
+          <span className="min-w-0 flex-1 break-words text-sm font-black">
             {data.publicMaskValues ? "Valores mascarados para visitantes" : "Valores visíveis para visitantes"}
             <span className="block text-xs font-semibold text-[var(--dim)]">
               {data.publicMaskValues
