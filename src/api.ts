@@ -377,7 +377,7 @@ export type BackupStatusOut = {
 export interface Actions {
   getAuthState: {
     args: { token?: string };
-    result: { user: UserOut | null; isFirstSetup: boolean; canRegister: boolean };
+    result: { user: UserOut | null; isFirstSetup: boolean; canRegister: boolean; publicViewEnabled: boolean };
   };
   register: {
     args: { name: string; email: string; password: string };
@@ -485,6 +485,10 @@ export interface Actions {
       }[];
     };
   };
+  adminSetPublicView: {
+    args: { token: string; enabled: boolean };
+    result: { ok: boolean; publicViewEnabled: boolean };
+  };
   adminSetPublicMask: {
     args: { token: string; masked: boolean };
     result: { ok: boolean; publicMaskValues: boolean };
@@ -516,6 +520,7 @@ export interface Actions {
       registrationOpen: boolean;
       maxUsers: number;
       publicMaskValues: boolean;
+      publicViewEnabled: boolean;
     };
   };
   adminUpdateRegistration: {
