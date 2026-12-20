@@ -2,8 +2,8 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, type F
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDownRight, ArrowUpRight, Bell, CalendarClock, CalendarRange, Check, ChevronLeft, ChevronRight,
-  Cloud, CreditCard, Download, Eye, EyeOff, FileText, Gauge, Landmark, Lock, LogOut, Pencil, PiggyBank,
-  Layers, Plus, Printer, Receipt, Repeat, Search, Sparkles, Trophy, Zap,
+  Cloud, Copy, CreditCard, Download, Eye, EyeOff, FileText, Gauge, Landmark, Lock, LogOut, Pencil, PiggyBank,
+  Fingerprint, KeyRound, Layers, MonitorSmartphone, Plus, Printer, Receipt, Repeat, Search, Sparkles, Trophy, Zap,
   LayoutGrid, ShieldCheck, SlidersHorizontal, Target, Trash2, TrendingDown, TrendingUp,
   Upload, UserPlus, Users, Wallet, X,
 } from "lucide-react";
@@ -97,13 +97,16 @@ const brl = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" 
    re-renderização da árvore ao alternar. Exportação não usa fmt. */
 let hideValuesFlag = false;
 try { hideValuesFlag = localStorage.getItem("pf-hide-values") === "1"; } catch { /* sem storage */ }
+/* Máscara da visão pública (opção do admin): visitante vê ••• mesmo
+   com o olho aberto. O servidor já manda os valores zerados. */
+let publicMaskFlag = false;
 const PrivacyContext = createContext<{ hidden: boolean; toggle: () => void }>({
   hidden: false, toggle: () => undefined,
 });
 function usePrivacy() { return useContext(PrivacyContext); }
-const fmt = (cents: number) => (hideValuesFlag ? "R$ •••••" : brl.format(cents / 100));
+const fmt = (cents: number) => (hideValuesFlag || publicMaskFlag ? "R$ •••••" : brl.format(cents / 100));
 const fmtShort = (cents: number) => {
-  if (hideValuesFlag) return "R$ •••";
+  if (hideValuesFlag || publicMaskFlag) return "R$ •••";
   const v = cents / 100;
   if (Math.abs(v) >= 1000) return `${v < 0 ? "−" : ""}R$ ${(Math.abs(v) / 1000).toFixed(1).replace(".", ",")} mil`;
   return fmt(cents);
@@ -252,6 +255,7 @@ function Panel() {
   });
 
   const data = dash.data;
+  publicMaskFlag = Boolean(data?.maskedValues);
   const filteredTx = useMemo(() => {
     if (!data) return [];
     const q = search.trim().toLowerCase();
@@ -375,6 +379,7 @@ function Panel() {
           ))}
         </nav>
         <div key={view} className="view-enter">
+        {user && <LoginAlertBanner showNotice={showNotice} />}
         {view === "admin" && user?.role === "admin" && <AdminPanel showNotice={showNotice} />}
         {view === "caixinhas" && <CaixinhasPage showNotice={showNotice} />}
         {view === "ano" && <YearReviewPage onPickMonth={(m) => { changeMonth(m); setView("painel"); }} />}
@@ -2403,6 +2408,7 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
                 <span>Sair<span className={hint}>Volta para a visualização pública somente leitura</span></span>
               </button>
               <TwoFactorSection />
+              <SecuritySection showNotice={undefined} />
             </>
           ) : (
             <p className="rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-sm font-semibold text-[var(--dim)]">
@@ -2793,6 +2799,40 @@ function downloadBlob(content: string, filename: string, mime: string) {
   a.click();
   a.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+/* Copia texto com plano B: a Clipboard API moderna pode falhar ou nem
+   existir (contexto não seguro, permissão negada, navegador antigo) —
+   nesse caso seleciona um textarea temporário e usa execCommand.
+   Retorna se copiou, para a tela mostrar sucesso ou falha (nunca
+   falha em silêncio). */
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Cai para o método antigo abaixo.
+  }
+  try {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.top = "0";
+    textarea.style.left = "0";
+    textarea.style.opacity = "0";
+    document.body.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    const copied = document.execCommand("copy");
+    textarea.remove();
+    return copied;
+  } catch {
+    return false;
+  }
 }
 
 // Além das aspas, neutraliza fórmula de planilha: célula começando com
@@ -3627,11 +3667,59 @@ function BulkDeleteDialog({ categories, onClose, onDone }: {
    criação do admin continua sendo a entrada. */
 
 const TOKEN_KEY = "painel-financeiro-token";
+/* Passkey no navegador (WebAuthn): converte base64url <-> bytes e
+   chama navigator.credentials. A chave privada nunca sai do aparelho. */
+function b64urlToBytes(s: string): Uint8Array {
+  const b64 = s.replace(/-/g, "+").replace(/_/g, "/");
+  const bin = atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+function bytesToB64url(bytes: ArrayBuffer | Uint8Array): string {
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  let bin = "";
+  for (const b of arr) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+const passkeySupported = () =>
+  typeof window !== "undefined" && "PublicKeyCredential" in window
+  && Boolean(navigator.credentials?.create);
+
+async function loginWithPasskey(): Promise<
+  { requiresTotp: false } | { requiresTotp: true; challengeToken: string }
+> {
+  const opts = await api.passkeyLoginOptions({});
+  const cred = await navigator.credentials.get({
+    publicKey: {
+      challenge: b64urlToBytes(opts.challenge).buffer as ArrayBuffer,
+      rpId: opts.rpId,
+      userVerification: "required",
+      timeout: 120_000,
+    },
+  }) as PublicKeyCredential | null;
+  if (!cred) throw new Error("Passkey cancelada.");
+  const resp = cred.response as AuthenticatorAssertionResponse;
+  const r = await api.passkeyLogin({
+    credentialId: bytesToB64url(cred.rawId),
+    clientDataJSON: bytesToB64url(resp.clientDataJSON),
+    authenticatorData: bytesToB64url(resp.authenticatorData),
+    signature: bytesToB64url(resp.signature),
+  });
+  return r.requiresTotp
+    ? { requiresTotp: true, challengeToken: r.challengeToken }
+    : { requiresTotp: false };
+}
+
 
 function AuthForm({ isFirstSetup, canRegister, onAuthed, intro }: {
-  isFirstSetup: boolean; canRegister: boolean; onAuthed: (token: string) => void; intro?: string;
+  isFirstSetup: boolean; canRegister: boolean; onAuthed: () => void; intro?: string;
 }) {
-  const [mode, setMode] = useState<"login" | "register">(isFirstSetup ? "register" : "login");
+  const [mode, setMode] = useState<"login" | "register" | "recover">(isFirstSetup ? "register" : "login");
+  const [recoveryCode, setRecoveryCode] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [recoveryTotp, setRecoveryTotp] = useState("");
+  const [recovered, setRecovered] = useState(false);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -3642,25 +3730,48 @@ function AuthForm({ isFirstSetup, canRegister, onAuthed, intro }: {
   const [useRecovery, setUseRecovery] = useState(false);
 
   const submit = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (): Promise<boolean> => {
       if (challengeToken) {
-        return api.loginTotp({ challengeToken, code: code.trim() });
+        await api.loginTotp({ challengeToken, code: code.trim() });
+        return true;
+      }
+      if (mode === "recover") {
+        await api.resetPasswordWithRecovery({
+          email: email.trim(), code: recoveryCode.trim(),
+          newPassword, totpCode: recoveryTotp.trim() || undefined,
+        });
+        setRecovered(true);
+        setMode("login");
+        setPassword("");
+        return false;
       }
       if (mode === "register") {
         if (!name.trim()) throw new Error("Informe seu nome.");
-        const r = await api.register({ name: name.trim(), email: email.trim(), password });
-        return { token: r.token };
+        await api.register({ name: name.trim(), email: email.trim(), password });
+        return true;
       }
       const r = await api.login({ email: email.trim(), password });
       if (r.requiresTotp) {
         setChallengeToken(r.challengeToken);
         setCode("");
-        return null;
+        return false;
       }
-      return { token: r.token };
+      return true;
     },
-    onSuccess: (r) => { if (r) onAuthed(r.token); },
+    onSuccess: (done) => { if (done) onAuthed(); },
     onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível continuar. Tente de novo."),
+  });
+
+  const passkey = useMutation({
+    mutationFn: loginWithPasskey,
+    onSuccess: (r) => {
+      if (r.requiresTotp) { setChallengeToken(r.challengeToken); setCode(""); }
+      else onAuthed();
+    },
+    onError: (e) => setError(
+      e instanceof Error && e.message
+        ? e.message
+        : "Não foi possível entrar com a passkey. Use e-mail e senha."),
   });
 
   const onSubmit = (e: FormEvent) => {
@@ -3672,9 +3783,19 @@ function AuthForm({ isFirstSetup, canRegister, onAuthed, intro }: {
       return;
     }
     if (!email.trim()) { setError("Informe seu e-mail."); return; }
-    if (!password) { setError("Informe a senha."); return; }
-    if (mode === "register" && password.length < 8) {
-      setError("A senha precisa de pelo menos 8 caracteres.");
+    if (mode !== "recover" && !password) { setError("Informe a senha."); return; }
+    if (mode === "recover") {
+      if (!recoveryCode.trim()) { setError("Informe o código de recuperação da conta."); return; }
+      if (newPassword.length < 10) {
+        setError("A nova senha precisa de pelo menos 10 caracteres.");
+        return;
+      }
+      setError("");
+      submit.mutate();
+      return;
+    }
+    if (mode === "register" && password.length < 10) {
+      setError("A senha precisa de pelo menos 10 caracteres.");
       return;
     }
     setError("");
@@ -3743,20 +3864,53 @@ function AuthForm({ isFirstSetup, canRegister, onAuthed, intro }: {
                 onChange={(e) => setEmail(e.target.value)} placeholder="voce@exemplo.com" className={inputCls} />
             )}
           </label>
+          {mode === "recover" ? (<>
+            <p className="rounded-lg bg-[var(--amber-soft)] px-3 py-2.5 text-sm font-bold text-[var(--warn)]">
+              Use um código de recuperação da conta, gerado antes em
+              Mais ações → Segurança da conta. Cada código vale uma vez.
+              Sem código, não há recuperação por e-mail — fale com o administrador.
+            </p>
+            <label className={labelCls}>
+              Código de recuperação da conta
+              <input aria-label="Código de recuperação da conta" autoComplete="one-time-code"
+                maxLength={20} value={recoveryCode}
+                onChange={(e) => setRecoveryCode(e.target.value.toUpperCase())}
+                placeholder="XXXX-XXXX-XXXX" className={`${inputCls} num text-center tracking-widest`} />
+            </label>
+            <label className={labelCls}>
+              Nova senha
+              <input aria-label="Nova senha" type="password" autoComplete="new-password"
+                value={newPassword} onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="Mínimo de 10 caracteres" className={inputCls} />
+            </label>
+            <label className={labelCls}>
+              Código do autenticador (só se o 2FA estiver ativo)
+              <input aria-label="Código do autenticador para recuperação" autoComplete="one-time-code"
+                maxLength={20} value={recoveryTotp}
+                onChange={(e) => setRecoveryTotp(e.target.value.toUpperCase())}
+                placeholder="000000" className={`${inputCls} num text-center tracking-widest`} />
+            </label>
+          </>) : (
           <label className={labelCls}>
             Senha
             {mode === "register" ? (
               <input {...FIELDS.register.password} aria-label="Senha" type="password" autoComplete="new-password"
                 value={password} onChange={(e) => setPassword(e.target.value)}
-                placeholder="Mínimo de 8 caracteres" className={inputCls} />
+                placeholder="Mínimo de 10 caracteres" className={inputCls} />
             ) : (
               <input {...FIELDS.login.password} aria-label="Senha" type="password" autoComplete="current-password"
                 value={password} onChange={(e) => setPassword(e.target.value)}
                 placeholder="Sua senha" className={inputCls} />
             )}
           </label>
+          )}
           </>)}
 
+          {recovered && mode === "login" && !challengeToken && (
+            <p role="status" className="rounded-lg bg-[var(--brand-soft)] px-3 py-2.5 text-sm font-bold text-[var(--brand)]">
+              Senha redefinida. Entre com a nova senha.
+            </p>
+          )}
           {error && <p role="alert" className="rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
 
           <button type="submit" disabled={submit.isPending}
@@ -3766,9 +3920,11 @@ function AuthForm({ isFirstSetup, canRegister, onAuthed, intro }: {
               ? "Aguarde…"
               : challengeToken
                 ? "Confirmar código e entrar"
-                : mode === "register"
-                  ? isFirstSetup ? "Criar conta do administrador" : "Criar minha conta"
-                  : "Entrar"}
+                : mode === "recover"
+                  ? "Redefinir senha com o código"
+                  : mode === "register"
+                    ? isFirstSetup ? "Criar conta do administrador" : "Criar minha conta"
+                    : "Entrar"}
           </button>
           {challengeToken && (
             <button type="button"
@@ -3778,6 +3934,31 @@ function AuthForm({ isFirstSetup, canRegister, onAuthed, intro }: {
             </button>
           )}
         </form>
+
+        {!challengeToken && mode === "login" && !isFirstSetup && (
+          <div className="mt-4 space-y-3">
+            {passkeySupported() && (
+              <button type="button" disabled={passkey.isPending}
+                onClick={() => { setError(""); passkey.mutate(); }}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-full border border-[var(--brand)] bg-[var(--brand-soft)] py-3.5 text-sm font-black text-[var(--brand)] disabled:opacity-60">
+                <Fingerprint size={16} />
+                {passkey.isPending ? "Aguardando o aparelho…" : "Entrar com passkey (biometria)"}
+              </button>
+            )}
+            <button type="button"
+              onClick={() => { setMode("recover"); setError(""); setRecovered(false); }}
+              className="w-full text-center text-sm font-extrabold text-[var(--dim)] underline underline-offset-2">
+              Esqueci a senha (usar código de recuperação da conta)
+            </button>
+          </div>
+        )}
+        {!challengeToken && mode === "recover" && (
+          <button type="button"
+            onClick={() => { setMode("login"); setError(""); }}
+            className="mt-4 w-full text-center text-sm font-extrabold text-[var(--dim)] underline underline-offset-2">
+            Voltar para entrar
+          </button>
+        )}
 
         {!canRegister && !isFirstSetup && !challengeToken && (
           <p className="mt-4 rounded-lg bg-[var(--amber-soft)] px-3 py-2.5 text-center text-xs font-bold text-[var(--warn)]">
@@ -3797,7 +3978,7 @@ function AuthForm({ isFirstSetup, canRegister, onAuthed, intro }: {
    Depois disso, a página inicial é o painel público somente leitura e
    o login aparece como modal ao tentar lançar/editar/exportar. */
 function AuthScreen({ isFirstSetup, canRegister, onAuthed }: {
-  isFirstSetup: boolean; canRegister: boolean; onAuthed: (token: string) => void;
+  isFirstSetup: boolean; canRegister: boolean; onAuthed: () => void;
 }) {
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
@@ -3825,7 +4006,7 @@ function AuthScreen({ isFirstSetup, canRegister, onAuthed }: {
 }
 
 function LoginModal({ canRegister, onAuthed, onClose }: {
-  canRegister: boolean; onAuthed: (token: string) => void; onClose: () => void;
+  canRegister: boolean; onAuthed: () => void; onClose: () => void;
 }) {
   return (
     <Modal title="Entrar" onClose={onClose}>
@@ -5279,6 +5460,37 @@ function TwoFactorSection({ showNotice }: { showNotice?: (m: string) => void }) 
   const [code, setCode] = useState("");
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
   const [disabling, setDisabling] = useState(false);
+  // Feedback dos botões copiar/baixar: o que foi feito e se deu certo.
+  const [copyFeedback, setCopyFeedback] = useState<{ target: "codes" | "secret"; ok: boolean } | null>(null);
+  const [downloadedCodes, setDownloadedCodes] = useState(false);
+  const copyTimer = useRef<number | undefined>(undefined);
+
+  const copyWithFeedback = async (target: "codes" | "secret", text: string) => {
+    const ok = await copyTextToClipboard(text);
+    setCopyFeedback({ target, ok });
+    window.clearTimeout(copyTimer.current);
+    if (ok) {
+      copyTimer.current = window.setTimeout(() => setCopyFeedback(null), 4000);
+    }
+  };
+
+  const downloadRecoveryCodes = () => {
+    if (!recoveryCodes) return;
+    const today = new Date().toLocaleDateString("pt-BR");
+    const content = [
+      "Painel Financeiro — códigos de recuperação da verificação em duas etapas (2FA)",
+      `Gerados em ${today}.`,
+      "",
+      "Guarde este arquivo em local seguro (gerenciador de senhas, papel guardado).",
+      "Quem tiver estes códigos pode entrar na sua conta junto com a senha.",
+      "Cada código vale uma única vez, no lugar do código do aplicativo autenticador.",
+      "",
+      ...recoveryCodes,
+      "",
+    ].join("\n");
+    downloadBlob(content, "painel-financeiro-codigos-recuperacao.txt", "text/plain;charset=utf-8");
+    setDownloadedCodes(true);
+  };
 
   const status = useQuery({
     queryKey: ["totp", user?.id],
@@ -5290,13 +5502,14 @@ function TwoFactorSection({ showNotice }: { showNotice?: (m: string) => void }) 
 
   const start = useMutation({
     mutationFn: () => api.totpSetupStart({ token, password }),
-    onSuccess: (r) => { setError(""); setSetup(r); setCode(""); },
+    onSuccess: (r) => { setError(""); setSetup(r); setCode(""); setCopyFeedback(null); },
     onError: fail,
   });
   const confirm = useMutation({
     mutationFn: () => api.totpSetupConfirm({ token, code: code.trim() }),
     onSuccess: (r) => {
       setError(""); setSetup(null); setPassword(""); setCode("");
+      setCopyFeedback(null); setDownloadedCodes(false);
       setRecoveryCodes(r.recoveryCodes); refresh();
       showNotice?.("Verificação em duas etapas ativada.");
     },
@@ -5346,19 +5559,46 @@ function TwoFactorSection({ showNotice }: { showNotice?: (m: string) => void }) 
           </p>
           <ul className="num mt-3 grid grid-cols-2 gap-2 text-center text-sm font-black">
             {recoveryCodes.map((c) => (
-              <li key={c} className="rounded-lg bg-[var(--surface)] px-2 py-2">{c}</li>
+              <li key={c} className="select-all rounded-lg bg-[var(--surface)] px-2 py-2">{c}</li>
             ))}
           </ul>
           <div className="mt-3 flex flex-wrap gap-2">
             <button type="button"
-              onClick={() => { void navigator.clipboard?.writeText(recoveryCodes.join("\n")).catch(() => undefined); }}
-              className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 text-sm font-extrabold">
-              Copiar códigos
+              onClick={() => { void copyWithFeedback("codes", recoveryCodes.join("\n")); }}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 text-sm font-extrabold">
+              {copyFeedback?.target === "codes" && copyFeedback.ok
+                ? <><Check size={15} strokeWidth={3} /> Códigos copiados</>
+                : <><Copy size={15} /> Copiar códigos</>}
             </button>
-            <button type="button" onClick={() => setRecoveryCodes(null)}
+            <button type="button" onClick={downloadRecoveryCodes}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 text-sm font-extrabold">
+              {downloadedCodes
+                ? <><Check size={15} strokeWidth={3} /> Arquivo baixado</>
+                : <><Download size={15} /> Baixar códigos (.txt)</>}
+            </button>
+            <button type="button"
+              onClick={() => { setRecoveryCodes(null); setCopyFeedback(null); setDownloadedCodes(false); }}
               className="rounded-full bg-[var(--accent)] px-4 py-2.5 text-sm font-black text-[var(--on-accent)]">
               Já guardei
             </button>
+          </div>
+          <div aria-live="polite">
+            {copyFeedback?.target === "codes" && copyFeedback.ok && (
+              <p className="mt-2 text-sm font-bold text-[var(--income)]">
+                Códigos copiados — cole em um local seguro fora do painel.
+              </p>
+            )}
+            {copyFeedback?.target === "codes" && !copyFeedback.ok && (
+              <p role="alert" className="mt-2 text-sm font-bold text-[var(--expense)]">
+                Não foi possível copiar automaticamente. Use o botão “Baixar códigos (.txt)”
+                ou toque em cada código para selecionar e copiar manualmente.
+              </p>
+            )}
+            {downloadedCodes && (
+              <p className="mt-2 text-sm font-bold text-[var(--income)]">
+                Arquivo “painel-financeiro-codigos-recuperacao.txt” baixado — guarde em local seguro.
+              </p>
+            )}
           </div>
         </div>
       )}
@@ -5389,9 +5629,29 @@ function TwoFactorSection({ showNotice }: { showNotice?: (m: string) => void }) 
             <QrCodeSvg value={setup.otpauthUrl} />
             <div className="min-w-0 flex-1">
               <p className={labelCls}>Chave manual (se não puder escanear)</p>
-              <p className="num mt-1 break-words rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-black">
+              <p className="num mt-1 select-all break-words rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-black">
                 {setup.secret}
               </p>
+              <button type="button"
+                onClick={() => { void copyWithFeedback("secret", setup.secret); }}
+                className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] px-4 py-2.5 text-sm font-extrabold">
+                {copyFeedback?.target === "secret" && copyFeedback.ok
+                  ? <><Check size={15} strokeWidth={3} /> Chave copiada</>
+                  : <><Copy size={15} /> Copiar chave</>}
+              </button>
+              <div aria-live="polite">
+                {copyFeedback?.target === "secret" && copyFeedback.ok && (
+                  <p className="mt-2 text-sm font-bold text-[var(--income)]">
+                    Chave copiada — cole no aplicativo autenticador.
+                  </p>
+                )}
+                {copyFeedback?.target === "secret" && !copyFeedback.ok && (
+                  <p role="alert" className="mt-2 text-sm font-bold text-[var(--expense)]">
+                    Não foi possível copiar automaticamente. Toque na chave para selecionar
+                    e copiar manualmente, ou escaneie o QR code.
+                  </p>
+                )}
+              </div>
               <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
                 Esta chave só aparece agora. O QR expira em 10 minutos se não confirmar.
               </p>
@@ -5410,7 +5670,7 @@ function TwoFactorSection({ showNotice }: { showNotice?: (m: string) => void }) 
                 className="rounded-full bg-[var(--accent)] px-5 py-3 text-sm font-black text-[var(--on-accent)] disabled:opacity-60">
                 {confirm.isPending ? "Confirmando…" : "Confirmar e ativar"}
               </button>
-              <button type="button" onClick={() => { setSetup(null); setCode(""); setError(""); }}
+              <button type="button" onClick={() => { setSetup(null); setCode(""); setError(""); setCopyFeedback(null); }}
                 className="rounded-full border border-[var(--border)] px-5 py-3 text-sm font-extrabold">
                 Cancelar
               </button>
@@ -5460,6 +5720,403 @@ function TwoFactorSection({ showNotice }: { showNotice?: (m: string) => void }) 
   );
 }
 
+/* Alerta de novo acesso: entradas recentes ainda não confirmadas.
+   "Fui eu" confirma; "Não fui eu" revoga as outras sessões. */
+function LoginAlertBanner({ showNotice }: { showNotice: (m: string) => void }) {
+  const { token, user } = useAuth();
+  const queryClient = useQueryClient();
+  const alerts = useQuery({
+    queryKey: ["login-alerts", user?.id],
+    queryFn: () => api.loginAlerts({ token }),
+    enabled: Boolean(token && user),
+  });
+  const ack = useMutation({
+    mutationFn: () => api.ackLoginAlerts({ token }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["login-alerts"] }),
+  });
+  const revoke = useMutation({
+    mutationFn: async () => {
+      const r = await api.revokeOtherSessions({ token });
+      await api.ackLoginAlerts({ token });
+      return r;
+    },
+    onSuccess: (r) => {
+      queryClient.invalidateQueries({ queryKey: ["login-alerts"] });
+      queryClient.invalidateQueries({ queryKey: ["sessions"] });
+      showNotice(r.revoked > 0
+        ? `Outras sessões encerradas (${r.revoked}). Troque sua senha por segurança.`
+        : "Nenhuma outra sessão ativa. Troque sua senha por segurança.");
+    },
+    onError: (e) => showNotice(e instanceof Error ? e.message : "Não foi possível revogar."),
+  });
+  const list = alerts.data?.alerts ?? [];
+  if (!user || list.length === 0) return null;
+  const latest = list[0];
+  if (!latest) return null;
+  return (
+    <section aria-label="Alerta de novo acesso"
+      className="mb-4 rounded-2xl border border-[var(--warn)] bg-[var(--amber-soft)] p-4">
+      <p className="flex items-center gap-2 text-sm font-black text-[var(--warn)]">
+        <Bell size={16} /> Novo acesso à sua conta
+      </p>
+      <p className="mt-1 text-sm font-semibold text-[var(--dim)]">
+        {latest.deviceLabel} · {latest.method} ·{" "}
+        {new Date(latest.createdAt).toLocaleString("pt-BR")}
+        {list.length > 1 ? ` · e mais ${list.length - 1} acesso(s)` : ""}
+      </p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button type="button" disabled={ack.isPending}
+          onClick={() => ack.mutate()}
+          className="rounded-full bg-[var(--accent)] px-4 py-2.5 text-sm font-black text-[var(--on-accent)] disabled:opacity-60">
+          Fui eu
+        </button>
+        <button type="button" disabled={revoke.isPending}
+          onClick={() => revoke.mutate()}
+          className="rounded-full border border-[var(--expense)] px-4 py-2.5 text-sm font-extrabold text-[var(--expense)] disabled:opacity-60">
+          Não fui eu: encerrar outras sessões
+        </button>
+      </div>
+    </section>
+  );
+}
+
+/* Segurança da conta: sessões ativas, troca de senha, códigos de
+   recuperação da conta e passkeys. Fica em Mais ações → Conta. */
+function SecuritySection({ showNotice }: { showNotice?: (m: string) => void }) {
+  const { token, user } = useAuth();
+  const queryClient = useQueryClient();
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [recoveryPassword, setRecoveryPassword] = useState("");
+  const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
+  const [copyOk, setCopyOk] = useState<boolean | null>(null);
+  const [downloaded, setDownloaded] = useState(false);
+
+  const fail = (e: unknown) =>
+    setError(e instanceof Error ? e.message : "Não foi possível concluir.");
+  const ok = (msg: string) => { setError(""); setNotice(msg); showNotice?.(msg); };
+
+  const sessions = useQuery({
+    queryKey: ["sessions", user?.id],
+    queryFn: () => api.listSessions({ token }),
+    enabled: Boolean(token && user),
+  });
+  const recoveryStatus = useQuery({
+    queryKey: ["account-recovery", user?.id],
+    queryFn: () => api.accountRecoveryStatus({ token }),
+    enabled: Boolean(token && user),
+  });
+  const passkeys = useQuery({
+    queryKey: ["passkeys", user?.id],
+    queryFn: () => api.passkeyList({ token }),
+    enabled: Boolean(token && user),
+  });
+
+  const revokeOne = useMutation({
+    mutationFn: (sessionId: number) => api.revokeSession({ token, sessionId }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["sessions"] });
+      ok("Sessão encerrada.");
+    },
+    onError: fail,
+  });
+  const revokeOthers = useMutation({
+    mutationFn: () => api.revokeOtherSessions({ token }),
+    onSuccess: (r) => {
+      queryClient.invalidateQueries({ queryKey: ["sessions"] });
+      ok(r.revoked > 0 ? `Outras sessões encerradas (${r.revoked}).` : "Nenhuma outra sessão ativa.");
+    },
+    onError: fail,
+  });
+  const changePw = useMutation({
+    mutationFn: () => api.changePassword({ token, currentPassword, newPassword }),
+    onSuccess: () => {
+      setCurrentPassword(""); setNewPassword("");
+      queryClient.invalidateQueries({ queryKey: ["sessions"] });
+      ok("Senha trocada. As outras sessões foram encerradas.");
+    },
+    onError: fail,
+  });
+  const genRecovery = useMutation({
+    mutationFn: () => api.generateAccountRecoveryCodes({ token, password: recoveryPassword }),
+    onSuccess: (r) => {
+      setRecoveryPassword(""); setRecoveryCodes(r.codes);
+      setCopyOk(null); setDownloaded(false); setError("");
+      queryClient.invalidateQueries({ queryKey: ["account-recovery"] });
+    },
+    onError: fail,
+  });
+  const addPasskey = useMutation({
+    mutationFn: async () => {
+      const opts = await api.passkeyRegisterOptions({ token });
+      const cred = await navigator.credentials.create({
+        publicKey: {
+          challenge: b64urlToBytes(opts.challenge).buffer as ArrayBuffer,
+          rp: { id: opts.rpId, name: "Painel Financeiro" },
+          user: {
+            id: b64urlToBytes(opts.userId).buffer as ArrayBuffer,
+            name: opts.userName,
+            displayName: opts.userDisplayName,
+          },
+          pubKeyCredParams: [
+            { type: "public-key", alg: -7 },
+            { type: "public-key", alg: -257 },
+            { type: "public-key", alg: -8 },
+          ],
+          authenticatorSelection: {
+            residentKey: "preferred",
+            userVerification: "required",
+          },
+          attestation: "none",
+          timeout: 120_000,
+          excludeCredentials: opts.excludeCredentialIds.map((id) => ({
+            type: "public-key" as const,
+            id: b64urlToBytes(id).buffer as ArrayBuffer,
+          })),
+        },
+      }) as PublicKeyCredential | null;
+      if (!cred) throw new Error("Registro da passkey cancelado.");
+      const resp = cred.response as AuthenticatorAttestationResponse;
+      await api.passkeyRegister({
+        token,
+        credentialId: bytesToB64url(cred.rawId),
+        clientDataJSON: bytesToB64url(resp.clientDataJSON),
+        attestationObject: bytesToB64url(resp.attestationObject),
+      });
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["passkeys"] });
+      ok("Passkey registrada. Você já pode entrar com biometria.");
+    },
+    onError: (e) => fail(
+      e instanceof Error && e.message
+        ? e : new Error("Não foi possível registrar a passkey neste aparelho.")),
+  });
+  const removePasskey = useMutation({
+    mutationFn: (passkeyId: number) => api.passkeyRemove({ token, passkeyId }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["passkeys"] });
+      ok("Passkey removida.");
+    },
+    onError: fail,
+  });
+
+  if (!token || !user) return null;
+  const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3.5 py-3 text-base font-semibold outline-none focus:border-[var(--brand)]";
+  const labelCls = "block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]";
+  const btnCls = "rounded-full bg-[var(--accent)] px-5 py-3 text-sm font-black text-[var(--on-accent)] disabled:opacity-60";
+  const ghostCls = "inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] px-4 py-2.5 text-sm font-extrabold disabled:opacity-60";
+
+  const downloadRecovery = () => {
+    if (!recoveryCodes) return;
+    const content = [
+      "Painel Financeiro — códigos de recuperação da conta (esqueci a senha)",
+      `Gerados em ${new Date().toLocaleDateString("pt-BR")}.`,
+      "",
+      "Guarde em local seguro. Quem tiver um código pode redefinir a",
+      "senha da conta (com o 2FA, se estiver ativo). Cada código vale",
+      "uma única vez. Gerar códigos novos invalida os antigos.",
+      "",
+      ...recoveryCodes,
+      "",
+    ].join("\n");
+    downloadBlob(content, "painel-financeiro-recuperacao-conta.txt", "text/plain;charset=utf-8");
+    setDownloaded(true);
+  };
+
+  return (
+    <section aria-label="Segurança da conta" className="card min-w-0 p-4 sm:p-5">
+      <div className="flex items-center gap-2">
+        <KeyRound size={18} className="text-[var(--brand)]" />
+        <h2 className="text-lg font-black tracking-tight">Segurança da conta</h2>
+      </div>
+      {error && <p role="alert" className="mt-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+      {notice && !error && <p role="status" className="mt-3 rounded-lg bg-[var(--brand-soft)] px-3 py-2.5 text-sm font-bold text-[var(--brand)]">{notice}</p>}
+
+      <h3 className="mt-5 flex items-center gap-2 text-sm font-black">
+        <MonitorSmartphone size={16} className="text-[var(--brand)]" /> Sessões ativas
+      </h3>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        A sessão dura 7 dias e renova com o uso. Encerre qualquer aparelho que você não reconheça.
+      </p>
+      <ul className="mt-2 divide-y divide-[var(--border)]">
+        {(sessions.data?.sessions ?? []).map((s) => (
+          <li key={s.id} className="flex flex-wrap items-center gap-2 py-2.5">
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-black">
+                {s.deviceLabel}
+                {s.current && (
+                  <span className="ml-2 rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--brand)]">
+                    este aparelho
+                  </span>
+                )}
+              </p>
+              <p className="text-xs text-[var(--dim)]">
+                desde {new Date(s.createdAt).toLocaleString("pt-BR")}
+                {s.lastSeenAt ? ` · último uso ${new Date(s.lastSeenAt).toLocaleString("pt-BR")}` : ""}
+              </p>
+            </div>
+            {!s.current && (
+              <button type="button" disabled={revokeOne.isPending}
+                onClick={() => revokeOne.mutate(s.id)}
+                aria-label={`Encerrar sessão ${s.deviceLabel}`}
+                className="rounded-full border border-[var(--expense)] px-3.5 py-2 text-xs font-extrabold text-[var(--expense)] disabled:opacity-60">
+                Encerrar
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      <button type="button" disabled={revokeOthers.isPending}
+        onClick={() => revokeOthers.mutate()} className={`${ghostCls} mt-2`}>
+        Encerrar todas as outras sessões
+      </button>
+
+      <h3 className="mt-6 text-sm font-black">Trocar a senha</h3>
+      <form className="mt-2 space-y-3" onSubmit={(e) => { e.preventDefault(); setError(""); changePw.mutate(); }}>
+        <label className={labelCls}>
+          Senha atual
+          <input aria-label="Senha atual" type="password" autoComplete="current-password"
+            value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)}
+            placeholder="Sua senha atual" className={inputCls} />
+        </label>
+        <label className={labelCls}>
+          Nova senha (mínimo de 10 caracteres, nada de senha óbvia)
+          <input aria-label="Nova senha" type="password" autoComplete="new-password"
+            value={newPassword} onChange={(e) => setNewPassword(e.target.value)}
+            placeholder="Nova senha" className={inputCls} />
+        </label>
+        <button type="submit"
+          disabled={changePw.isPending || !currentPassword || newPassword.length < 10}
+          className={btnCls}>
+          {changePw.isPending ? "Trocando…" : "Trocar senha"}
+        </button>
+      </form>
+
+      <h3 className="mt-6 text-sm font-black">Recuperação da conta (esqueci a senha)</h3>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Gere códigos de recuperação e guarde fora do painel: com um deles você
+        redefine a senha na tela de entrada, sem depender de e-mail.
+        {recoveryStatus.data && (
+          <> Códigos válidos agora: <span className="num font-black">{recoveryStatus.data.codesRemaining}</span>.</>
+        )}
+      </p>
+      {recoveryCodes ? (
+        <div className="mt-3 rounded-2xl bg-[var(--amber-soft)] p-4">
+          <p className="text-sm font-black text-[var(--warn)]">
+            Guarde estes códigos agora — eles só aparecem desta vez.
+          </p>
+          <ul className="num mt-3 grid grid-cols-2 gap-2 text-center text-sm font-black">
+            {recoveryCodes.map((c) => (
+              <li key={c} className="select-all rounded-lg bg-[var(--surface)] px-2 py-2">{c}</li>
+            ))}
+          </ul>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button type="button"
+              onClick={() => { void copyTextToClipboard(recoveryCodes.join("\n")).then(setCopyOk); }}
+              className={ghostCls}>
+              {copyOk ? <><Check size={15} strokeWidth={3} /> Códigos copiados</> : <><Copy size={15} /> Copiar códigos</>}
+            </button>
+            <button type="button" onClick={downloadRecovery} className={ghostCls}>
+              {downloaded
+                ? <><Check size={15} strokeWidth={3} /> Arquivo baixado</>
+                : <><Download size={15} /> Baixar códigos (.txt)</>}
+            </button>
+            <button type="button" onClick={() => setRecoveryCodes(null)}
+              className="rounded-full bg-[var(--accent)] px-4 py-2.5 text-sm font-black text-[var(--on-accent)]">
+              Já guardei
+            </button>
+          </div>
+          <div aria-live="polite">
+            {copyOk === false && (
+              <p role="alert" className="mt-2 text-sm font-bold text-[var(--expense)]">
+                Não foi possível copiar automaticamente. Use “Baixar códigos (.txt)”
+                ou toque em cada código para selecionar e copiar manualmente.
+              </p>
+            )}
+          </div>
+        </div>
+      ) : (
+        <form className="mt-2 space-y-3" onSubmit={(e) => { e.preventDefault(); setError(""); genRecovery.mutate(); }}>
+          <label className={labelCls}>
+            Sua senha, para gerar códigos novos (os antigos são invalidados)
+            <input aria-label="Senha para gerar códigos de recuperação" type="password"
+              autoComplete="current-password" value={recoveryPassword}
+              onChange={(e) => setRecoveryPassword(e.target.value)}
+              placeholder="Sua senha" className={inputCls} />
+          </label>
+          <button type="submit" disabled={genRecovery.isPending || !recoveryPassword} className={btnCls}>
+            {genRecovery.isPending ? "Gerando…" : "Gerar códigos de recuperação"}
+          </button>
+        </form>
+      )}
+
+      <h3 className="mt-6 flex items-center gap-2 text-sm font-black">
+        <Fingerprint size={16} className="text-[var(--brand)]" /> Passkey (biometria)
+      </h3>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Entre com a digital, o rosto ou o PIN do aparelho, sem digitar a senha.
+        A senha (e o 2FA, se ativo) continua valendo como alternativa.
+        A passkey fica amarrada a este endereço do site.
+      </p>
+      <ul className="mt-2 divide-y divide-[var(--border)]">
+        {(passkeys.data?.passkeys ?? []).map((pk) => (
+          <li key={pk.id} className="flex flex-wrap items-center gap-2 py-2.5">
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-black">{pk.label}</p>
+              <p className="text-xs text-[var(--dim)]">
+                desde {new Date(pk.createdAt).toLocaleDateString("pt-BR")}
+                {pk.lastUsedAt ? ` · último uso ${new Date(pk.lastUsedAt).toLocaleString("pt-BR")}` : ""}
+              </p>
+            </div>
+            <button type="button" disabled={removePasskey.isPending}
+              onClick={() => removePasskey.mutate(pk.id)}
+              aria-label={`Remover passkey ${pk.label}`}
+              className="rounded-full border border-[var(--expense)] px-3.5 py-2 text-xs font-extrabold text-[var(--expense)] disabled:opacity-60">
+              Remover
+            </button>
+          </li>
+        ))}
+      </ul>
+      {passkeySupported() ? (
+        <button type="button" disabled={addPasskey.isPending}
+          onClick={() => { setError(""); addPasskey.mutate(); }}
+          className={`${btnCls} mt-2 inline-flex items-center gap-2`}>
+          <Fingerprint size={15} />
+          {addPasskey.isPending ? "Aguardando o aparelho…" : "Registrar passkey neste aparelho"}
+        </button>
+      ) : (
+        <p className="mt-2 text-sm font-semibold text-[var(--dim)]">
+          Este navegador não oferece passkey. Use a senha e o 2FA normalmente.
+        </p>
+      )}
+    </section>
+  );
+}
+
+const AUDIT_LABELS: Record<string, string> = {
+  login: "Login", login_falhou: "Login falhou", registro: "Conta criada",
+  "2fa_ativado": "2FA ativado", "2fa_desativado": "2FA desativado",
+  sessao_revogada: "Sessão encerrada", sessoes_revogadas: "Outras sessões encerradas",
+  senha_trocada: "Senha trocada", senha_recuperada: "Senha recuperada com código",
+  recuperacao_falhou: "Recuperação de senha falhou",
+  codigos_recuperacao_conta: "Códigos de recuperação da conta gerados",
+  passkey_registrada: "Passkey registrada", passkey_removida: "Passkey removida",
+  passkey_suspeita: "Passkey suspeita recusada",
+  config_registros: "Configuração de registros",
+  usuario_papel: "Papel de usuário alterado",
+  usuario_suspenso: "Usuário suspenso", usuario_reativado: "Usuário reativado",
+  visao_publica_mascara: "Máscara da visão pública",
+  backup_conectar_inicio: "Backup: conexão iniciada",
+  backup_desconectado: "Backup desconectado",
+  backup_senha_definida: "Senha do backup definida",
+  backup_manual: "Backup manual", backup_baixado: "Backup baixado",
+  backup_restaurado: "Backup restaurado",
+};
+const auditLabel = (action: string) => AUDIT_LABELS[action] ?? action;
+
 function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
   const { token, user } = useAuth();
   const queryClient = useQueryClient();
@@ -5495,6 +6152,21 @@ function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
     mutationFn: (args: { userId: number; role: "admin" | "user" }) => api.adminSetUserRole({ token, ...args }),
     onSuccess: () => { setError(""); refresh(); showNotice("Permissão atualizada."); },
     onError: fail,
+  });
+  const setMask = useMutation({
+    mutationFn: (masked: boolean) => api.adminSetPublicMask({ token, masked }),
+    onSuccess: (_r, masked) => {
+      setError(""); refresh();
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      showNotice(masked
+        ? "Valores mascarados na visão pública (visitante vê •••)."
+        : "Valores visíveis na visão pública de novo.");
+    },
+    onError: fail,
+  });
+  const audit = useQuery({
+    queryKey: ["audit", user?.id],
+    queryFn: () => api.adminAuditLog({ token }),
   });
   const setSuspended = useMutation({
     mutationFn: (args: { userId: number; suspended: boolean }) => api.adminSetUserSuspended({ token, ...args }),
@@ -5612,9 +6284,63 @@ function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
         </p>
       </section>
 
+      <section aria-label="Visão pública" className="card min-w-0 p-4 sm:p-5">
+        <div className="flex items-center gap-2">
+          <Eye size={18} className="text-[var(--brand)]" />
+          <h2 className="text-lg font-black tracking-tight">Visão pública</h2>
+        </div>
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          Quem abre o link sem entrar vê o painel somente leitura. Com a máscara
+          ligada, o visitante vê ••• no lugar dos valores (o servidor nem envia
+          os números); logado, você vê tudo normal.
+        </p>
+        <label className="mt-4 flex w-max cursor-pointer items-center gap-3 rounded-xl bg-[var(--surface-alt)] px-4 py-3">
+          <input type="checkbox" checked={data.publicMaskValues}
+            disabled={setMask.isPending}
+            onChange={(e) => setMask.mutate(e.target.checked)}
+            aria-label="Mascarar valores na visão pública" className="h-5 w-5 accent-[#D97706]" />
+          <span className="text-sm font-black">
+            {data.publicMaskValues ? "Valores mascarados para visitantes" : "Valores visíveis para visitantes"}
+            <span className="block text-xs font-semibold text-[var(--dim)]">
+              {data.publicMaskValues
+                ? "Visitante vê •••; descrições e categorias continuam visíveis."
+                : "Visitante vê os valores, como sempre foi."}
+            </span>
+          </span>
+        </label>
+      </section>
+
       <TwoFactorSection showNotice={showNotice} />
 
+      <SecuritySection showNotice={showNotice} />
+
       <BackupSection showNotice={showNotice} />
+
+      <section aria-label="Registro de ações" className="card min-w-0 p-4 sm:p-5">
+        <div className="flex items-center gap-2">
+          <ShieldCheck size={18} className="text-[var(--brand)]" />
+          <h2 className="text-lg font-black tracking-tight">Registro de ações</h2>
+        </div>
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          Logins, 2FA, backup, usuários e configurações — os 100 registros mais recentes.
+        </p>
+        <ul className="mt-3 divide-y divide-[var(--border)]">
+          {(audit.data?.entries ?? []).map((e) => (
+            <li key={e.id} className="py-2.5">
+              <p className="text-sm font-black">
+                {auditLabel(e.action)}
+                {e.detail ? <span className="font-semibold text-[var(--dim)]"> · {e.detail}</span> : null}
+              </p>
+              <p className="text-xs text-[var(--dim)]">
+                {e.actorEmail ?? "sistema"} · {new Date(e.createdAt).toLocaleString("pt-BR")}
+              </p>
+            </li>
+          ))}
+          {audit.data && audit.data.entries.length === 0 && (
+            <li className="py-3 text-sm font-semibold text-[var(--dim)]">Nenhum registro ainda.</li>
+          )}
+        </ul>
+      </section>
     </div>
   );
 }
@@ -5626,8 +6352,11 @@ function AdminPanel({ showNotice }: { showNotice: (m: string) => void }) {
 
 export function App() {
   const queryClient = useQueryClient();
+  // Sessão no cookie httpOnly: "sessao" é só o sentinela de logado.
+  // Um token antigo no localStorage (versão anterior) é enviado uma
+  // vez para o servidor transformar em cookie, e depois apagado.
   const [token, setToken] = useState<string>(() => {
-    try { return localStorage.getItem(TOKEN_KEY) ?? ""; } catch { return ""; }
+    try { return localStorage.getItem(TOKEN_KEY) ?? "sessao"; } catch { return "sessao"; }
   });
   const [loginOpen, setLoginOpen] = useState(false);
 
@@ -5652,18 +6381,30 @@ export function App() {
     enabled: !unknownPath,
   });
 
-  const onAuthed = (newToken: string) => {
-    try { localStorage.setItem(TOKEN_KEY, newToken); } catch { /* sessão só nesta aba */ }
-    setToken(newToken);
+  const onAuthed = () => {
+    try { localStorage.removeItem(TOKEN_KEY); } catch { /* ok */ }
+    setToken("sessao");
     setLoginOpen(false);
+    void queryClient.invalidateQueries({ queryKey: ["auth"] });
+    void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
   };
 
   const logout = () => {
-    if (token) void api.logout({ token }).catch(() => undefined);
+    void api.logout({ token }).catch(() => undefined);
     try { localStorage.removeItem(TOKEN_KEY); } catch { /* ok */ }
     setToken("");
     queryClient.clear();
   };
+
+  // Migração concluída (servidor gravou o cookie): apaga o token
+  // antigo do navegador e passa a usar só o sentinela.
+  useEffect(() => {
+    if (auth.data?.user && token && token !== "sessao") {
+      try { localStorage.removeItem(TOKEN_KEY); } catch { /* ok */ }
+      setToken("sessao");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [auth.data?.user?.id]);
 
   if (unknownPath) {
     return <ErrorScreen kind="nao-encontrado" />;

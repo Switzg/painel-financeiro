@@ -2,6 +2,13 @@
 // Cada chamada faz POST /api com { action, args } e devolve o resultado;
 // erros do servidor chegam como { error: "mensagem" } e viram Error aqui,
 // para a interface mostrar a mensagem em pt-BR.
+//
+// A sessão mora num cookie httpOnly (o JavaScript não lê o token).
+// O campo token dos args é só compatibilidade: o valor sentinela
+// "sessao" significa "logado pelo cookie" e é removido aqui antes de
+// enviar; um token antigo de verdade (migração) vai uma vez e o
+// servidor o transforma em cookie. O cabeçalho x-csrf-token repete o
+// cookie pf_csrf (double-submit contra CSRF).
 
 type TxType = "receita" | "despesa";
 type TxStatus = "pago" | "pendente";
@@ -69,6 +76,8 @@ export type CardInvoiceOut = {
 export type DashboardOut = {
   /** true quando é a visualização pública (sem login), só leitura. */
   readOnly: boolean;
+  /** true quando o admin ligou a máscara de valores da visão pública. */
+  maskedValues?: boolean;
   /** Nome do dono do painel exibido (sem e-mail nem outros dados da conta). */
   ownerName: string;
   categories: CategoryOut[];
@@ -199,6 +208,7 @@ export type DashboardOut = {
 /** Ano em revista: fechamento do ano (totais, mês a mês, campeãs). */
 export type YearReviewOut = {
   readOnly: boolean;
+  maskedValues?: boolean;
   ownerName: string;
   year: number;
   availableYears: number[];
@@ -371,17 +381,113 @@ export interface Actions {
   };
   register: {
     args: { name: string; email: string; password: string };
-    result: { token: string; user: UserOut };
+    result: { user: UserOut };
   };
   login: {
     args: { email: string; password: string };
     result:
-      | { requiresTotp: false; token: string; user: UserOut }
+      | { requiresTotp: false; user: UserOut }
       | { requiresTotp: true; challengeToken: string };
   };
   loginTotp: {
     args: { challengeToken: string; code: string };
-    result: { token: string; user: UserOut };
+    result: { user: UserOut };
+  };
+  listSessions: {
+    args: { token: string };
+    result: {
+      sessions: {
+        id: number; current: boolean; deviceLabel: string;
+        createdAt: string; lastSeenAt: string | null; expiresAt: string;
+      }[];
+    };
+  };
+  revokeSession: {
+    args: { token: string; sessionId: number };
+    result: { ok: boolean };
+  };
+  revokeOtherSessions: {
+    args: { token: string };
+    result: { ok: boolean; revoked: number };
+  };
+  loginAlerts: {
+    args: { token: string };
+    result: {
+      alerts: {
+        id: number; method: string; deviceLabel: string; createdAt: string;
+      }[];
+    };
+  };
+  ackLoginAlerts: { args: { token: string }; result: { ok: boolean } };
+  changePassword: {
+    args: { token: string; currentPassword: string; newPassword: string };
+    result: { ok: boolean };
+  };
+  accountRecoveryStatus: {
+    args: { token: string };
+    result: { codesRemaining: number };
+  };
+  generateAccountRecoveryCodes: {
+    args: { token: string; password: string };
+    result: { codes: string[] };
+  };
+  resetPasswordWithRecovery: {
+    args: { email: string; code: string; newPassword: string; totpCode?: string };
+    result: { ok: boolean };
+  };
+  passkeyList: {
+    args: { token: string };
+    result: {
+      passkeys: {
+        id: number; label: string; createdAt: string;
+        lastUsedAt: string | null;
+      }[];
+    };
+  };
+  passkeyRegisterOptions: {
+    args: { token: string };
+    result: {
+      challenge: string; rpId: string; userId: string;
+      userName: string; userDisplayName: string;
+      excludeCredentialIds: string[];
+    };
+  };
+  passkeyRegister: {
+    args: {
+      token: string; credentialId: string; clientDataJSON: string;
+      attestationObject: string; label?: string;
+    };
+    result: { ok: boolean };
+  };
+  passkeyRemove: {
+    args: { token: string; passkeyId: number };
+    result: { ok: boolean };
+  };
+  passkeyLoginOptions: {
+    args: Record<string, never>;
+    result: { challenge: string; rpId: string };
+  };
+  passkeyLogin: {
+    args: {
+      credentialId: string; clientDataJSON: string;
+      authenticatorData: string; signature: string;
+    };
+    result:
+      | { requiresTotp: false; user: UserOut }
+      | { requiresTotp: true; challengeToken: string };
+  };
+  adminAuditLog: {
+    args: { token: string };
+    result: {
+      entries: {
+        id: number; actorEmail: string | null; action: string;
+        detail: string | null; createdAt: string;
+      }[];
+    };
+  };
+  adminSetPublicMask: {
+    args: { token: string; masked: boolean };
+    result: { ok: boolean; publicMaskValues: boolean };
   };
   totpStatus: {
     args: { token: string };
@@ -409,6 +515,7 @@ export interface Actions {
       }[];
       registrationOpen: boolean;
       maxUsers: number;
+      publicMaskValues: boolean;
     };
   };
   adminUpdateRegistration: {
@@ -532,6 +639,7 @@ export interface Actions {
     args: { token?: string };
     result: {
       readOnly: boolean;
+      maskedValues?: boolean;
       ownerName: string;
       caixinhas: CaixinhaOut[];
       cdi: CdiInfoOut;
@@ -602,13 +710,29 @@ export type Api = {
 export type ApiResponse<TApi, K extends keyof Actions> = Actions[K]["result"];
 export type ApiRequest<TApi, K extends keyof Actions> = Actions[K]["args"];
 
+function csrfToken(): string {
+  const match = document.cookie.match(/(?:^|;\s*)pf_csrf=([^;]*)/);
+  return match?.[1] ? decodeURIComponent(match[1]) : "";
+}
+
 async function call(action: string, args: unknown): Promise<unknown> {
+  // "sessao" é o sentinela de "logado pelo cookie httpOnly": não vai
+  // para o servidor. Token de verdade (migração) vai como está.
+  let finalArgs = args;
+  if (args && typeof args === "object" && !Array.isArray(args)) {
+    const obj = { ...(args as Record<string, unknown>) };
+    if (obj.token === "sessao" || obj.token === "") delete obj.token;
+    finalArgs = obj;
+  }
   let res: Response;
   try {
     res = await fetch("/api", {
       method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ action, args }),
+      headers: {
+        "content-type": "application/json",
+        "x-csrf-token": csrfToken(),
+      },
+      body: JSON.stringify({ action, args: finalArgs }),
     });
   } catch {
     throw new Error("Sem conexão com o servidor. Verifique sua internet e tente de novo.");
