@@ -385,7 +385,8 @@ function Panel() {
   const { token, user, logout, requireLogin } = useAuth();
   usePrivacy(); // re-renderiza a árvore quando o olho alterna (fmt lê a flag)
   const readOnly = !user;
-  const [view, setView] = useState<"painel" | "lancamentos" | "resumo" | "caixinhas" | "ano" | "admin">("painel");
+  const [view, setView] = useState<"painel" | "lancamentos" | "resumo" | "caixinhas" | "ano" | "admin">(
+    () => new URLSearchParams(window.location.search).get("view") === "admin" ? "admin" : "painel");
   const [adminSection, setAdminSection] = useState<AdminSection>("visao");
   const isAdminView = view === "admin" && user?.role === "admin";
   const queryClient = useQueryClient();
@@ -409,6 +410,7 @@ function Panel() {
   const [newsInitialId, setNewsInitialId] = useState<number | null>(null);
   const [achievementsOpen, setAchievementsOpen] = useState(false);
   const [ticketsInitialId, setTicketsInitialId] = useState<number | null>(null);
+  const [adminTicketId, setAdminTicketId] = useState<number | null>(null);
   const [notice, setNotice] = useState("");
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState<"todos" | TxType>("todos");
@@ -419,10 +421,93 @@ function Panel() {
   const [historyVisible, setHistoryVisible] = useState(HISTORY_STEP);
   const historyScrollRef = useRef<HTMLDivElement>(null);
 
+  /* Botão voltar do Android/celular: cada tela/modal aberto empilha um
+     estado no histórico do navegador; voltar fecha o modal ou retorna à
+     tela anterior dentro do site, e só sai na tela inicial sem nada aberto.
+     Fechar pelo X/botão consome a entrada (history.back), sem reabrir depois. */
+  const navSnapshot = {
+    view, adminSection, formOpen, deleting, exportOpen, importOpen,
+    statementOpen, bulkDeleteOpen, quickOpen, reportOpen, actionsOpen,
+    ticketsOpen, planOpen, profileOpen, accountOpen, newsOpen, achievementsOpen,
+  };
+  type NavSnapshot = typeof navSnapshot;
+  const navStackRef = useRef<NavSnapshot[]>([]);
+  const navIndexRef = useRef(0);
+  const applyingHistoryRef = useRef(false);
+  useEffect(() => {
+    const key = JSON.stringify(navSnapshot);
+    const stack = navStackRef.current;
+    if (stack.length === 0) {
+      stack.push(navSnapshot);
+      navIndexRef.current = 0;
+      window.history.replaceState({ pfNav: navSnapshot }, "", window.location.href);
+      return;
+    }
+    if (applyingHistoryRef.current) { applyingHistoryRef.current = false; return; }
+    if (JSON.stringify(stack[navIndexRef.current]) === key) return;
+    const prev = stack[navIndexRef.current - 1];
+    if (prev && JSON.stringify(prev) === key) {
+      // Fechou/voltou pela interface: consome a entrada em vez de empilhar outra.
+      navIndexRef.current -= 1;
+      window.history.back();
+      return;
+    }
+    stack.length = navIndexRef.current + 1;
+    stack.push(navSnapshot);
+    navIndexRef.current += 1;
+    window.history.pushState({ pfNav: navSnapshot }, "", window.location.href);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [JSON.stringify(navSnapshot)]);
+  useEffect(() => {
+    const onPop = (e: PopStateEvent) => {
+      const target = (e.state as { pfNav?: NavSnapshot } | null)?.pfNav;
+      if (!target) return;
+      const stack = navStackRef.current;
+      const key = JSON.stringify(target);
+      if (JSON.stringify(stack[navIndexRef.current]) === key) return; // já aplicado (fecho pela interface)
+      if (JSON.stringify(stack[navIndexRef.current - 1]) === key) navIndexRef.current -= 1;
+      else if (JSON.stringify(stack[navIndexRef.current + 1]) === key) navIndexRef.current += 1;
+      else { stack.length = 0; stack.push(target); navIndexRef.current = 0; }
+      applyingHistoryRef.current = true;
+      setView(target.view); setAdminSection(target.adminSection);
+      setFormOpen(target.formOpen); setDeleting(target.deleting);
+      setExportOpen(target.exportOpen); setImportOpen(target.importOpen);
+      setStatementOpen(target.statementOpen); setBulkDeleteOpen(target.bulkDeleteOpen);
+      setQuickOpen(target.quickOpen); setReportOpen(target.reportOpen);
+      setActionsOpen(target.actionsOpen); setTicketsOpen(target.ticketsOpen);
+      setPlanOpen(target.planOpen); setProfileOpen(target.profileOpen);
+      setAccountOpen(target.accountOpen); setNewsOpen(target.newsOpen);
+      setAchievementsOpen(target.achievementsOpen);
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Sem login (ou após sair), a visão admin não existe: volta ao painel.
   useEffect(() => {
     if (!user && view === "admin") setView("painel");
   }, [user, view]);
+
+  // ?view=admin (segunda aba do desktop): entra no admin ao carregar,
+  // respeitando o login — só admin; conta comum ignora e limpa o parâmetro.
+  const adminParamHandled = useRef(false);
+  useEffect(() => {
+    if (adminParamHandled.current || !user) return;
+    if (new URLSearchParams(window.location.search).get("view") !== "admin") return;
+    adminParamHandled.current = true;
+    if (user.role === "admin") setView("admin");
+    else window.history.replaceState(null, "", window.location.pathname);
+  }, [user]);
+
+  // Botão do cabeçalho: desktop abre o admin em segunda aba; celular, mesma aba.
+  const openAdmin = () => {
+    if (window.matchMedia("(min-width: 640px)").matches) {
+      window.open(`${window.location.pathname}?view=admin`, "_blank", "noopener");
+    } else {
+      setView("admin");
+    }
+  };
 
   const dash = useQuery({
     queryKey: ["dashboard", token ? "auth" : "publico", month],
@@ -529,7 +614,7 @@ function Panel() {
           onExit={() => setView("painel")} userName={user?.name}
           bell={user ? (
             <NotificationsBell showNotice={showNotice}
-              onOpenTicket={() => { setAdminSection("tickets"); }}
+              onOpenTicket={(id) => { setAdminTicketId(id ?? null); setAdminSection("tickets"); }}
               onOpenNews={(id) => { setNewsInitialId(id); setNewsOpen(true); }} />
           ) : undefined} />
       ) : (
@@ -571,6 +656,14 @@ function Panel() {
                 onOpenTicket={(id) => { setTicketsInitialId(id); setTicketsOpen(true); }}
                 onOpenNews={(id) => { setNewsInitialId(id); setNewsOpen(true); }} />
             )}
+            {user?.role === "admin" && (
+              <button type="button" onClick={openAdmin} aria-label="Painel admin"
+                className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-full border border-[var(--brand)] bg-[var(--brand-soft)] px-3 py-2 text-sm font-extrabold hover:border-[var(--accent)] sm:px-4">
+                <ShieldCheck size={16} className="text-[var(--brand)]" />
+                <span className="hidden min-[480px]:inline">Painel admin</span>
+                <span className="min-[480px]:hidden">Admin</span>
+              </button>
+            )}
             <PrivacyEyeButton />
             <button type="button" onClick={() => setActionsOpen(true)} aria-haspopup="dialog"
               className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-bold hover:border-[var(--brand)] sm:flex-none">
@@ -606,7 +699,7 @@ function Panel() {
         <div key={isAdminView ? `admin-${adminSection}` : view} className="view-enter">
         {user && <LoginAlertBanner showNotice={showNotice} />}
         {user && !isAdminView && view === "painel" && <BannersStrip />}
-        {isAdminView && <AdminPanel section={adminSection} showNotice={showNotice} />}
+        {isAdminView && <AdminPanel section={adminSection} showNotice={showNotice} initialTicketId={adminTicketId} />}
         {view === "caixinhas" && <CaixinhasPage showNotice={showNotice} />}
         {view === "ano" && <YearReviewPage onPickMonth={(m) => { changeMonth(m); setView("painel"); }} />}
         {(view === "painel" || view === "lancamentos" || view === "resumo") && dash.isPending && <PanelSkeleton label="Carregando seu painel" />}
@@ -2605,11 +2698,11 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
   onProfile: () => void; onAccount: () => void;
   onNews: () => void; onAchievements: () => void; onLogout: () => void;
 }) {
-  const item = "flex min-h-12 w-full items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-left text-sm font-extrabold hover:border-[var(--brand)]";
+  const item = "flex h-full min-h-12 w-full items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-left text-sm font-extrabold hover:border-[var(--brand)]";
   const hint = "block text-xs font-semibold text-[var(--dim)]";
   const group = "text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]";
   return (
-    <Modal title="Mais ações" onClose={onClose}>
+    <Modal title="Mais ações" onClose={onClose} widthClass="sm:max-w-3xl lg:max-w-4xl">
       <div className="space-y-5">
         <div className="space-y-2 sm:hidden">
           <p className={group}>Seções</p>
@@ -2622,8 +2715,8 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
             <span>Ano em revista<span className={hint}>O fechamento do ano, mês a mês</span></span>
           </button>
         </div>
-        <div className="space-y-2">
-          <p className={group}>Lançamentos</p>
+        <div className="grid gap-2 sm:grid-cols-2">
+          <p className={`${group} sm:col-span-2`}>Lançamentos</p>
           <button type="button" onClick={onQuick} className={item}>
             <Zap size={18} className="shrink-0 text-[var(--brand)]" />
             <span>Lançamento rápido por texto<span className={hint}>Digite “99 food 45,90 pix” e o painel preenche o formulário</span></span>
@@ -2650,11 +2743,11 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
           </button>
         </div>
 
-        <div className="space-y-2">
-          <p className={group}>Conta</p>
+        <div className="grid gap-2 sm:grid-cols-2">
+          <p className={`${group} sm:col-span-2`}>Conta</p>
           {user ? (
             <>
-              <p className="rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-sm">
+              <p className="rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-sm sm:col-span-2">
                 <span className="flex flex-wrap items-center gap-2 font-black">
                   <span>{user.name}{user.username ? ` (@${user.username})` : ""}{user.role === "admin" ? " · admin" : ""}</span>
                   {(user as typeof user & ProfileExtras).verified && <VerifiedBadge />}
@@ -2699,7 +2792,7 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
               </button>
             </>
           ) : (
-            <p className="rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-sm font-semibold text-[var(--dim)]">
+            <p className="rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-sm font-semibold text-[var(--dim)] sm:col-span-2">
               Você não está logado. Importar, exportar e excluir pedem login — é só tocar numa ação acima.
             </p>
           )}
@@ -2709,20 +2802,40 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
   );
 }
 
-function Modal({ title, onClose, wide = false, children }: { title: string; onClose: () => void; wide?: boolean; children: ReactNode }) {
+const modalStack: Array<() => void> = [];
+function Modal({ title, onClose, wide = false, widthClass, children }: { title: string; onClose: () => void; wide?: boolean; widthClass?: string; children: ReactNode }) {
   // Portal no body: um ancestral com backdrop-filter/transform/animação
   // (ex.: cabeçalho com backdrop-blur, .view-enter) vira o bloco contentor
   // do fixed e o modal fica preso/deslocado na caixa desse ancestral.
+  useEffect(() => {
+    modalStack.push(onClose);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && modalStack[modalStack.length - 1] === onClose) onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      const i = modalStack.lastIndexOf(onClose);
+      if (i >= 0) modalStack.splice(i, 1);
+      if (modalStack.length === 0) document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKey);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   return createPortal(
-    <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/55 p-0 sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-label={title}>
-      <div className={`max-h-[94dvh] w-full ${wide ? "max-w-2xl" : "max-w-md"} overflow-y-auto overscroll-contain rounded-t-3xl bg-[var(--surface)] px-4 pb-[calc(env(safe-area-inset-bottom)+1.25rem)] pt-2 sm:rounded-3xl sm:px-5 sm:pb-5`}>
-        <div className="sticky top-0 z-10 -mx-4 mb-4 flex items-center gap-2 bg-[var(--surface)] px-4 pb-2 pt-3 sm:-mx-5 sm:px-5">
+    <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/55 p-0 sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-label={title}
+      onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className={`flex max-h-[94dvh] w-full ${widthClass ?? (wide ? "max-w-2xl" : "max-w-md")} flex-col overflow-hidden rounded-t-3xl bg-[var(--surface)] sm:rounded-3xl`}>
+        <div className="flex shrink-0 items-center gap-2 px-4 pb-2 pt-3 sm:px-5">
           <h2 className="min-w-0 flex-1 truncate text-lg font-black tracking-tight">{title}</h2>
           <button type="button" aria-label="Fechar" onClick={onClose} className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-[var(--surface-alt)]">
             <X size={18} />
           </button>
         </div>
-        {children}
+        <div className="min-h-0 overflow-y-auto overscroll-contain px-4 pb-[calc(env(safe-area-inset-bottom)+1.25rem)] pt-2 sm:px-5 sm:pb-5">
+          {children}
+        </div>
       </div>
     </div>, document.body);
 }
@@ -7630,14 +7743,15 @@ function TicketListItem({ t, showOwner, onOpen }: {
   );
 }
 
-function AdminTicketsSection({ showNotice }: { showNotice: (m: string) => void }) {
+function AdminTicketsSection({ showNotice, initialTicketId = null }: { showNotice: (m: string) => void; initialTicketId?: number | null }) {
   const { token } = useAuth();
   const queryClient = useQueryClient();
   const [filter, setFilter] = useState<
     "todos" | "abertos" | "em_atendimento" | "aguardando_usuario" | "fechados" | "meus"
   >("todos");
   const [search, setSearch] = useState("");
-  const [selected, setSelected] = useState<number | null>(null);
+  const [selected, setSelected] = useState<number | null>(initialTicketId);
+  useEffect(() => { if (initialTicketId) setSelected(initialTicketId); }, [initialTicketId]);
   const [catFilter, setCatFilter] = useState<number | 0>(0);
   const [priFilter, setPriFilter] = useState<string>("");
   const list = useQuery({
@@ -8683,7 +8797,7 @@ type ExtraApi = {
   adminNewsSave: (a: {
     token: string; id?: number; title: string; summary: string; body: string;
     category: string; imageUrl: string | null; published: boolean; featured: boolean;
-  }) => Promise<{ ok: boolean; id?: number }>;
+  }) => Promise<{ ok: boolean; id?: number; imageWarning?: string | null }>;
   adminNewsDelete: (a: { token: string; id: number }) => Promise<{ ok: boolean }>;
   bannersList: (a: { token: string }) => Promise<{ banners: BannerOut[] }>;
   bannerTrack: (a: { token: string; id: number; kind: "view" | "click" }) =>
@@ -8692,8 +8806,12 @@ type ExtraApi = {
   adminBannerSave: (a: {
     token: string; id?: number; title: string; description: string;
     imageUrl: string | null; linkUrl: string | null; active: boolean; sort: number;
-  }) => Promise<{ ok: boolean; id?: number }>;
+  }) => Promise<{ ok: boolean; id?: number; imageWarning?: string | null }>;
   adminBannerDelete: (a: { token: string; id: number }) => Promise<{ ok: boolean }>;
+  adminCopyImage: (a: { token: string; url: string }) =>
+    Promise<{ ok: boolean; imageUrl: string | null; imageWarning?: string | null }>;
+  adminLocalizeImages: (a: { token: string }) =>
+    Promise<{ ok: boolean; copied: number; failed: number }>;
   reportCreate: (a: { token: string; username: string; reason: string; detail: string }) =>
     Promise<{ ok: boolean; id?: number }>;
   myReports: (a: { token: string }) => Promise<{ reports: ReportOut[] }>;
@@ -8774,14 +8892,22 @@ function safeHttpUrl(raw: string | null | undefined): string | null {
   } catch { return null; }
 }
 
-/* Imagem externa com fallback: se a URL falhar (404, hotlink
-   bloqueado), mostra o ícone no lugar em vez de imagem quebrada.
-   referrerPolicy evita bloqueio por hotlink em vários CDNs. */
+/* Imagem do painel: cópia interna (/api/media?h=...) ou, só na
+   prévia do admin antes de copiar, URL externa. Membro só recebe
+   caminho interno do servidor. */
+function safeImageUrl(raw: string | null | undefined): string | null {
+  const v = (raw ?? "").trim();
+  if (/^\/api\/media\?h=[a-f0-9]{64}$/.test(v)) return v;
+  return safeHttpUrl(v);
+}
+
+/* Imagem com fallback: se falhar, mostra o ícone no lugar em vez de
+   imagem quebrada. */
 function SafeImage({ src, alt = "", className, fallback }: {
   src: string | null | undefined; alt?: string; className?: string;
   fallback?: ReactNode;
 }) {
-  const url = safeHttpUrl(src);
+  const url = safeImageUrl(src);
   const [failed, setFailed] = useState(false);
   useEffect(() => { setFailed(false); }, [url]);
   if (!url || failed) return <>{fallback ?? null}</>;
@@ -8798,6 +8924,35 @@ function RichBody({ html, className = "" }: { html: string; className?: string }
     <div className={`rich-body ${className}`}
       dangerouslySetInnerHTML={{ __html: clean }} />
   );
+}
+
+
+/* Ao colar link de imagem externa no formulário do admin, o servidor
+   guarda a cópia interna e o campo passa a apontar para ela — a
+   prévia já é a cópia, e membro nenhum carrega imagem de fora. */
+function useExternalImageCopy(
+  imageUrl: string,
+  setImageUrl: (v: string) => void,
+  setError: (v: string) => void,
+) {
+  const { token } = useAuth();
+  const requested = useRef("");
+  useEffect(() => {
+    const v = imageUrl.trim();
+    if (!v || /^\/api\/media\?h=[a-f0-9]{64}$/.test(v)) return;
+    if (!safeHttpUrl(v) || requested.current === v) return;
+    const timer = setTimeout(() => {
+      requested.current = v;
+      apiX.adminCopyImage({ token, url: v })
+        .then((r) => {
+          if (r.imageUrl) { setImageUrl(r.imageUrl); setError(""); }
+          else if (r.imageWarning) setError(r.imageWarning);
+        })
+        .catch((e) => setError(errText(e, "Não foi possível copiar a imagem.")));
+    }, 900);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [imageUrl, token]);
 }
 
 const RICH_COLORS = [
@@ -8842,10 +8997,16 @@ function RichTextEditor({ value, onChange }: {
     if (url) exec("createLink", url);
     setLinkOpen(false); setLinkUrl("");
   };
+  const { token } = useAuth();
   const insertImage = () => {
     const url = safeHttpUrl(imageUrl);
-    if (url) exec("insertImage", url);
     setImageOpen(false); setImageUrl("");
+    if (!url) return;
+    // Copia para dentro do site antes de inserir; se falhar, não
+    // insere imagem externa no texto.
+    apiX.adminCopyImage({ token, url })
+      .then((r) => { if (r.imageUrl) exec("insertImage", r.imageUrl); })
+      .catch(() => { /* sem cópia, sem imagem externa no aviso */ });
   };
   const btn = "grid h-9 w-9 shrink-0 place-items-center rounded-lg text-[var(--dim)] hover:bg-[var(--surface)] hover:text-[var(--text)]";
   const tools: { label: string; icon: ReactNode; run: () => void }[] = [
@@ -10000,6 +10161,19 @@ function AdminNewsSection({ showNotice }: { showNotice: (m: string) => void }) {
     queryKey: ["admin-news"],
     queryFn: () => apiX.adminNewsList({ token }),
   });
+  useExternalImageCopy(imageUrl, setImageUrl, setError);
+  const localizeAll = useMutation({
+    mutationFn: () => apiX.adminLocalizeImages({ token }),
+    onSuccess: (r) => {
+      refresh();
+      queryClient.invalidateQueries({ queryKey: ["admin-banners"] });
+      queryClient.invalidateQueries({ queryKey: ["banners"] });
+      showNotice(r.copied === 0 && r.failed === 0
+        ? "Nenhuma imagem externa restante — tudo já é cópia interna."
+        : `${r.copied} imagem(ns) copiada(s) para dentro do site${r.failed ? `; ${r.failed} não puderam ser copiadas e foram removidas` : ""}.`);
+    },
+    onError: (e) => setError(errText(e, "Não foi possível copiar as imagens.")),
+  });
   const refresh = () => {
     queryClient.invalidateQueries({ queryKey: ["admin-news"] });
     queryClient.invalidateQueries({ queryKey: ["news"] });
@@ -10020,9 +10194,10 @@ function AdminNewsSection({ showNotice }: { showNotice: (m: string) => void }) {
       body, category: category.trim(),
       imageUrl: imageUrl.trim() || null, published, featured,
     }),
-    onSuccess: () => {
+    onSuccess: (r) => {
       setError(""); refresh();
-      showNotice(editing ? "Aviso atualizado." : published ? "Aviso publicado." : "Rascunho salvo.");
+      showNotice(r.imageWarning
+        ?? (editing ? "Aviso atualizado." : published ? "Aviso publicado." : "Rascunho salvo."));
       resetForm();
     },
     onError: (e) => setError(errText(e, "Não foi possível salvar o aviso.")),
@@ -10040,14 +10215,20 @@ function AdminNewsSection({ showNotice }: { showNotice: (m: string) => void }) {
       <div className="flex flex-wrap items-center gap-2">
         <Newspaper size={18} className="text-[var(--brand)]" aria-hidden />
         <h2 className="text-lg font-black tracking-tight">Avisos</h2>
-        <button type="button" className={`${X_PRIMARY} ml-auto`}
+        <button type="button" className={`${X_GHOST} ml-auto`}
+          disabled={localizeAll.isPending}
+          onClick={() => localizeAll.mutate()}>
+          {localizeAll.isPending ? "Copiando imagens…" : "Copiar imagens externas"}
+        </button>
+        <button type="button" className={X_PRIMARY}
           onClick={() => { resetForm(); setFormOpen(true); }}>
           <Plus size={14} aria-hidden /> Novo aviso
         </button>
       </div>
       <p className="mt-1 text-sm text-[var(--dim)]">
         Avisos publicados aparecem em Mais ações → Avisos para todos os membros.
-        Destaque fixa no topo da lista.
+        Destaque fixa no topo da lista. Imagens por link são copiadas para
+        dentro do site ao salvar — os membros nunca carregam imagem de fora.
       </p>
       {error && <p role="alert" className="mt-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
       {formOpen && (
@@ -10111,7 +10292,7 @@ function AdminNewsSection({ showNotice }: { showNotice: (m: string) => void }) {
               Destaque (topo da lista)
             </label>
           </div>
-          {imageUrl.trim() && !safeHttpUrl(imageUrl) && (
+          {imageUrl.trim() && !safeImageUrl(imageUrl) && (
             <p className="mt-3 text-xs font-bold text-[var(--expense)]">
               Endereço de imagem inválido — use um link https direto da imagem.
             </p>
@@ -10204,6 +10385,7 @@ function AdminBannersSection({ showNotice }: { showNotice: (m: string) => void }
     queryKey: ["admin-banners"],
     queryFn: () => apiX.adminBannersList({ token }),
   });
+  useExternalImageCopy(imageUrl, setImageUrl, setError);
   const refresh = () => {
     queryClient.invalidateQueries({ queryKey: ["admin-banners"] });
     queryClient.invalidateQueries({ queryKey: ["banners"] });
@@ -10224,9 +10406,9 @@ function AdminBannersSection({ showNotice }: { showNotice: (m: string) => void }
       linkUrl: linkUrl.trim() || null, active,
       sort: Number.parseInt(sort, 10) || 0,
     }),
-    onSuccess: () => {
+    onSuccess: (r) => {
       setError(""); refresh();
-      showNotice(editing ? "Banner atualizado." : "Banner criado.");
+      showNotice(r.imageWarning ?? (editing ? "Banner atualizado." : "Banner criado."));
       resetForm();
     },
     onError: (e) => setError(errText(e, "Não foi possível salvar o banner.")),
@@ -10252,6 +10434,7 @@ function AdminBannersSection({ showNotice }: { showNotice: (m: string) => void }
       <p className="mt-1 text-sm text-[var(--dim)]">
         Banners ativos aparecem em faixa/carrossel no topo do painel.
         Menor ordem aparece primeiro. Visualizações e cliques são contados.
+        A imagem por link é copiada para dentro do site ao salvar.
       </p>
       {error && <p role="alert" className="mt-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
       {formOpen && (
@@ -10289,7 +10472,7 @@ function AdminBannersSection({ showNotice }: { showNotice: (m: string) => void }
               Ativo (visível no painel)
             </label>
           </div>
-          {safeHttpUrl(imageUrl) ? (
+          {safeImageUrl(imageUrl) ? (
             <SafeImage src={imageUrl} alt="Prévia da imagem do banner"
               className="mt-3 max-h-40 w-full rounded-2xl object-cover"
               fallback={(
@@ -10907,7 +11090,7 @@ function AdminUserActions({ user: u, showNotice }: {
   );
 }
 
-function AdminPanel({ section, showNotice }: { section: AdminSection; showNotice: (m: string) => void }) {
+function AdminPanel({ section, showNotice, initialTicketId = null }: { section: AdminSection; showNotice: (m: string) => void; initialTicketId?: number | null }) {
   const { token, user } = useAuth();
   const queryClient = useQueryClient();
   const [error, setError] = useState("");
@@ -11182,7 +11365,7 @@ function AdminPanel({ section, showNotice }: { section: AdminSection; showNotice
 
       {section === "comercio" && <CommerceSections showNotice={showNotice} />}
 
-      {section === "tickets" && <AdminTicketsSection showNotice={showNotice} />}
+      {section === "tickets" && <AdminTicketsSection showNotice={showNotice} initialTicketId={initialTicketId} />}
 
       {section === "conteudo" && (<>
         <AdminNewsSection showNotice={showNotice} />

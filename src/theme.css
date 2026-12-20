@@ -212,6 +212,7 @@ img, svg, video { max-width: 100%; }
    (ou salvar em PDF pelo navegador) só o relatório aparece, em fundo
    branco e tinta escura, independente do tema da tela. */
 .print-report {
+  max-width: 100%; overflow: hidden; overflow-wrap: anywhere;
   background: #ffffff;
   color: #101c2b;
   border: 1px solid var(--border);
@@ -230,32 +231,54 @@ img, svg, video { max-width: 100%; }
 }
 @media (min-width: 560px) { .print-summary { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 .print-summary > div {
+  min-width: 0; overflow: hidden;
   background: #eef2f7; border-radius: 0.75rem; padding: 0.7rem 0.9rem;
 }
 .print-summary span {
   display: block; font-size: 11px; font-weight: 800;
   text-transform: uppercase; letter-spacing: 0.05em; color: #5a6b80;
 }
-.print-summary strong { font-size: 1.125rem; }
+.print-summary strong { display: block; font-size: clamp(0.92rem, 3.4vw, 1.125rem); line-height: 1.25; overflow-wrap: anywhere; }
 .print-block { margin-top: 1.1rem; }
 .print-report table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .print-report th, .print-report td {
   padding: 0.4rem 0.5rem; border-bottom: 1px solid #d5dde8; text-align: left;
+  overflow-wrap: anywhere;
+}
+.print-report td.print-num, .print-report th.print-right { white-space: nowrap; overflow-wrap: normal; }
+@media (max-width: 560px) {
+  .print-report { padding: 1rem; }
+  .print-report table { font-size: 12px; }
+  .print-report th, .print-report td { padding: 0.35rem 0.3rem; }
 }
 .print-report th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: #5a6b80; }
 .print-report footer { margin-top: 1.2rem; border-top: 1px solid #d5dde8; padding-top: 0.7rem; }
 
 @media print {
   @page { margin: 14mm; }
-  body { background: #ffffff !important; }
-  body * { visibility: hidden; }
-  #print-report, #print-report * { visibility: visible; }
+  html, body { height: auto !important; overflow: visible !important; background: #ffffff !important; }
+  /* Só o relatório: some com o app inteiro e com o modal ao redor dele.
+     Ancestrais do relatório viram caixas estáticas sem altura/rolagem,
+     senão o modal (fixed, max-height, overflow) corta a impressão. */
+  body > *:not(:has(#print-report)) { display: none !important; }
+  *:has(#print-report) {
+    position: static !important; inset: auto !important;
+    width: auto !important; max-width: none !important;
+    height: auto !important; max-height: none !important;
+    overflow: visible !important; background: transparent !important;
+    padding: 0 !important; margin: 0 !important; box-shadow: none !important;
+  }
+  *:has(#print-report) > *:not(:has(#print-report)):not(#print-report) { display: none !important; }
   #print-report {
-    position: absolute; inset: 0 auto auto 0; width: 100%;
-    border: none; border-radius: 0; padding: 0;
+    position: static !important; width: 100%; max-width: 100%;
+    border: none; border-radius: 0; padding: 0; margin: 0;
     -webkit-print-color-adjust: exact; print-color-adjust: exact;
   }
-  .print-block, .print-summary > div { break-inside: avoid; }
+  .print-summary { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .print-summary > div, .print-report tr { break-inside: avoid; }
+  .print-report h4 { break-after: avoid; }
+  .print-report thead { display: table-header-group; }
+  .print-report footer { break-inside: avoid; }
 }
 
 /* Menu inferior: rótulo nunca quebra no meio da palavra. */
