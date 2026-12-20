@@ -171,6 +171,10 @@ próprios lançamentos, categorias e orçamentos.
 | --- | --- |
 | `TURSO_DATABASE_URL` | URL do banco no Turso, ex.: `libsql://painel-financeiro-seuusuario.turso.io` |
 | `TURSO_AUTH_TOKEN` | Token de acesso desse banco, gerado no painel do Turso |
+| `ONEDRIVE_CLIENT_ID` | (Backup) ID do aplicativo registrado no Microsoft Entra |
+| `ONEDRIVE_CLIENT_SECRET` | (Backup) Segredo desse aplicativo |
+| `BACKUP_ENCRYPTION_KEY` | (Backup) Segredo do servidor que protege a chave de backup |
+| `CRON_SECRET` | (Backup) Segredo que a Vercel usa para chamar o backup semanal |
 
 Veja `.env.example`. Sem essas variáveis (desenvolvimento local), o
 servidor usa um arquivo SQLite local (`local.db`) — nunca use isso em
@@ -198,6 +202,73 @@ produção, pois o disco das funções serverless é temporário.
 > (espaço de sobra para finanças pessoais) e arquiva bancos sem nenhum
 > acesso por 10 dias — arquivar não apaga os dados, e usando o painel no
 > dia a dia isso não acontece.
+
+## Backup automático no OneDrive
+
+Toda semana (domingo, 03:00 UTC — meia-noite em Brasília) o painel envia
+uma cópia completa dos dados do administrador (lançamentos, categorias,
+orçamentos, caixinhas, cartões e configurações de registro; **sem** hash
+de senha, sessões ou tentativas de login), criptografada, para a pasta do
+aplicativo no OneDrive dele (**Apps → Painel Financeiro → backups**),
+guardando os **12 backups mais recentes** e apagando os antigos. O arquivo
+se chama `painel-backup-AAAA-MM-DD.json.enc`. No painel admin também dá
+para conectar/desconectar o OneDrive, definir a senha de backup, fazer
+backup na hora, baixar o arquivo criptografado e **restaurar** um backup
+(substitui os dados atuais, com confirmação explícita, tudo numa
+transação: ou entra tudo, ou nada muda).
+
+Acesso mínimo: o aplicativo pede só a permissão delegada
+`Files.ReadWrite.AppFolder` (+ `offline_access` para renovar o acesso) —
+o painel só enxerga a própria pasta no OneDrive, nunca o restante dos
+arquivos. O refresh token fica guardado só no servidor, nunca vai para o
+navegador nem para logs.
+
+Criptografia: existe uma chave de backup aleatória (32 bytes); cada
+arquivo é criptografado com **AES-256-GCM** usando essa chave. A chave
+fica guardada no banco de duas formas, nunca em texto puro: protegida
+pela **senha de backup** definida pelo administrador (PBKDF2, 600 mil
+iterações) — essa cópia vai dentro do cabeçalho do arquivo e é o que
+permite restaurar só com arquivo + senha — e protegida pelo segredo do
+servidor `BACKUP_ENCRYPTION_KEY` (variável de ambiente, fora do banco),
+que é o que permite o backup semanal rodar sozinho. Consequências
+honestas: quem invadir só o OneDrive não lê nada (precisa da senha);
+quem invadir banco **e** variáveis de ambiente do servidor consegue ler
+os backups. **Se esquecer a senha de backup, os arquivos antigos ficam
+ilegíveis** — dá para redefinir a senha, mas ela só vale para os próximos
+backups. Guarde a senha fora do painel.
+
+### Configuração (uma vez)
+
+1. **Registrar o aplicativo na Microsoft:** em
+   [entra.microsoft.com](https://entra.microsoft.com) (login com a conta
+   Microsoft pessoal do OneDrive) → **Aplicativos → Registros de
+   aplicativo → Novo registro**. Nome: `Painel Financeiro`. Tipos de
+   conta: **somente contas pessoais da Microsoft**. URI de
+   redirecionamento (plataforma **Web**):
+   `https://painel-financeiro-ebon-five.vercel.app/api/onedrive-callback`
+   (troque pelo seu domínio, se for outro).
+2. **Permissão:** no aplicativo criado → **Permissões de API → Adicionar
+   uma permissão → Microsoft Graph → Permissões delegadas** → marque
+   `Files.ReadWrite.AppFolder`. (Não precisa de consentimento de
+   administrador para conta pessoal.)
+3. **Segredo:** **Certificados e segredos → Novo segredo do cliente**;
+   copie o **valor** do segredo (ele só aparece uma vez) e o **ID do
+   aplicativo (cliente)** da página Visão geral.
+4. **Variáveis na Vercel:** em Environment Variables do projeto, cadastre
+   `ONEDRIVE_CLIENT_ID` (ID do aplicativo), `ONEDRIVE_CLIENT_SECRET`
+   (valor do segredo), `BACKUP_ENCRYPTION_KEY` e `CRON_SECRET` (dois
+   textos longos e aleatórios, diferentes entre si e de qualquer senha;
+   ex.: gerados por um gerador de senhas com 40+ caracteres). Nunca
+   coloque esses valores no código, no GitHub ou em conversa.
+5. **Publicar** (push no GitHub republica sozinho) e, no painel, entrar
+   como administrador → **Painel admin → Backup automático no OneDrive**
+   → **Conectar OneDrive** (autorizar na Microsoft) → definir a **senha
+   de backup** → **Fazer backup agora** para testar. O semanal roda
+   sozinho a partir daí (Vercel Cron em `vercel.json`, protegido pelo
+   `CRON_SECRET`).
+
+Sem essas variáveis, o restante do painel funciona normalmente; só o
+backup fica indisponível e o painel admin avisa o que falta.
 
 ## Carregamento
 
@@ -241,7 +312,10 @@ arquivo `local.db` na raiz do projeto (ignorado pelo Git).
 
 ```
 api/index.ts       Função serverless (POST /api)
+api/onedrive-callback.ts  Retorno da autorização do OneDrive (OAuth)
+api/cron-backup.ts Backup semanal (Vercel Cron, protegido por segredo)
 server/actions.ts  Todas as ações (auth, admin, finanças, exportação)
+server/backup.ts   Backup criptografado no OneDrive (Graph, AES-GCM)
 server/db.ts       Conexão Turso/libSQL + criação automática do schema
 src/App.tsx        Interface do painel
 src/ErrorPage.tsx  Página de erro (carregamento, 404, error boundary)

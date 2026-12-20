@@ -9,6 +9,12 @@
       "source": "/((?!api/).*)"
     }
   ],
+  "crons": [
+    {
+      "path": "/api/cron-backup",
+      "schedule": "0 3 * * 0"
+    }
+  ],
   "headers": [
     {
       "source": "/(.*)",
