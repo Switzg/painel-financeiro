@@ -61,6 +61,20 @@ function useAuth(): Session {
   return ctx;
 }
 
+/* Remove um parâmetro já processado da barra de endereço sem criar
+   entrada nova no histórico e sem apagar o estado atual (pfNav do
+   botão voltar) nem os demais parâmetros/hash da URL. */
+function removeUrlParam(name: string) {
+  const params = new URLSearchParams(window.location.search);
+  if (!params.has(name)) return;
+  params.delete(name);
+  const query = params.toString();
+  window.history.replaceState(
+    window.history.state, "",
+    `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`,
+  );
+}
+
 type TxType = "receita" | "despesa";
 type TxStatus = "pago" | "pendente";
 type Dashboard = ApiResponse<typeof api, "getDashboard">;
@@ -381,12 +395,14 @@ function AdminHeader({ section, onSection, onExit, userName, bell }: {
   );
 }
 
-function Panel() {
+function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean }) {
   const { token, user, logout, requireLogin } = useAuth();
   usePrivacy(); // re-renderiza a árvore quando o olho alterna (fmt lê a flag)
   const readOnly = !user;
+  // ?view=admin já foi limpo da URL na raiz; a intenção vem por prop e
+  // só vira tela admin para quem realmente é admin (senão, painel).
   const [view, setView] = useState<"painel" | "lancamentos" | "resumo" | "caixinhas" | "ano" | "admin">(
-    () => new URLSearchParams(window.location.search).get("view") === "admin" ? "admin" : "painel");
+    () => adminViewRequested && user?.role === "admin" ? "admin" : "painel");
   const [adminSection, setAdminSection] = useState<AdminSection>("visao");
   const isAdminView = view === "admin" && user?.role === "admin";
   const queryClient = useQueryClient();
@@ -489,16 +505,16 @@ function Panel() {
     if (!user && view === "admin") setView("painel");
   }, [user, view]);
 
-  // ?view=admin (segunda aba do desktop): entra no admin ao carregar,
-  // respeitando o login — só admin; conta comum ignora e limpa o parâmetro.
-  const adminParamHandled = useRef(false);
+  // Intenção do ?view=admin (segunda aba do desktop) quando o login
+  // acontece depois de o painel abrir (visão pública): admin entra no
+  // admin; conta comum ignora, sem página de erro. Quem já estava
+  // logado ao abrir foi resolvido na tela inicial acima.
+  const adminIntentHandled = useRef(Boolean(user));
   useEffect(() => {
-    if (adminParamHandled.current || !user) return;
-    if (new URLSearchParams(window.location.search).get("view") !== "admin") return;
-    adminParamHandled.current = true;
+    if (adminIntentHandled.current || !adminViewRequested || !user) return;
+    adminIntentHandled.current = true;
     if (user.role === "admin") setView("admin");
-    else window.history.replaceState(null, "", window.location.pathname);
-  }, [user]);
+  }, [adminViewRequested, user]);
 
   // Botão do cabeçalho: desktop abre o admin em segunda aba; celular, mesma aba.
   const openAdmin = () => {
@@ -525,7 +541,7 @@ function Panel() {
   useEffect(() => {
     const param = new URLSearchParams(window.location.search).get("onedrive");
     if (!param) return;
-    window.history.replaceState(null, "", window.location.pathname);
+    removeUrlParam("onedrive");
     if (param === "conectado") {
       showNotice("OneDrive conectado. Defina a senha de backup para ativar.");
       if (user?.role === "admin") setView("admin");
@@ -11394,6 +11410,17 @@ export function App() {
   });
   const [loginOpen, setLoginOpen] = useState(false);
 
+  // ?view=admin (botão "Painel admin" em segunda aba no desktop): a
+  // intenção é guardada aqui e o parâmetro sai da barra de endereço
+  // assim que o app abre — para admin, conta comum e deslogado, sem
+  // página de erro. Quem decide a tela é o login: só admin entra no
+  // admin (inclusive se logar depois, na tela de entrada).
+  const [adminViewRequested] = useState(
+    () => new URLSearchParams(window.location.search).get("view") === "admin");
+  useEffect(() => {
+    if (adminViewRequested) removeUrlParam("view");
+  }, [adminViewRequested]);
+
   // Endereço desconhecido (ex.: /qualquer-coisa): a Vercel entrega esta
   // mesma página para todo caminho fora de /api, então quem decide é o
   // cliente — mostra a página de erro 404 sem nem chamar a API.
@@ -11518,7 +11545,7 @@ export function App() {
         requireLogin: () => setLoginOpen(true),
       }}
     >
-      <Panel />
+      <Panel adminViewRequested={adminViewRequested} />
       {loginOpen && !user && (
         <LoginModal canRegister={canRegister} onAuthed={onAuthed} onClose={() => setLoginOpen(false)} />
       )}
