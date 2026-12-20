@@ -400,7 +400,8 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
   usePrivacy(); // re-renderiza a árvore quando o olho alterna (fmt lê a flag)
   const readOnly = !user;
   // ?view=admin já foi limpo da URL na raiz; a intenção vem por prop e
-  // só vira tela admin para quem realmente é admin (senão, painel).
+  // só vira tela admin para quem realmente é admin (conta comum nem
+  // chega aqui com o pedido: a raiz mostra o 404 antes).
   const [view, setView] = useState<"painel" | "lancamentos" | "resumo" | "caixinhas" | "ano" | "admin">(
     () => adminViewRequested && user?.role === "admin" ? "admin" : "painel");
   const [adminSection, setAdminSection] = useState<AdminSection>("visao");
@@ -506,9 +507,10 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
   }, [user, view]);
 
   // Intenção do ?view=admin (segunda aba do desktop) quando o login
-  // acontece depois de o painel abrir (visão pública): admin entra no
-  // admin; conta comum ignora, sem página de erro. Quem já estava
-  // logado ao abrir foi resolvido na tela inicial acima.
+  // acontece depois de o painel abrir: admin entra no admin. Conta
+  // comum com esse pedido é barrada na raiz com o 404, sem revelar
+  // que existe admin. Quem já estava logado ao abrir foi resolvido
+  // na tela inicial acima.
   const adminIntentHandled = useRef(Boolean(user));
   useEffect(() => {
     if (adminIntentHandled.current || !adminViewRequested || !user) return;
@@ -11412,11 +11414,17 @@ export function App() {
 
   // ?view=admin (botão "Painel admin" em segunda aba no desktop): a
   // intenção é guardada aqui e o parâmetro sai da barra de endereço
-  // assim que o app abre — para admin, conta comum e deslogado, sem
-  // página de erro. Quem decide a tela é o login: só admin entra no
-  // admin (inclusive se logar depois, na tela de entrada).
+  // assim que o app abre — para admin, conta comum e deslogado.
+  // Quem decide a tela é o login: admin entra no admin com URL limpa
+  // (inclusive se logar depois, na tela de entrada); conta comum cai
+  // na página de erro 404 genérica, sem revelar que existe admin,
+  // para não ficar tentando; deslogado vê a tela de login.
   const [adminViewRequested] = useState(
     () => new URLSearchParams(window.location.search).get("view") === "admin");
+  // "Voltar ao painel" na tela 404 dispensa o pedido e abre o painel
+  // normal, sem recarregar e sem o parâmetro voltar à URL.
+  const [adminRequestDismissed, setAdminRequestDismissed] = useState(false);
+  const adminRequested = adminViewRequested && !adminRequestDismissed;
   useEffect(() => {
     if (adminViewRequested) removeUrlParam("view");
   }, [adminViewRequested]);
@@ -11494,6 +11502,17 @@ export function App() {
     return <AuthScreen isFirstSetup canRegister={canRegister} onAuthed={onAuthed} site={site} />;
   }
 
+  // Pediu o admin (?view=admin) mas a conta não é admin: 404 em tela
+  // cheia, igual ao de endereço desconhecido — nada na tela revela
+  // que existe área de administração. Vale também para quem logou
+  // agora vindo da tela de entrada com esse pedido.
+  if (adminRequested && user && user.role !== "admin") {
+    return (
+      <ErrorScreen kind="nao-encontrado"
+        onHome={() => setAdminRequestDismissed(true)} />
+    );
+  }
+
   // Modo manutenção: usuário comum logado vê só a tela de manutenção
   // (a API também recusa as ações dele). O admin segue normalmente.
   if (maintenanceEnabled && user && user.role !== "admin") {
@@ -11522,8 +11541,10 @@ export function App() {
 
   // Visão pública desligada e sem sessão: tela de login limpa,
   // sem nenhum dado do painel. Em manutenção, o login continua
-  // disponível para o administrador entrar e desligar.
-  if (!user && (!publicViewEnabled || maintenanceEnabled)) {
+  // disponível para o administrador entrar e desligar. Quem pediu
+  // o admin deslogado também cai no login (mesmo com visão pública
+  // ligada): ao entrar, admin vai ao admin e conta comum, ao 404.
+  if (!user && (!publicViewEnabled || maintenanceEnabled || adminRequested)) {
     return (
       <AuthScreen isFirstSetup={false} canRegister={canRegister}
         onAuthed={onAuthed} maintenance={maintenanceEnabled} site={site} />
@@ -11545,7 +11566,7 @@ export function App() {
         requireLogin: () => setLoginOpen(true),
       }}
     >
-      <Panel adminViewRequested={adminViewRequested} />
+      <Panel adminViewRequested={adminRequested} />
       {loginOpen && !user && (
         <LoginModal canRegister={canRegister} onAuthed={onAuthed} onClose={() => setLoginOpen(false)} />
       )}
