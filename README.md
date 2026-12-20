@@ -282,8 +282,12 @@ o cache entre abas por 30 segundos.
 ## Segurança
 
 Senhas com PBKDF2-HMAC-SHA256 (600 mil iterações, salt por conta);
-sessões com token aleatório de 32 bytes (no banco fica só o SHA-256,
-validade de 30 dias). Login tem limite de tentativas por e-mail e por
+sessões com token aleatório de 32 bytes (no banco fica só o SHA-256)
+em cookie **httpOnly** (`SameSite=Lax`, `Secure` em produção), com
+validade de **7 dias renovada pelo uso** e proteção CSRF dupla
+(conferência de `Origin` + token double-submit `pf_csrf`). Token
+antigo guardado no navegador é migrado para cookie no primeiro
+acesso, sem deslogar ninguém. Login tem limite de tentativas por e-mail e por
 IP (15 min) e registro por IP (1 h). Toda escrita exige sessão e só
 alcança os dados da própria conta; a visualização pública é somente
 leitura dos dados do administrador, como configurado pelo dono.
@@ -297,13 +301,54 @@ escaneia o QR code no aplicativo autenticador (Microsoft/Google
 Authenticator, Authy — gratuito; o QR é desenhado localmente, sem
 serviço externo) e confirma com o código de 6 dígitos. Na ativação
 são gerados 10 códigos de recuperação de uso único, mostrados uma
-única vez (no banco fica só o SHA-256 de cada um). Com o 2FA ativo, o
+única vez (no banco fica só o SHA-256 de cada um), com botões para
+copiar (com método alternativo se a cópia moderna falhar e aviso na
+tela de sucesso ou falha) ou baixar como arquivo
+`painel-financeiro-codigos-recuperacao.txt`, gerado localmente no
+navegador; a chave manual da ativação também tem botão de copiar no
+mesmo padrão. Com o 2FA ativo, o
 login vira duas etapas: e-mail+senha certos devolvem um desafio de
 5 minutos (máx. 5 tentativas, contando também no limite de login) e a
 sessão só nasce após o código do autenticador ou um de recuperação;
 código já usado não vale de novo. O segredo TOTP só aparece na
 ativação — nunca retorna depois, nem em backup/exportação.
 Desativar exige senha + código válido e encerra as outras sessões.
+
+**Mais segurança da conta** (Mais ações → Conta → Segurança da conta,
+tudo gratuito, sem serviço externo):
+
+- **Sessões ativas**: lista os aparelhos logados (rótulo aproximado
+  do navegador/sistema, desde quando e último uso) com botão para
+  encerrar uma sessão ou todas as outras.
+- **Alerta de novo acesso**: cada entrada gera um aviso dentro do
+  painel ("novo acesso", aparelho e método) com "Fui eu" ou "Não fui
+  eu: encerrar outras sessões". Não há alerta por e-mail.
+- **Senha mais forte**: senhas novas (registro, troca, recuperação)
+  precisam de 10+ caracteres e não podem ser comuns/óbvias, sequência,
+  repetição ou o próprio e-mail/nome. A senha atual não é invalidada.
+- **Recuperação de senha sem e-mail**: na área logada a pessoa gera
+  5 códigos de recuperação da conta (uso único, só o hash no banco,
+  copiar/baixar como os do 2FA) e, se esquecer a senha, redefine na
+  tela de entrada com um deles — com o código do 2FA também, se
+  ativo. Limitação honesta: sem código gerado antes, não há
+  recuperação automática (não usamos serviço de e-mail pago); o
+  administrador pode suspender/reativar contas, mas não lê senha de
+  ninguém.
+- **Passkey (WebAuthn)**: registrar neste aparelho e entrar com
+  biometria/PIN, sem digitar a senha; só a chave pública fica no
+  servidor, desafios de uso único de 5 minutos, contador anti-clone.
+  Se o 2FA estiver ativo, ele continua sendo pedido depois da
+  passkey. A passkey vale para este domínio — se o endereço do site
+  mudar, é preciso registrar de novo (senha + 2FA seguem valendo).
+- **Registro de ações** no painel admin: logins (e falhas), 2FA,
+  backup, usuários e configurações, 100 registros mais recentes,
+  sem nenhum segredo.
+- **Máscara da visão pública** (opção do admin, padrão desligada):
+  ligada, o visitante vê ••• no lugar dos valores e o servidor nem
+  envia os números; logado, tudo normal. Descrições e categorias
+  continuam visíveis.
+- **Dependabot** (`.github/dependabot.yml`): toda semana abre pull
+  request com bibliotecas novas; nada é publicado sem revisão.
 
 Se algo falhar — servidor fora do ar, erro inesperado na tela ou um
 endereço que não existe (404) — o painel mostra uma **página de erro**
