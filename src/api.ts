@@ -20,10 +20,17 @@ export type PaymentMethod =
 
 export type SubscriptionStatus = "gratuita" | "paga" | "atrasada";
 
+export type ProfileVisibility = "publico" | "privado";
 export type UserOut = {
   id: number; name: string; username: string | null; email: string;
   role: Role; subscriptionStatus: SubscriptionStatus;
   planId: number | null; planExpiresAt: string | null;
+  profileVisibility: ProfileVisibility; bio: string | null;
+  memberSince: string;
+};
+export type MemberProfileOut = {
+  name: string; username: string | null; bio: string | null;
+  planName: string | null; memberSince: string;
 };
 
 export type PlanOut = {
@@ -467,6 +474,19 @@ export interface Actions {
   changePassword: {
     args: { token: string; currentPassword: string; newPassword: string };
     result: { ok: boolean };
+  };
+  updateProfile: {
+    args: { token: string; name: string; username?: string;
+      visibility: ProfileVisibility; bio?: string };
+    result: { user: UserOut };
+  };
+  listPublicMembers: {
+    args: { token: string; query?: string };
+    result: { members: MemberProfileOut[] };
+  };
+  getMemberProfile: {
+    args: { token: string; username: string };
+    result: { profile: MemberProfileOut & { isMe: boolean; visibility: ProfileVisibility } };
   };
   accountRecoveryStatus: {
     args: { token: string };

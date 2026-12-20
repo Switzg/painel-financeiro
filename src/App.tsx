@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDownRight, ArrowUpRight, Bell, CalendarClock, CalendarRange, Check, ChevronDown, ChevronLeft, ChevronRight,
@@ -63,14 +64,30 @@ type Category = Dashboard["categories"][number];
 
 /* Dropdown próprio (substitui o select nativo, com cara de sistema):
    botão e lista com a identidade marinho/âmbar do painel. A lista é
-   fixa na tela (posição calculada do botão, virando para cima perto do
-   rodapé) para não ser cortada por modal/cartão com rolagem, e fica
+   fixa na tela via portal no body (sem ancestral com transform/
+   animação deslocando as coordenadas), posição calculada do botão,
+   virando para cima perto do rodapé, para não ser cortada por
+   modal/cartão com rolagem, e fica
    sempre dentro da largura da tela no celular. Fecha ao clicar fora,
    Esc ou Tab; setas/Home/End navegam, Enter/Espaço escolhe e digitar
    a primeira letra pula para a opção. Valores e handlers iguais aos
    do select: onChange recebe o value (string) da opção escolhida. */
 type DropdownOption = { value: string; label: ReactNode };
-function Dropdown({ ariaLabel, value, options, onChange, className = "", wrapperClassName = "", disabled = false }: {
+/* Posição da lista em coordenadas da janela (viewport): colada abaixo
+   do botão, ou acima se faltar espaço; nunca sai da tela. */
+export function dropdownPosition(rect: { left: number; right: number; top: number; bottom: number; width: number }, vw: number, vh: number) {
+  const spaceBelow = vh - rect.bottom - 12;
+  const spaceAbove = rect.top - 12;
+  const up = spaceBelow < 220 && spaceAbove > spaceBelow;
+  const width = Math.min(Math.max(rect.width, 180), vw - 16);
+  return {
+    ...(up ? { bottom: vh - rect.top + 6 } : { top: rect.bottom + 6 }),
+    left: Math.min(Math.max(8, rect.left), Math.max(8, vw - width - 8)),
+    width,
+    maxHeight: Math.max(120, Math.min(320, up ? spaceAbove : spaceBelow)),
+  };
+}
+export function Dropdown({ ariaLabel, value, options, onChange, className = "", wrapperClassName = "", disabled = false }: {
   ariaLabel: string;
   value: string | number;
   options: DropdownOption[];
@@ -93,16 +110,7 @@ function Dropdown({ ariaLabel, value, options, onChange, className = "", wrapper
   const openMenu = () => {
     const rect = buttonRef.current?.getBoundingClientRect();
     if (!rect) return;
-    const spaceBelow = window.innerHeight - rect.bottom - 12;
-    const spaceAbove = rect.top - 12;
-    const up = spaceBelow < 220 && spaceAbove > spaceBelow;
-    const width = Math.min(Math.max(rect.width, 180), window.innerWidth - 16);
-    setPos({
-      ...(up ? { bottom: window.innerHeight - rect.top + 6 } : { top: rect.bottom + 6 }),
-      left: Math.min(Math.max(8, rect.left), window.innerWidth - width - 8),
-      width,
-      maxHeight: Math.max(120, Math.min(320, up ? spaceAbove : spaceBelow)),
-    });
+    setPos(dropdownPosition(rect, window.innerWidth, window.innerHeight));
     setActive(selectedIndex >= 0 ? selectedIndex : 0);
     setOpen(true);
   };
@@ -112,7 +120,7 @@ function Dropdown({ ariaLabel, value, options, onChange, className = "", wrapper
   useEffect(() => {
     if (!open) return;
     const onPointer = (e: PointerEvent) => {
-      if (!rootRef.current?.contains(e.target as Node)) close();
+      if (!rootRef.current?.contains(e.target as Node) && !listRef.current?.contains(e.target as Node)) close();
     };
     const onScroll = (e: Event) => {
       if (listRef.current?.contains(e.target as Node)) return;
@@ -165,7 +173,7 @@ function Dropdown({ ariaLabel, value, options, onChange, className = "", wrapper
         <ChevronDown size={16} aria-hidden
           className={`shrink-0 text-[var(--amber)] transition-transform duration-200 ${open ? "rotate-180" : ""}`} />
       </button>
-      {open && pos && (
+      {open && pos && createPortal(
         <div ref={listRef} id={listId} role="listbox" aria-label={ariaLabel}
           className="dropdown-pop fixed z-[70] overflow-y-auto overscroll-contain rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-2xl shadow-black/25"
           style={{ top: pos.top, bottom: pos.bottom, left: pos.left, width: pos.width, maxHeight: pos.maxHeight }}>
@@ -186,8 +194,7 @@ function Dropdown({ ariaLabel, value, options, onChange, className = "", wrapper
               </div>
             );
           })}
-        </div>
-      )}
+        </div>, document.body)}
     </div>
   );
 }
@@ -388,6 +395,8 @@ function Panel() {
   const [actionsOpen, setActionsOpen] = useState(false);
   const [ticketsOpen, setTicketsOpen] = useState(false);
   const [planOpen, setPlanOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
   const [notice, setNotice] = useState("");
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState<"todos" | TxType>("todos");
@@ -847,6 +856,8 @@ function Panel() {
           onAdmin={() => { setActionsOpen(false); setView(view === "admin" ? "painel" : "admin"); }}
           onTickets={() => { setActionsOpen(false); setTicketsOpen(true); }}
           onPlan={() => { setActionsOpen(false); setPlanOpen(true); }}
+          onProfile={() => { setActionsOpen(false); setProfileOpen(true); }}
+          onAccount={() => { setActionsOpen(false); setAccountOpen(true); }}
           onLogout={() => { setActionsOpen(false); logout(); }}
         />
       )}
@@ -870,6 +881,13 @@ function Panel() {
       )}
       {planOpen && user && (
         <MyPlanModal onClose={() => setPlanOpen(false)} showNotice={showNotice} />
+      )}
+      {profileOpen && user && (
+        <ProfileModal onClose={() => setProfileOpen(false)} showNotice={showNotice}
+          onEditAccount={() => { setProfileOpen(false); setAccountOpen(true); }} />
+      )}
+      {accountOpen && user && (
+        <AccountSettingsModal onClose={() => setAccountOpen(false)} showNotice={showNotice} />
       )}
       {bulkDeleteOpen && data && (
         <BulkDeleteDialog categories={data.categories} onClose={() => setBulkDeleteOpen(false)}
@@ -2543,12 +2561,13 @@ function CategoriesPanel({ categories, onChanged, showNotice }: {
    visíveis (Novo lançamento, abas e Entrar); o resto vive aqui, agrupado.
    Permissões iguais às de antes — visitante que tenta escrever cai no
    login pelas mesmas funções openImport/openBulkDelete/openExport. */
-function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onImport, onStatement, onBulkDelete, onExport, onAdmin, onTickets, onPlan, onLogout }: {
+function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onImport, onStatement, onBulkDelete, onExport, onAdmin, onTickets, onPlan, onProfile, onAccount, onLogout }: {
   user: AuthUser; view: string; onClose: () => void;
   onNavigate: (v: "resumo" | "ano") => void;
   onQuick: () => void; onReport: () => void;
   onImport: () => void; onStatement: () => void; onBulkDelete: () => void; onExport: () => void;
-  onAdmin: () => void; onTickets: () => void; onPlan: () => void; onLogout: () => void;
+  onAdmin: () => void; onTickets: () => void; onPlan: () => void;
+  onProfile: () => void; onAccount: () => void; onLogout: () => void;
 }) {
   const item = "flex min-h-12 w-full items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-left text-sm font-extrabold hover:border-[var(--brand)]";
   const hint = "block text-xs font-semibold text-[var(--dim)]";
@@ -2605,6 +2624,14 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
                 </span>
                 <span className="block break-words text-xs font-semibold text-[var(--dim)]">{user.email}</span>
               </p>
+              <button type="button" onClick={onProfile} className={item}>
+                <Users size={18} className="shrink-0 text-[var(--brand)]" />
+                <span>Meu perfil e membros<span className={hint}>Seu perfil de membro e os perfis públicos de outros membros</span></span>
+              </button>
+              <button type="button" onClick={onAccount} className={item}>
+                <Wrench size={18} className="shrink-0 text-[var(--brand)]" />
+                <span>Configurações da conta<span className={hint}>Nome, @, visibilidade do perfil, senha, 2FA, sessões e passkey</span></span>
+              </button>
               <button type="button" onClick={onTickets} className={item}>
                 <Ticket size={18} className="shrink-0 text-[var(--brand)]" />
                 <span>Suporte · tickets<span className={hint}>Abrir chamado, conversar com o admin e acompanhar</span></span>
@@ -2625,12 +2652,6 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
                 <LogOut size={18} className="shrink-0 text-[var(--brand)]" />
                 <span>Sair<span className={hint}>Encerra a sessão neste aparelho</span></span>
               </button>
-              {user.role === "admin" ? (
-                <button type="button" onClick={onAdmin} className={item}>
-                  <ShieldCheck size={18} className="shrink-0 text-[var(--brand)]" />
-                  <span>Segurança da conta<span className={hint}>2FA, passkey, sessões, códigos de recuperação e backup — no painel admin</span></span>
-                </button>
-              ) : (<><TwoFactorSection /><SecuritySection showNotice={undefined} /></>)}
             </>
           ) : (
             <p className="rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-sm font-semibold text-[var(--dim)]">
@@ -6334,7 +6355,7 @@ const AUDIT_LABELS: Record<string, string> = {
   login: "Login", login_falhou: "Login falhou", registro: "Conta criada",
   "2fa_ativado": "2FA ativado", "2fa_desativado": "2FA desativado",
   sessao_revogada: "Sessão encerrada", sessoes_revogadas: "Outras sessões encerradas",
-  senha_trocada: "Senha trocada", senha_recuperada: "Senha recuperada com código",
+  senha_trocada: "Senha trocada", perfil_atualizado: "Perfil atualizado", senha_recuperada: "Senha recuperada com código",
   recuperacao_falhou: "Recuperação de senha falhou",
   codigos_recuperacao_conta: "Códigos de recuperação da conta gerados",
   passkey_registrada: "Passkey registrada", passkey_removida: "Passkey removida",
@@ -7610,6 +7631,195 @@ function TicketsModal({ onClose, showNotice }: {
           </ul>
         </div>
       )}
+    </Modal>
+  );
+}
+
+
+/* Perfil de membro (estilo veja.zip): nome + @nickname, bio e
+   visibilidade público/privado. Perfil público de outro membro só
+   mostra nome, @, bio, plano e desde quando — sem e-mail e sem
+   nenhum dado financeiro. */
+function ProfileCard({ name, username, bio, planName, memberSince, badge }: {
+  name: string; username: string | null; bio: string | null;
+  planName: string | null; memberSince: string; badge?: string;
+}) {
+  const initials = name.trim().split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase()).join("");
+  return (
+    <div className="flex min-w-0 items-start gap-3 rounded-2xl bg-[var(--surface-alt)] p-4">
+      <span aria-hidden className="grid h-12 w-12 shrink-0 place-items-center rounded-full bg-[var(--brand)] text-base font-black text-white">
+        {initials || "?"}
+      </span>
+      <div className="min-w-0">
+        <p className="flex flex-wrap items-center gap-2 text-sm font-black">
+          {name}
+          {username && <span className="font-extrabold text-[var(--brand)]">@{username}</span>}
+          {badge && (
+            <span className="rounded-full bg-[var(--surface)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--dim)]">{badge}</span>
+          )}
+        </p>
+        {bio && <p className="mt-0.5 break-words text-sm font-semibold text-[var(--dim)]">{bio}</p>}
+        <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
+          {planName ? `Plano ${planName} · ` : ""}
+          membro desde {new Date(memberSince).toLocaleDateString("pt-BR")}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function ProfileModal({ onClose, showNotice, onEditAccount }: {
+  onClose: () => void; showNotice: (m: string) => void; onEditAccount: () => void;
+}) {
+  const { token, user } = useAuth();
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const members = useQuery({
+    queryKey: ["public-members", query],
+    queryFn: () => api.listPublicMembers({ token, query: query || undefined }),
+  });
+  const profile = useQuery({
+    queryKey: ["member-profile", selected],
+    queryFn: () => api.getMemberProfile({ token, username: selected! }),
+    enabled: Boolean(selected),
+  });
+  const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--brand)]";
+  return (
+    <Modal title="Meu perfil e membros" onClose={onClose} wide>
+      <div className="space-y-5">
+        {user && (
+          <div className="space-y-2">
+            <ProfileCard name={user.name} username={user.username} bio={user.bio}
+              planName={null} memberSince={user.memberSince}
+              badge={user.profileVisibility === "publico" ? "perfil público" : "perfil privado"} />
+            <p className="text-xs font-semibold text-[var(--dim)]">
+              {user.profileVisibility === "publico"
+                ? "Outros membros logados veem seu nome, @, bio e plano. Nada financeiro, nunca."
+                : "Seu perfil está privado: nenhum outro membro vê você na lista."}
+            </p>
+            <button type="button" onClick={onEditAccount}
+              className="rounded-full border border-[var(--border)] px-4 py-2 text-sm font-extrabold hover:border-[var(--brand)]">
+              Editar perfil e visibilidade
+            </button>
+          </div>
+        )}
+
+        <div>
+          <label className="block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
+            Buscar membro público (nome ou @)
+            <input value={query} onChange={(e) => { setQuery(e.target.value); setSelected(null); }}
+              placeholder="ex.: @gustavo" className={inputCls} />
+          </label>
+          {members.isPending && <p className="py-4 text-sm text-[var(--dim)]">Carregando membros…</p>}
+          {members.data && members.data.members.length === 0 && (
+            <p className="py-4 text-sm font-semibold text-[var(--dim)]">
+              Nenhum membro com perfil público{query ? " para essa busca" : " ainda"}.
+            </p>
+          )}
+          <ul className="mt-3 space-y-2">
+            {members.data?.members.map((m) => (
+              <li key={m.username ?? m.name}>
+                <button type="button" className="w-full text-left"
+                  onClick={() => { setError(""); setSelected(m.username); }}>
+                  <ProfileCard {...m} badge={m.username === user?.username ? "você" : undefined} />
+                </button>
+              </li>
+            ))}
+          </ul>
+          {profile.isPending && selected && (
+            <p className="py-3 text-sm text-[var(--dim)]">Abrindo perfil…</p>
+          )}
+          {profile.error && (
+            <p role="alert" className="mt-3 rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-sm font-bold text-[var(--expense)]">
+              {profile.error instanceof Error ? profile.error.message : "Perfil não encontrado ou privado."}
+            </p>
+          )}
+          {profile.data && (
+            <div className="mt-3">
+              <ProfileCard {...profile.data.profile}
+                badge={profile.data.profile.isMe ? "você" : "perfil público"} />
+            </div>
+          )}
+          {error && <p role="alert" className="mt-2 text-sm font-bold text-[var(--expense)]">{error}</p>}
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+/* Configurações da conta para todos (admin e membro): perfil,
+   visibilidade, senha, 2FA, sessões, códigos de recuperação e
+   passkey — reusando as seções de segurança existentes. */
+function AccountSettingsModal({ onClose, showNotice }: {
+  onClose: () => void; showNotice: (m: string) => void;
+}) {
+  const { token, user } = useAuth();
+  const queryClient = useQueryClient();
+  const [name, setName] = useState(user?.name ?? "");
+  const [username, setUsername] = useState(user?.username ?? "");
+  const [visibility, setVisibility] = useState<"publico" | "privado">(
+    user?.profileVisibility ?? "privado");
+  const [bio, setBio] = useState(user?.bio ?? "");
+  const [error, setError] = useState("");
+  const save = useMutation({
+    mutationFn: () => api.updateProfile({
+      token, name: name.trim(), username: username.trim(),
+      visibility, bio: bio.trim(),
+    }),
+    onSuccess: () => {
+      setError("");
+      queryClient.invalidateQueries({ queryKey: ["auth"] });
+      queryClient.invalidateQueries({ queryKey: ["public-members"] });
+      showNotice("Perfil atualizado.");
+    },
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível salvar."),
+  });
+  const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--brand)]";
+  const labelCls = "block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]";
+  return (
+    <Modal title="Configurações da conta" onClose={onClose} wide>
+      <div className="space-y-5">
+        <section aria-label="Perfil" className="card min-w-0 p-4 sm:p-5">
+          <h2 className="text-lg font-black tracking-tight">Perfil de membro</h2>
+          <p className="mt-1 text-sm font-semibold text-[var(--dim)]">
+            Nome e @nickname aparecem no seu perfil. Público: outros membros
+            logados veem nome, @, bio e plano — nunca e-mail nem finanças.
+          </p>
+          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+            <label className={labelCls}>Nome
+              <input value={name} onChange={(e) => setName(e.target.value)}
+                maxLength={80} className={inputCls} />
+            </label>
+            <label className={labelCls}>Nickname (@)
+              <input value={username} onChange={(e) => setUsername(e.target.value)}
+                maxLength={32} placeholder="ex.: gustavo" className={inputCls} />
+            </label>
+            <label className={labelCls}>Visibilidade do perfil
+              <Dropdown ariaLabel="Visibilidade do perfil" value={visibility}
+                onChange={(v) => setVisibility(v as "publico" | "privado")}
+                className="mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold"
+                options={[
+                  { value: "privado", label: "Privado — só eu vejo" },
+                  { value: "publico", label: "Público — membros logados veem" },
+                ]} />
+            </label>
+            <label className={labelCls}>Bio (opcional)
+              <input value={bio} onChange={(e) => setBio(e.target.value)}
+                maxLength={160} placeholder="Uma linha sobre você" className={inputCls} />
+            </label>
+          </div>
+          {error && (
+            <p role="alert" className="mt-3 rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-sm font-bold text-[var(--expense)]">{error}</p>
+          )}
+          <button type="button" disabled={save.isPending} onClick={() => save.mutate()}
+            className="mt-4 rounded-full bg-[var(--accent)] px-5 py-2.5 text-sm font-extrabold text-[var(--on-accent)] disabled:opacity-60">
+            {save.isPending ? "Salvando…" : "Salvar perfil"}
+          </button>
+        </section>
+        <TwoFactorSection showNotice={showNotice} />
+        <SecuritySection showNotice={showNotice} />
+      </div>
     </Modal>
   );
 }
