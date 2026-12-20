@@ -21,11 +21,81 @@ export type PaymentMethod =
 export type SubscriptionStatus = "gratuita" | "paga" | "atrasada";
 
 export type ProfileVisibility = "publico" | "privado";
+
+/** Links sociais do perfil (todos opcionais; vazio apaga). */
+export type SocialLinks = {
+  instagram: string | null; whatsapp: string | null;
+  youtube: string | null; discord: string | null;
+  contactEmail: string | null; website: string | null;
+};
+
+export type NotificationOut = {
+  id: number; type: string; title: string; message: string;
+  linkKind: string | null; linkId: number | null;
+  read: boolean; createdAt: string;
+};
+
+export type NewsOut = {
+  id: number; title: string; summary: string; body: string;
+  category: string; imageUrl: string | null;
+  published: boolean; featured: boolean; views: number;
+  authorId: number | null; authorName: string | null;
+  createdAt: string; updatedAt: string;
+};
+
+export type BannerOut = {
+  id: number; title: string; description: string;
+  imageUrl: string | null; linkUrl: string | null;
+  active: boolean; sort: number; views: number; clicks: number;
+  createdAt: string; updatedAt: string;
+};
+
+export type ReportStatus = "pendente" | "em_analise" | "resolvida" | "rejeitada";
+export type ReportOut = {
+  id: number;
+  reporterId: number; reporterName: string | null;
+  reporterUsername: string | null;
+  reportedUserId: number; reportedName: string | null;
+  reportedUsername: string | null;
+  reason: string; detail: string | null;
+  status: ReportStatus;
+  assignedAdminId: number | null; assignedName: string | null;
+  resolution: string | null;
+  createdAt: string; updatedAt: string;
+};
+
+export type AchievementOut = {
+  key: string; title: string; description: string;
+  unlocked: boolean; progress: number; target: number;
+};
+
+export type GoalOut = {
+  id: number; title: string;
+  targetCents: number; currentCents: number;
+  deadline: string | null; progressPercent: number;
+  createdAt: string; updatedAt: string;
+};
+
+export type PreferencesOut = {
+  notifyTickets: boolean; notifyNews: boolean; notifyBroadcast: boolean;
+};
+
+export type SubscriptionPaymentOut = {
+  id: number; userId: number;
+  userName: string | null; username: string | null;
+  amountCents: number; method: string; note: string | null;
+  months: number | null;
+  recordedBy: number | null; recordedByName: string | null;
+  createdAt: string;
+};
+
 export type UserOut = {
   id: number; name: string; username: string | null; email: string;
   role: Role; subscriptionStatus: SubscriptionStatus;
   planId: number | null; planExpiresAt: string | null;
   profileVisibility: ProfileVisibility; bio: string | null;
+  verified: boolean; socialLinks: SocialLinks;
+  followersCount: number; followingCount: number;
   memberSince: string;
 };
 export type MemberProfileOut = {
@@ -33,6 +103,9 @@ export type MemberProfileOut = {
   planName: string | null; memberSince: string;
   role?: Role; visibility?: ProfileVisibility;
   isMe?: boolean; subscriptionStatus?: SubscriptionStatus | null;
+  verified: boolean; socialLinks: SocialLinks;
+  followersCount: number; followingCount: number;
+  isFollowing: boolean;
 };
 export type SiteSettingsOut = {
   siteName: string; siteDescription: string; maintenanceMessage: string;
@@ -494,7 +567,8 @@ export interface Actions {
   };
   updateProfile: {
     args: { token: string; name: string; username?: string;
-      visibility: ProfileVisibility; bio?: string };
+      visibility: ProfileVisibility; bio?: string;
+      socialLinks?: Partial<SocialLinks> };
     result: { user: UserOut };
   };
   listPublicMembers: {
@@ -603,6 +677,8 @@ export interface Actions {
         subscriptionUpdatedAt: string | null;
         planId: number | null; planName: string | null;
         planExpiresAt: string | null;
+        verified: boolean; socialLinks: SocialLinks;
+        followersCount: number; followingCount: number;
       }[];
       registrationOpen: boolean;
       maxUsers: number;
@@ -995,6 +1071,176 @@ export interface Actions {
   deleteCaixinha: {
     args: { token: string; id: number };
     result: { deleted: number };
+  };
+  notificationsList: {
+    args: { token: string; unreadOnly?: boolean };
+    result: { notifications: NotificationOut[]; unreadCount: number };
+  };
+  notificationRead: {
+    args: { token: string; id: number };
+    result: { ok: boolean; unreadCount: number };
+  };
+  notificationsReadAll: {
+    args: { token: string };
+    result: { ok: boolean; updated: number; unreadCount: number };
+  };
+  notificationDelete: {
+    args: { token: string; id: number };
+    result: { ok: boolean; deleted: number; unreadCount: number };
+  };
+  notificationsDeleteAll: {
+    args: { token: string };
+    result: { ok: boolean; deleted: number; unreadCount: number };
+  };
+  adminBroadcast: {
+    args: { token: string; title: string; message: string };
+    result: { ok: boolean; sent: number };
+  };
+  newsList: {
+    args: { token: string };
+    result: { news: NewsOut[] };
+  };
+  newsRead: {
+    args: { token: string; id: number };
+    result: { item: NewsOut };
+  };
+  adminNewsList: {
+    args: { token: string };
+    result: { news: NewsOut[] };
+  };
+  adminNewsSave: {
+    args: {
+      token: string; id?: number | null; title: string; summary?: string;
+      body: string; category?: string; imageUrl?: string | null;
+      published: boolean; featured: boolean;
+    };
+    result: { ok: boolean; id: number; notified: number };
+  };
+  adminNewsDelete: {
+    args: { token: string; id: number };
+    result: { ok: boolean };
+  };
+  bannersList: {
+    args: { token: string };
+    result: { banners: BannerOut[] };
+  };
+  bannerTrack: {
+    args: { token: string; id: number; kind: "view" | "click" };
+    result: { ok: boolean };
+  };
+  adminBannersList: {
+    args: { token: string };
+    result: { banners: BannerOut[] };
+  };
+  adminBannerSave: {
+    args: {
+      token: string; id?: number | null; title: string;
+      description?: string; imageUrl?: string | null;
+      linkUrl?: string | null; active: boolean; sort?: number;
+    };
+    result: { ok: boolean; id: number };
+  };
+  adminBannerDelete: {
+    args: { token: string; id: number };
+    result: { ok: boolean };
+  };
+  reportCreate: {
+    args: { token: string; username: string; reason: string; detail?: string };
+    result: { ok: boolean; id: number };
+  };
+  myReports: {
+    args: { token: string };
+    result: { reports: ReportOut[] };
+  };
+  adminReportsList: {
+    args: { token: string; status?: ReportStatus };
+    result: { reports: ReportOut[] };
+  };
+  adminReportUpdate: {
+    args: {
+      token: string; id: number; status?: ReportStatus;
+      assign?: "me" | "none"; resolution?: string | null;
+    };
+    result: { ok: boolean; report: ReportOut | null };
+  };
+  followToggle: {
+    args: { token: string; username: string };
+    result: {
+      ok: boolean; following: boolean; username: string | null;
+      followersCount: number; followingCount: number;
+    };
+  };
+  adminSetVerified: {
+    args: { token: string; userId: number; verified: boolean };
+    result: { ok: boolean; verified: boolean };
+  };
+  adminCreateUser: {
+    args: {
+      token: string; name: string; username?: string | null;
+      email: string; password: string; role: Role;
+      subscriptionStatus: SubscriptionStatus; planId?: number | null;
+    };
+    result: { ok: boolean; id: number; user: UserOut };
+  };
+  adminUpdateUser: {
+    args: {
+      token: string; userId: number; name: string; email: string;
+      username?: string | null; role: Role;
+      subscriptionStatus: SubscriptionStatus;
+      planId?: number | null; suspended?: boolean;
+    };
+    result: { ok: boolean; user: UserOut | null; suspended: boolean };
+  };
+  adminDeleteUser: {
+    args: { token: string; userId: number };
+    result: { ok: boolean };
+  };
+  deleteMyAccount: {
+    args: { token: string; password: string };
+    result: { ok: boolean };
+  };
+  achievementsList: {
+    args: { token: string };
+    result: { achievements: AchievementOut[] };
+  };
+  goalsList: {
+    args: { token: string };
+    result: { goals: GoalOut[] };
+  };
+  goalSave: {
+    args: {
+      token: string; id?: number | null; title: string;
+      targetCents: number; currentCents: number;
+      deadline?: string | null;
+    };
+    result: { ok: boolean; id: number; goal: GoalOut | null };
+  };
+  goalDelete: {
+    args: { token: string; id: number };
+    result: { ok: boolean; deleted: number };
+  };
+  preferencesGet: {
+    args: { token: string };
+    result: { preferences: PreferencesOut };
+  };
+  preferencesSave: {
+    args: { token: string } & PreferencesOut;
+    result: { ok: boolean; preferences: PreferencesOut };
+  };
+  subscriptionPaymentsMine: {
+    args: { token: string };
+    result: { payments: SubscriptionPaymentOut[] };
+  };
+  adminRecordPayment: {
+    args: {
+      token: string; userId: number; amountCents: number;
+      method: string; note?: string; months?: number | null;
+    };
+    result: { ok: boolean; id: number; planExpiresAt: string | null };
+  };
+  adminPaymentsList: {
+    args: { token: string; userId?: number | null };
+    result: { payments: SubscriptionPaymentOut[] };
   };
 }
 

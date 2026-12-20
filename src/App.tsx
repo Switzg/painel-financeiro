@@ -7,7 +7,8 @@ import {
   Fingerprint, KeyRound, Layers, MonitorSmartphone, Plus, Printer, Receipt, Repeat, Search, Sparkles, Trophy, Zap,
   LayoutGrid, ShieldCheck, SlidersHorizontal, Target, Trash2, TrendingDown, TrendingUp,
   Upload, UserPlus, Users, Wallet, X,
-  ArrowLeft, AtSign, BarChart3, Crown, MessageSquare, Pause, Play, Send, Tag, Terminal, Ticket, Wrench,
+  ArrowLeft, AtSign, BadgeCheck, BarChart3, Crown, ExternalLink, Flag, Image as ImageIcon,
+  Megaphone, MessageSquare, Newspaper, Pause, Play, Send, Star, Tag, Terminal, Ticket, Wrench,
 } from "lucide-react";
 import { api, type ApiResponse, type CaixinhaKind, type CaixinhaOut, type CardInvoiceOut, type ImportEntry, type PaymentMethod, type SubscriptionStatus, type SiteSettingsOut, type TicketOut, type TicketPriority, type YearReviewOut } from "./api";
 import { parseQuickEntry, type QuickEntryResult } from "./quickEntry";
@@ -327,20 +328,22 @@ function PanelSkeleton({ label }: { label: string }) {
 /* Menu próprio da administração: na view admin, o cabeçalho e as abas
    do site somem e entra esta navegação de seções, com volta clara ao
    site. Cada seção mostra só o seu bloco (menos poluição). */
-type AdminSection = "visao" | "usuarios" | "financeiro" | "comercio" | "tickets" | "console" | "seguranca";
+type AdminSection = "visao" | "usuarios" | "financeiro" | "comercio" | "tickets" | "conteudo" | "denuncias" | "console" | "seguranca";
 const ADMIN_SECTIONS = [
   ["visao", Gauge, "Visão geral"],
   ["usuarios", Users, "Usuários"],
   ["financeiro", Wallet, "Financeiro"],
   ["comercio", Crown, "Planos e licenças"],
   ["tickets", Ticket, "Tickets"],
+  ["conteudo", Newspaper, "Avisos e banners"],
+  ["denuncias", Flag, "Denúncias"],
   ["console", Terminal, "Console"],
   ["seguranca", ShieldCheck, "Segurança"],
 ] as const;
 
-function AdminHeader({ section, onSection, onExit, userName }: {
+function AdminHeader({ section, onSection, onExit, userName, bell }: {
   section: AdminSection; onSection: (s: AdminSection) => void;
-  onExit: () => void; userName?: string;
+  onExit: () => void; userName?: string; bell?: ReactNode;
 }) {
   return (
     <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg)]/92 backdrop-blur pt-safe">
@@ -355,6 +358,7 @@ function AdminHeader({ section, onSection, onExit, userName }: {
               {userName ? `${userName} · administração do Painel Financeiro` : "Administração do Painel Financeiro"}
             </p>
           </div>
+          {bell}
           <button type="button" onClick={onExit}
             className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-full bg-gradient-to-b from-[#f6c453] to-[#e8a317] px-4 py-2 text-sm font-extrabold text-[#231600] shadow-[0_10px_22px_-10px_rgb(232_163_23/0.8)]">
             <ArrowLeft size={16} aria-hidden /> Voltar ao site
@@ -398,6 +402,10 @@ function Panel() {
   const [planOpen, setPlanOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
+  const [newsOpen, setNewsOpen] = useState(false);
+  const [newsInitialId, setNewsInitialId] = useState<number | null>(null);
+  const [achievementsOpen, setAchievementsOpen] = useState(false);
+  const [ticketsInitialId, setTicketsInitialId] = useState<number | null>(null);
   const [notice, setNotice] = useState("");
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState<"todos" | TxType>("todos");
@@ -515,7 +523,12 @@ function Panel() {
       
       {isAdminView ? (
         <AdminHeader section={adminSection} onSection={setAdminSection}
-          onExit={() => setView("painel")} userName={user?.name} />
+          onExit={() => setView("painel")} userName={user?.name}
+          bell={user ? (
+            <NotificationsBell showNotice={showNotice}
+              onOpenTicket={() => { setAdminSection("tickets"); }}
+              onOpenNews={(id) => { setNewsInitialId(id); setNewsOpen(true); }} />
+          ) : undefined} />
       ) : (
       <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg)]/92 backdrop-blur pt-safe">
         <div className="mx-auto flex max-w-[88rem] flex-wrap items-center gap-2 px-3 py-3 sm:px-6">
@@ -549,6 +562,11 @@ function Panel() {
                 className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-full border border-[var(--brand)] bg-[var(--brand-soft)] px-4 py-2 text-sm font-extrabold sm:flex-none">
                 <Lock size={16} /> Entrar
               </button>
+            )}
+            {user && (
+              <NotificationsBell showNotice={showNotice}
+                onOpenTicket={(id) => { setTicketsInitialId(id); setTicketsOpen(true); }}
+                onOpenNews={(id) => { setNewsInitialId(id); setNewsOpen(true); }} />
             )}
             <PrivacyEyeButton />
             <button type="button" onClick={() => setActionsOpen(true)} aria-haspopup="dialog"
@@ -584,6 +602,7 @@ function Panel() {
         )}
         <div key={isAdminView ? `admin-${adminSection}` : view} className="view-enter">
         {user && <LoginAlertBanner showNotice={showNotice} />}
+        {user && !isAdminView && view === "painel" && <BannersStrip />}
         {isAdminView && <AdminPanel section={adminSection} showNotice={showNotice} />}
         {view === "caixinhas" && <CaixinhasPage showNotice={showNotice} />}
         {view === "ano" && <YearReviewPage onPickMonth={(m) => { changeMonth(m); setView("painel"); }} />}
@@ -858,6 +877,8 @@ function Panel() {
           onTickets={() => { setActionsOpen(false); setTicketsOpen(true); }}
           onPlan={() => { setActionsOpen(false); setPlanOpen(true); }}
           onProfile={() => { setActionsOpen(false); setProfileOpen(true); }}
+          onNews={() => { setActionsOpen(false); setNewsInitialId(null); setNewsOpen(true); }}
+          onAchievements={() => { setActionsOpen(false); setAchievementsOpen(true); }}
           onAccount={() => { setActionsOpen(false); setAccountOpen(true); }}
           onLogout={() => { setActionsOpen(false); logout(); }}
         />
@@ -878,7 +899,17 @@ function Panel() {
         <ReportDialog month={month} onClose={() => setReportOpen(false)} />
       )}
       {ticketsOpen && user && (
-        <TicketsModal onClose={() => setTicketsOpen(false)} showNotice={showNotice} />
+        <TicketsModal initialTicketId={ticketsInitialId}
+          onClose={() => { setTicketsOpen(false); setTicketsInitialId(null); }}
+          showNotice={showNotice} />
+      )}
+      {newsOpen && user && (
+        <NewsModal initialId={newsInitialId}
+          onClose={() => { setNewsOpen(false); setNewsInitialId(null); }} />
+      )}
+      {achievementsOpen && user && (
+        <AchievementsGoalsModal onClose={() => setAchievementsOpen(false)}
+          showNotice={showNotice} />
       )}
       {planOpen && user && (
         <MyPlanModal onClose={() => setPlanOpen(false)} showNotice={showNotice} />
@@ -2562,13 +2593,14 @@ function CategoriesPanel({ categories, onChanged, showNotice }: {
    visíveis (Novo lançamento, abas e Entrar); o resto vive aqui, agrupado.
    Permissões iguais às de antes — visitante que tenta escrever cai no
    login pelas mesmas funções openImport/openBulkDelete/openExport. */
-function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onImport, onStatement, onBulkDelete, onExport, onAdmin, onTickets, onPlan, onProfile, onAccount, onLogout }: {
+function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onImport, onStatement, onBulkDelete, onExport, onAdmin, onTickets, onPlan, onProfile, onAccount, onNews, onAchievements, onLogout }: {
   user: AuthUser; view: string; onClose: () => void;
   onNavigate: (v: "resumo" | "ano") => void;
   onQuick: () => void; onReport: () => void;
   onImport: () => void; onStatement: () => void; onBulkDelete: () => void; onExport: () => void;
   onAdmin: () => void; onTickets: () => void; onPlan: () => void;
-  onProfile: () => void; onAccount: () => void; onLogout: () => void;
+  onProfile: () => void; onAccount: () => void;
+  onNews: () => void; onAchievements: () => void; onLogout: () => void;
 }) {
   const item = "flex min-h-12 w-full items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-left text-sm font-extrabold hover:border-[var(--brand)]";
   const hint = "block text-xs font-semibold text-[var(--dim)]";
@@ -2620,8 +2652,9 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
           {user ? (
             <>
               <p className="rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-sm">
-                <span className="font-black">
-                  {user.name}{user.username ? ` (@${user.username})` : ""}{user.role === "admin" ? " · admin" : ""}
+                <span className="flex flex-wrap items-center gap-2 font-black">
+                  <span>{user.name}{user.username ? ` (@${user.username})` : ""}{user.role === "admin" ? " · admin" : ""}</span>
+                  {(user as typeof user & ProfileExtras).verified && <VerifiedBadge />}
                 </span>
                 <span className="block break-words text-xs font-semibold text-[var(--dim)]">{user.email}</span>
               </p>
@@ -2640,6 +2673,14 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
               <button type="button" onClick={onPlan} className={item}>
                 <Crown size={18} className="shrink-0 text-[var(--brand)]" />
                 <span>Meu plano<span className={hint}>Plano atual, resgatar licença VIP e testar cupom</span></span>
+              </button>
+              <button type="button" onClick={onNews} className={item}>
+                <Newspaper size={18} className="shrink-0 text-[var(--brand)]" />
+                <span>Avisos<span className={hint}>Novidades e comunicados da administração</span></span>
+              </button>
+              <button type="button" onClick={onAchievements} className={item}>
+                <Trophy size={18} className="shrink-0 text-[var(--brand)]" />
+                <span>Conquistas e metas<span className={hint}>Seu progresso, conquistas desbloqueadas e metas de economia</span></span>
               </button>
               {user.role === "admin" && (
                 <button type="button" onClick={onAdmin} className={item} aria-pressed={view === "admin"}>
@@ -7369,8 +7410,8 @@ function TicketDetailView({ ticketId, isAdmin, showNotice }: {
     return <ErrorCard title="Não foi possível carregar o ticket." onRetry={() => detail.refetch()} />;
   }
   const t = detail.data.ticket;
-  const mine = t.assignedAdminId === user?.id;
-  const lockedByOther = isAdmin && t.assignedAdminId !== null && !mine;
+  const assignedToMe = t.assignedAdminId === user?.id;
+  const lockedByOther = isAdmin && t.assignedAdminId !== null && !assignedToMe;
   const ghostCls = "rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold hover:border-[var(--brand)] disabled:opacity-60";
   const inputCls = "w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--brand)]";
 
@@ -7464,12 +7505,19 @@ function TicketDetailView({ ticketId, isAdmin, showNotice }: {
       <div className="mt-3 max-h-96 space-y-2 overflow-y-auto overscroll-contain rounded-2xl bg-[var(--surface-alt)] p-3">
         {detail.data.messages.map((m) => {
           const fromAdmin = m.authorRole === "admin";
+          /* Regra do chat: quem está VENDO fica à DIREITA e o outro
+             lado à ESQUERDA, nos dois lados da conversa. No admin,
+             as mensagens do suporte (admin) são "minhas" (direita);
+             na visão do usuário, as dele são "minhas" (direita) e o
+             suporte fica à esquerda. Nota interna só existe no
+             admin e, sendo do suporte, também fica à direita. */
+          const mine = isAdmin ? m.authorRole === "admin" : m.authorRole === "user";
           return (
-            <div key={m.id} className={`flex ${fromAdmin ? "justify-end" : "justify-start"}`}>
+            <div key={m.id} className={`flex ${mine ? "justify-end" : "justify-start"}`}>
               <div className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm ${m.isInternal
                 ? "border border-dashed border-[var(--warn)] bg-[var(--amber-soft)]"
-                : fromAdmin ? "bg-[var(--brand)] text-white" : "bg-[var(--surface)]"}`}>
-                <p className={`text-[11px] font-extrabold ${fromAdmin && !m.isInternal ? "text-white/85" : "text-[var(--dim)]"}`}>
+                : mine ? "bg-[var(--brand)] text-white shadow-sm" : "bg-[var(--surface)]"}`}>
+                <p className={`text-[11px] font-extrabold ${mine && !m.isInternal ? "text-white/85" : "text-[var(--dim)]"}`}>
                   {fromAdmin
                     ? `Suporte · ${m.authorName}${m.authorUsername ? ` (@${m.authorUsername})` : ""}`
                     : `${m.authorName}${m.authorUsername ? ` (@${m.authorUsername})` : ""} · usuário`}
@@ -7511,7 +7559,7 @@ function TicketDetailView({ ticketId, isAdmin, showNotice }: {
                 Assumir ticket
               </button>
             )}
-            {isAdmin && mine && (
+            {isAdmin && assignedToMe && (
               <button type="button" className={ghostCls} disabled={release.isPending}
                 onClick={() => release.mutate()}>
                 Liberar para a fila
@@ -7807,12 +7855,13 @@ function AdminTicketsSection({ showNotice }: { showNotice: (m: string) => void }
 
 /* Suporte do usuário: meus tickets, abrir novo (sem escolher
    prioridade — ela vem da categoria × plano), conversar. */
-function TicketsModal({ onClose, showNotice }: {
+function TicketsModal({ onClose, showNotice, initialTicketId = null }: {
   onClose: () => void; showNotice: (m: string) => void;
+  initialTicketId?: number | null;
 }) {
   const { token } = useAuth();
   const queryClient = useQueryClient();
-  const [selected, setSelected] = useState<number | null>(null);
+  const [selected, setSelected] = useState<number | null>(initialTicketId);
   const [creating, setCreating] = useState(false);
   const [subject, setSubject] = useState("");
   const [categoryId, setCategoryId] = useState<number | 0>(0);
@@ -7958,10 +8007,10 @@ function ProfileAvatar({ name, size = "md" }: { name: string; size?: "md" | "lg"
   );
 }
 
-function ProfileCard({ name, username, bio, planName, memberSince, badge }: {
+function ProfileCard({ name, username, bio, planName, memberSince, badge, verified, followersCount, followingCount }: {
   name: string; username: string | null; bio: string | null;
   planName: string | null; memberSince: string; badge?: string;
-}) {
+} & ProfileExtras) {
   return (
     <div className="flex min-w-0 items-start gap-3 rounded-2xl bg-[var(--surface-alt)] p-4">
       <ProfileAvatar name={name} />
@@ -7969,6 +8018,7 @@ function ProfileCard({ name, username, bio, planName, memberSince, badge }: {
         <p className="flex flex-wrap items-center gap-2 text-sm font-black">
           {name}
           {username && <span className="font-extrabold text-[var(--brand)]">@{username}</span>}
+          {verified && <VerifiedBadge />}
           {badge && (
             <span className="rounded-full bg-[var(--surface)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--dim)]">{badge}</span>
           )}
@@ -7977,6 +8027,9 @@ function ProfileCard({ name, username, bio, planName, memberSince, badge }: {
         <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
           {planName ? `Plano ${planName} · ` : ""}
           membro desde {new Date(memberSince).toLocaleDateString("pt-BR")}
+          {followersCount !== undefined || followingCount !== undefined
+            ? ` · ${followersCount ?? 0} seguidor${(followersCount ?? 0) === 1 ? "" : "es"} · seguindo ${followingCount ?? 0}`
+            : ""}
         </p>
       </div>
     </div>
@@ -7986,15 +8039,34 @@ function ProfileCard({ name, username, bio, planName, memberSince, badge }: {
 /* Página de perfil do membro (estilo veja): tela própria com capa,
    avatar, nome/@, bio, plano, papel e desde quando é membro.
    Nunca mostra e-mail nem dados financeiros. */
-function MemberProfilePage({ username, onBack, onEditAccount }: {
+function MemberProfilePage({ username, onBack, onEditAccount, showNotice }: {
   username: string; onBack: () => void; onEditAccount: () => void;
+  showNotice: (m: string) => void;
 }) {
   const { token } = useAuth();
+  const queryClient = useQueryClient();
+  const [followOverride, setFollowOverride] =
+    useState<{ following: boolean; followersCount: number } | null>(null);
+  const [followError, setFollowError] = useState("");
   const profile = useQuery({
     queryKey: ["member-profile", username],
     queryFn: () => api.getMemberProfile({ token, username }),
   });
   const p = profile.data?.profile;
+  const extras = (p ?? {}) as ProfileExtras;
+  const isFollowing = followOverride?.following ?? Boolean(extras.isFollowing);
+  const followersCount = followOverride?.followersCount ?? extras.followersCount ?? 0;
+  const followingCount = extras.followingCount ?? 0;
+  const follow = useMutation({
+    mutationFn: () => apiX.followToggle({ token, username }),
+    onSuccess: (r) => {
+      setFollowError("");
+      setFollowOverride({ following: r.following, followersCount: r.followersCount });
+      queryClient.invalidateQueries({ queryKey: ["public-members"] });
+      showNotice(r.following ? `Você agora segue @${username}.` : `Você deixou de seguir @${username}.`);
+    },
+    onError: (e) => setFollowError(errText(e, "Não foi possível atualizar. Tente de novo.")),
+  });
   return (
     <div>
       <button type="button" onClick={onBack}
@@ -8016,7 +8088,10 @@ function MemberProfilePage({ username, onBack, onEditAccount }: {
             <div className="flex flex-wrap items-end gap-4">
               <ProfileAvatar name={p.name} size="lg" />
               <div className="min-w-0 flex-1">
-                <h3 className="break-words text-2xl font-black tracking-tight">{p.name}</h3>
+                <h3 className="flex flex-wrap items-center gap-2 break-words text-2xl font-black tracking-tight">
+                  <span className="break-words">{p.name}</span>
+                  {extras.verified && <VerifiedBadge />}
+                </h3>
                 {p.username && (
                   <p className="text-sm font-extrabold opacity-90">@{p.username}</p>
                 )}
@@ -8066,8 +8141,34 @@ function MemberProfilePage({ username, onBack, onEditAccount }: {
                 </dd>
               </div>
             </dl>
+            <p className="num text-sm font-black">
+              {followersCount} <span className="font-bold text-[var(--dim)]">seguidor{followersCount === 1 ? "" : "es"}</span>
+              {" · "}
+              {followingCount} <span className="font-bold text-[var(--dim)]">seguindo</span>
+            </p>
+            <SocialLinksList value={extras.socialLinks} />
+            {!p.isMe && p.username && (
+              <div className="space-y-3">
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" disabled={follow.isPending}
+                    onClick={() => follow.mutate()}
+                    aria-pressed={isFollowing}
+                    className={isFollowing
+                      ? "inline-flex min-h-11 items-center gap-1.5 rounded-full border border-[var(--brand)] bg-[var(--brand-soft)] px-5 py-2.5 text-sm font-black text-[var(--brand)] disabled:opacity-60"
+                      : "inline-flex min-h-11 items-center gap-1.5 rounded-full bg-[var(--accent)] px-5 py-2.5 text-sm font-black text-[var(--on-accent)] disabled:opacity-60"}>
+                    {isFollowing
+                      ? <><Check size={15} aria-hidden /> Seguindo · deixar de seguir</>
+                      : <><UserPlus size={15} aria-hidden /> Seguir</>}
+                  </button>
+                </div>
+                {followError && (
+                  <p role="alert" className="rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{followError}</p>
+                )}
+                <ReportProfileForm username={p.username} showNotice={showNotice} />
+              </div>
+            )}
             <p className="text-xs font-semibold text-[var(--dim)]">
-              Perfil de membro mostra só nome, @, bio e plano.
+              Perfil de membro mostra só nome, @, bio, plano e redes sociais.
               E-mail e dados financeiros nunca aparecem aqui.
             </p>
             {p.isMe && (
@@ -8106,8 +8207,9 @@ function ProfileModal({ onClose, showNotice, onEditAccount }: {
     <Modal title={selected ? "Perfil do membro" : "Meu perfil e membros"}
       onClose={onClose} wide>
       {selected ? (
-        <MemberProfilePage username={selected}
-          onBack={() => setSelected(null)} onEditAccount={onEditAccount} />
+        <MemberProfilePage key={selected} username={selected}
+          onBack={() => setSelected(null)} onEditAccount={onEditAccount}
+          showNotice={showNotice} />
       ) : (
       <div className="space-y-5">
         {user && (
@@ -8117,6 +8219,9 @@ function ProfileModal({ onClose, showNotice, onEditAccount }: {
               onClick={() => user.username && setSelected(user.username)}>
               <ProfileCard name={user.name} username={user.username} bio={user.bio}
                 planName={null} memberSince={user.memberSince}
+                verified={(user as typeof user & ProfileExtras).verified}
+                followersCount={(user as typeof user & ProfileExtras).followersCount}
+                followingCount={(user as typeof user & ProfileExtras).followingCount}
                 badge={user.profileVisibility === "publico" ? "perfil público" : "perfil privado"} />
             </button>
             <p className="text-xs font-semibold text-[var(--dim)]">
@@ -8148,12 +8253,14 @@ function ProfileModal({ onClose, showNotice, onEditAccount }: {
               <li key={m.username ?? m.name}>
                 <button type="button" className="w-full text-left"
                   onClick={() => m.username && setSelected(m.username)}>
-                  <ProfileCard {...m} badge={m.username === user?.username ? "você" : undefined} />
+                  <ProfileCard {...m} {...(m as typeof m & ProfileExtras)}
+                    badge={m.username === user?.username ? "você" : undefined} />
                 </button>
               </li>
             ))}
           </ul>
         </div>
+        <MyReportsList />
       </div>
       )}
     </Modal>
@@ -8173,11 +8280,16 @@ function AccountSettingsModal({ onClose, showNotice }: {
   const [visibility, setVisibility] = useState<"publico" | "privado">(
     user?.profileVisibility ?? "privado");
   const [bio, setBio] = useState(user?.bio ?? "");
+  const [social, setSocial] = useState<Record<string, string>>(
+    () => socialRecord((user as typeof user & ProfileExtras)?.socialLinks));
   const [error, setError] = useState("");
   const save = useMutation({
-    mutationFn: () => api.updateProfile({
+    mutationFn: () => apiX.updateProfile({
       token, name: name.trim(), username: username.trim(),
       visibility, bio: bio.trim(),
+      /* Todas as chaves vão (vazio = null apaga no servidor). */
+      socialLinks: Object.fromEntries(
+        SOCIAL_FIELDS.map((f) => [f.key, (social[f.key] ?? "").trim() || null])),
     }),
     onSuccess: () => {
       setError("");
@@ -8221,6 +8333,21 @@ function AccountSettingsModal({ onClose, showNotice }: {
                 maxLength={160} placeholder="Uma linha sobre você" className={inputCls} />
             </label>
           </div>
+          <div className="mt-5">
+            <p className="text-sm font-black">Redes sociais</p>
+            <p className="mt-0.5 text-xs font-semibold text-[var(--dim)]">
+              Links que aparecem no seu perfil público (só http/https). Deixe em branco para não mostrar.
+            </p>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              {SOCIAL_FIELDS.map((f) => (
+                <label key={f.key} className={labelCls}>{f.label}
+                  <input value={social[f.key] ?? ""} inputMode="url" maxLength={300}
+                    onChange={(e) => setSocial((prev) => ({ ...prev, [f.key]: e.target.value }))}
+                    placeholder={f.placeholder} className={inputCls} />
+                </label>
+              ))}
+            </div>
+          </div>
           {error && (
             <p role="alert" className="mt-3 rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-sm font-bold text-[var(--expense)]">{error}</p>
           )}
@@ -8229,8 +8356,11 @@ function AccountSettingsModal({ onClose, showNotice }: {
             {save.isPending ? "Salvando…" : "Salvar perfil"}
           </button>
         </section>
+        <NotificationPreferencesSection showNotice={showNotice} />
+        <MyPaymentsSection />
         <TwoFactorSection showNotice={showNotice} />
         <SecuritySection showNotice={showNotice} />
+        <DeleteAccountSection />
       </div>
     </Modal>
   );
@@ -8464,6 +8594,2071 @@ function SiteSettingsSection({ site, showNotice }: {
   );
 }
 
+/* =====================================================================
+   Notificações, avisos (news), banners, denúncias, seguir/verificado,
+   conquistas, metas, preferências, pagamentos da assinatura e gestão
+   completa de usuários (admin).
+
+   Os métodos já existem em src/api.ts (criados em paralelo pelo agente
+   do servidor); apiX abaixo é só a declaração local do mesmo contrato
+   para o frontend não depender da ordem de chegada dos arquivos.
+   Formatos conferidos contra o api.ts real: socialLinks é objeto
+   {instagram, whatsapp, youtube, discord, contactEmail, website},
+   status de denúncia é pendente|em_analise|resolvida|rejeitada,
+   adminReportUpdate usa assign "me"|"none" e preferencesSave é flat.
+   ===================================================================== */
+
+type SocialLinksValue =
+  | Record<string, string | null | undefined>
+  | { network?: string; label?: string; url?: string; href?: string }[]
+  | null | undefined;
+
+type NotificationOut = {
+  id: number; type: string; title: string; message: string;
+  linkKind: string | null; linkId: number | null;
+  read: boolean; createdAt: string;
+};
+type NewsOut = {
+  id: number; title: string; summary: string; body: string;
+  category: string; imageUrl: string | null;
+  published: boolean; featured: boolean; views: number;
+  createdAt: string; updatedAt: string;
+};
+type BannerOut = {
+  id: number; title: string; description: string;
+  imageUrl: string | null; linkUrl: string | null;
+  active: boolean; sort: number; views: number; clicks: number;
+};
+type ReportOut = {
+  id: number;
+  username?: string | null; reportedUsername?: string | null;
+  targetUsername?: string | null; reportedName?: string | null;
+  reporterName?: string | null; reporterUsername?: string | null;
+  reason: string; detail: string | null; status: string;
+  assignedAdminId?: number | null; assignedName?: string | null;
+  resolution?: string | null; createdAt?: string; updatedAt?: string;
+};
+type AchievementOut = {
+  key: string; title: string; description: string;
+  unlocked: boolean; progress: number; target: number;
+};
+type GoalOut = {
+  id: number; title: string; targetCents: number;
+  currentCents: number; deadline: string | null;
+};
+type NotificationPreferences = {
+  notifyTickets: boolean; notifyNews: boolean; notifyBroadcast: boolean;
+};
+type SubscriptionPaymentOut = {
+  id: number; userId?: number; userName?: string | null;
+  userEmail?: string | null; username?: string | null;
+  amountCents: number; method: string; note?: string | null;
+  months?: number | null; planName?: string | null;
+  createdAt: string;
+};
+/* Extras que perfil/membros/usuário logado passam a trazer. */
+type ProfileExtras = {
+  verified?: boolean; socialLinks?: SocialLinksValue;
+  followersCount?: number; followingCount?: number; isFollowing?: boolean;
+};
+
+type ExtraApi = {
+  notificationsList: (a: { token: string; unreadOnly?: boolean }) =>
+    Promise<{ notifications: NotificationOut[]; unreadCount: number }>;
+  notificationRead: (a: { token: string; id: number }) => Promise<{ ok: boolean }>;
+  notificationsReadAll: (a: { token: string }) => Promise<{ ok: boolean }>;
+  notificationDelete: (a: { token: string; id: number }) => Promise<{ ok: boolean }>;
+  notificationsDeleteAll: (a: { token: string }) => Promise<{ ok: boolean }>;
+  adminBroadcast: (a: { token: string; title: string; message: string }) =>
+    Promise<{ ok: boolean; sent?: number }>;
+  newsList: (a: { token: string }) => Promise<{ news: NewsOut[] }>;
+  newsRead: (a: { token: string; id: number }) =>
+    Promise<{ item?: NewsOut; news?: NewsOut | NewsOut[] }>;
+  adminNewsList: (a: { token: string }) => Promise<{ news: NewsOut[] }>;
+  adminNewsSave: (a: {
+    token: string; id?: number; title: string; summary: string; body: string;
+    category: string; imageUrl: string | null; published: boolean; featured: boolean;
+  }) => Promise<{ ok: boolean; id?: number }>;
+  adminNewsDelete: (a: { token: string; id: number }) => Promise<{ ok: boolean }>;
+  bannersList: (a: { token: string }) => Promise<{ banners: BannerOut[] }>;
+  bannerTrack: (a: { token: string; id: number; kind: "view" | "click" }) =>
+    Promise<{ ok: boolean }>;
+  adminBannersList: (a: { token: string }) => Promise<{ banners: BannerOut[] }>;
+  adminBannerSave: (a: {
+    token: string; id?: number; title: string; description: string;
+    imageUrl: string | null; linkUrl: string | null; active: boolean; sort: number;
+  }) => Promise<{ ok: boolean; id?: number }>;
+  adminBannerDelete: (a: { token: string; id: number }) => Promise<{ ok: boolean }>;
+  reportCreate: (a: { token: string; username: string; reason: string; detail: string }) =>
+    Promise<{ ok: boolean; id?: number }>;
+  myReports: (a: { token: string }) => Promise<{ reports: ReportOut[] }>;
+  adminReportsList: (a: { token: string; status?: string }) =>
+    Promise<{ reports: ReportOut[] }>;
+  adminReportUpdate: (a: {
+    token: string; id: number; status?: string;
+    assign?: "me" | "none"; resolution?: string | null;
+  }) => Promise<{ ok: boolean }>;
+  followToggle: (a: { token: string; username: string }) =>
+    Promise<{ following: boolean; followersCount: number }>;
+  adminSetVerified: (a: { token: string; userId: number; verified: boolean }) =>
+    Promise<{ ok: boolean }>;
+  adminCreateUser: (a: {
+    token: string; name: string; username: string; email: string;
+    password: string; role: "admin" | "user";
+    subscriptionStatus: SubscriptionStatus; planId: number | null;
+  }) => Promise<{ ok: boolean; id?: number }>;
+  adminUpdateUser: (a: {
+    token: string; userId: number; name: string; email: string;
+    username: string; role: "admin" | "user";
+    subscriptionStatus: SubscriptionStatus; planId: number | null;
+    suspended: boolean;
+  }) => Promise<{ ok: boolean }>;
+  adminDeleteUser: (a: { token: string; userId: number }) => Promise<{ ok: boolean }>;
+  deleteMyAccount: (a: { token: string; password: string }) => Promise<{ ok: boolean }>;
+  achievementsList: (a: { token: string }) =>
+    Promise<{ achievements: AchievementOut[] }>;
+  goalsList: (a: { token: string }) => Promise<{ goals: GoalOut[] }>;
+  goalSave: (a: {
+    token: string; id?: number; title: string; targetCents: number;
+    currentCents: number; deadline: string | null;
+  }) => Promise<{ ok: boolean; id?: number }>;
+  goalDelete: (a: { token: string; id: number }) => Promise<{ ok: boolean }>;
+  preferencesGet: (a: { token: string }) =>
+    Promise<{ preferences: NotificationPreferences }>;
+  preferencesSave: (a: { token: string } & NotificationPreferences) =>
+    Promise<{ ok: boolean }>;
+  subscriptionPaymentsMine: (a: { token: string }) =>
+    Promise<{ payments: SubscriptionPaymentOut[] }>;
+  adminRecordPayment: (a: {
+    token: string; userId: number; amountCents: number;
+    method: string; note: string; months: number;
+  }) => Promise<{ ok: boolean; id?: number }>;
+  adminPaymentsList: (a: { token: string }) =>
+    Promise<{ payments: SubscriptionPaymentOut[] }>;
+  /* updateProfile passa a aceitar socialLinks (o resto já existe). */
+  updateProfile: (a: {
+    token: string; name: string; username?: string;
+    visibility: "publico" | "privado"; bio?: string;
+    socialLinks?: Record<string, string | null>;
+  }) => Promise<{ user: unknown }>;
+};
+const apiX = api as unknown as ExtraApi;
+
+const X_INPUT = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--brand)]";
+const X_LABEL = "block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]";
+const X_GHOST = "inline-flex min-h-10 items-center gap-1.5 rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold hover:border-[var(--brand)] disabled:opacity-60";
+const X_PRIMARY = "inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[var(--accent)] px-4 py-2 text-xs font-black text-[var(--on-accent)] disabled:opacity-60";
+const errText = (e: unknown, fallback = "Não foi possível concluir. Tente de novo.") =>
+  e instanceof Error ? e.message : fallback;
+const dateTimeLabel = (iso?: string | null) =>
+  iso ? new Date(iso).toLocaleString("pt-BR") : "";
+const dateOnlyLabel = (iso?: string | null) =>
+  iso ? new Date(`${iso.slice(0, 10)}T12:00:00`).toLocaleDateString("pt-BR") : "";
+
+/* Link seguro: só http/https vira href clicável (nada de javascript:
+   nem data: vindos de banner/perfil). Sem esquema, assume https://. */
+function safeHttpUrl(raw: string | null | undefined): string | null {
+  const v = (raw ?? "").trim();
+  if (!v) return null;
+  const withScheme = /^https?:\/\//i.test(v) ? v
+    : /^[a-z0-9.-]+\.[a-z]{2,}(\/\S*)?$/i.test(v) ? `https://${v}` : null;
+  if (!withScheme) return null;
+  try {
+    const u = new URL(withScheme);
+    return u.protocol === "http:" || u.protocol === "https:" ? u.href : null;
+  } catch { return null; }
+}
+
+/* Mesmas chaves de SocialLinks em src/api.ts. */
+const SOCIAL_FIELDS = [
+  { key: "instagram", label: "Instagram", placeholder: "https://instagram.com/seuusuario" },
+  { key: "whatsapp", label: "WhatsApp", placeholder: "https://wa.me/5511999999999" },
+  { key: "youtube", label: "YouTube", placeholder: "https://youtube.com/@seucanal" },
+  { key: "discord", label: "Discord", placeholder: "https://discord.com/users/seuid" },
+  { key: "contactEmail", label: "E-mail de contato", placeholder: "voce@exemplo.com" },
+  { key: "website", label: "Site", placeholder: "https://seusite.com.br" },
+] as const;
+const socialKeyAlias = (k: string) =>
+  k === "site" || k === "url" ? "website"
+    : k === "email" ? "contactEmail" : k;
+
+/* Normaliza socialLinks venha como objeto {instagram: url} ou como
+   lista [{network, url}] — só links http/https seguros sobrevivem. */
+function socialEntries(value: SocialLinksValue): { key: string; label: string; url: string }[] {
+  const out: { key: string; label: string; url: string }[] = [];
+  const push = (rawKey: string, rawUrl: string | null | undefined) => {
+    const key = socialKeyAlias(rawKey.trim());
+    const raw = (rawUrl ?? "").trim();
+    /* E-mail de contato vira mailto: (validado); o resto só http/https. */
+    const url = key === "contactEmail" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw)
+      ? `mailto:${raw}` : safeHttpUrl(rawUrl);
+    if (!url) return;
+    const known = SOCIAL_FIELDS.find((f) => f.key === key);
+    out.push({ key, label: known?.label ?? rawKey.trim() ?? "Link", url });
+  };
+  if (Array.isArray(value)) {
+    for (const item of value) push(item.network ?? item.label ?? "Link", item.url ?? item.href);
+  } else if (value && typeof value === "object") {
+    for (const [k, v] of Object.entries(value)) push(k, v);
+  }
+  return out;
+}
+function socialRecord(value: SocialLinksValue): Record<string, string> {
+  const rec: Record<string, string> = {};
+  for (const e of socialEntries(value)) rec[e.key] = e.url;
+  return rec;
+}
+
+function VerifiedBadge({ className = "" }: { className?: string }) {
+  return (
+    <span className={`inline-flex items-center gap-1 rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--brand)] ${className}`}
+      title="Conta verificada pela administração">
+      <BadgeCheck size={13} aria-hidden /> verificado
+    </span>
+  );
+}
+
+function SocialLinksList({ value }: { value: SocialLinksValue }) {
+  const entries = socialEntries(value);
+  if (entries.length === 0) return null;
+  return (
+    <ul className="flex flex-wrap gap-1.5" aria-label="Redes sociais">
+      {entries.map((e) => (
+        <li key={`${e.key}-${e.url}`}>
+          <a href={e.url} target="_blank" rel="noopener noreferrer"
+            className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-extrabold text-[var(--brand)] hover:border-[var(--brand)]">
+            {e.label} <ExternalLink size={12} aria-hidden />
+          </a>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function ProgressBar({ value, target, label }: { value: number; target: number; label: string }) {
+  const pct = target > 0 ? Math.min(100, Math.round((value / target) * 100)) : 0;
+  return (
+    <div className="h-2.5 overflow-hidden rounded-full bg-[var(--surface-alt)]"
+      role="progressbar" aria-label={label} aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
+      <div className="h-full rounded-full bg-gradient-to-r from-[var(--brand)] to-[#e8a317] transition-all"
+        style={{ width: `${pct}%` }} />
+    </div>
+  );
+}
+
+/* Sino no cabeçalho logado: contador de não lidas com polling de 30s
+   e modal com a lista (ler, marcar todas, excluir, limpar tudo).
+   Clicar numa notificação de ticket/aviso abre o destino. */
+function NotificationsBell({ showNotice, onOpenTicket, onOpenNews }: {
+  showNotice: (m: string) => void;
+  onOpenTicket: (id: number) => void;
+  onOpenNews: (id: number) => void;
+}) {
+  const { token } = useAuth();
+  const queryClient = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [error, setError] = useState("");
+  const list = useQuery({
+    queryKey: ["notifications"],
+    queryFn: () => apiX.notificationsList({ token }),
+    refetchInterval: 30_000,
+  });
+  const notifications = list.data?.notifications ?? [];
+  const unread = list.data?.unreadCount
+    ?? notifications.filter((n) => !n.read).length;
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ["notifications"] });
+  const fail = (e: unknown) => setError(errText(e));
+  const readOne = useMutation({
+    mutationFn: (id: number) => apiX.notificationRead({ token, id }),
+    onSuccess: refresh, onError: fail,
+  });
+  const readAll = useMutation({
+    mutationFn: () => apiX.notificationsReadAll({ token }),
+    onSuccess: () => { setError(""); refresh(); }, onError: fail,
+  });
+  const removeOne = useMutation({
+    mutationFn: (id: number) => apiX.notificationDelete({ token, id }),
+    onSuccess: refresh, onError: fail,
+  });
+  const clearAll = useMutation({
+    mutationFn: () => apiX.notificationsDeleteAll({ token }),
+    onSuccess: () => {
+      setError(""); setConfirmClear(false); refresh();
+      showNotice("Notificações limpas.");
+    },
+    onError: fail,
+  });
+  const openNotification = (n: NotificationOut) => {
+    if (!n.read) readOne.mutate(n.id);
+    const kind = (n.linkKind ?? n.type ?? "").toLowerCase();
+    if (n.linkId && kind.includes("ticket")) { setOpen(false); onOpenTicket(n.linkId); }
+    else if (n.linkId && (kind.includes("news") || kind.includes("aviso"))) {
+      setOpen(false); onOpenNews(n.linkId);
+    }
+  };
+  return (
+    <>
+      <button type="button" onClick={() => setOpen(true)} aria-haspopup="dialog"
+        aria-label={unread > 0 ? `Notificações, ${unread} não lida${unread === 1 ? "" : "s"}` : "Notificações"}
+        className="relative grid h-11 w-11 shrink-0 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--brand)]">
+        <Bell size={18} aria-hidden />
+        {unread > 0 && (
+          <span className="num absolute -right-1 -top-1 grid min-h-5 min-w-5 place-items-center rounded-full bg-[var(--expense)] px-1 text-[11px] font-black text-white">
+            {unread > 99 ? "99+" : unread}
+          </span>
+        )}
+      </button>
+      {open && (
+        <Modal title="Notificações" onClose={() => setOpen(false)} wide>
+          <div className="mb-3 flex flex-wrap gap-2">
+            <button type="button" className={X_GHOST}
+              disabled={readAll.isPending || unread === 0}
+              onClick={() => readAll.mutate()}>
+              <Check size={14} aria-hidden /> Marcar todas como lidas
+            </button>
+            {confirmClear ? (
+              <>
+                <button type="button" disabled={clearAll.isPending}
+                  onClick={() => clearAll.mutate()}
+                  className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[var(--expense)] px-3.5 py-2 text-xs font-black text-white disabled:opacity-60">
+                  <Trash2 size={14} aria-hidden /> Confirmar limpeza
+                </button>
+                <button type="button" className={X_GHOST}
+                  onClick={() => setConfirmClear(false)}>Cancelar</button>
+              </>
+            ) : (
+              <button type="button" className={`${X_GHOST} text-[var(--expense)]`}
+                disabled={notifications.length === 0}
+                onClick={() => setConfirmClear(true)}>
+                <Trash2 size={14} aria-hidden /> Limpar todas
+              </button>
+            )}
+          </div>
+          {error && <p role="alert" className="mb-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+          {list.isPending && <p className="py-6 text-center text-sm text-[var(--dim)]">Carregando notificações…</p>}
+          {list.error && (
+            <ErrorCard title="Não foi possível carregar as notificações."
+              onRetry={() => list.refetch()} />
+          )}
+          {list.data && notifications.length === 0 && (
+            <p className="py-6 text-center text-sm font-semibold text-[var(--dim)]">
+              Nenhuma notificação por aqui. Quando o suporte responder ou sair um aviso, aparece aqui.
+            </p>
+          )}
+          <ul className="space-y-2">
+            {notifications.map((n) => (
+              <li key={n.id}
+                className={`flex items-start gap-2 rounded-2xl border px-4 py-3 ${n.read ? "border-[var(--border)]" : "border-[var(--brand)] bg-[var(--brand-soft)]"}`}>
+                <button type="button" onClick={() => openNotification(n)}
+                  className="min-w-0 flex-1 text-left"
+                  aria-label={`${n.read ? "" : "Não lida: "}${n.title}`}>
+                  <span className="flex flex-wrap items-center gap-2 text-sm font-black">
+                    {!n.read && <span className="h-2 w-2 shrink-0 rounded-full bg-[#e8a317]" aria-hidden />}
+                    <span className="break-words">{n.title}</span>
+                  </span>
+                  <span className="mt-0.5 block break-words text-sm font-semibold text-[var(--dim)]">{n.message}</span>
+                  <span className="mt-1 block text-[11px] font-semibold text-[var(--dim)]">
+                    {dateTimeLabel(n.createdAt)}
+                    {n.linkId ? " · toque para abrir" : ""}
+                  </span>
+                </button>
+                <button type="button" aria-label={`Excluir notificação ${n.title}`}
+                  disabled={removeOne.isPending}
+                  onClick={() => removeOne.mutate(n.id)}
+                  className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:text-[var(--expense)] disabled:opacity-60">
+                  <Trash2 size={15} aria-hidden />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </Modal>
+      )}
+    </>
+  );
+}
+
+/* Faixa/carrossel de banners ativos no painel: registra view ao exibir
+   cada banner (uma vez por abertura) e click ao tocar; link só abre
+   se for http/https seguro, em nova aba. */
+function BannersStrip() {
+  const { token } = useAuth();
+  const [index, setIndex] = useState(0);
+  const [dismissed, setDismissed] = useState(false);
+  const seenRef = useRef<Set<number>>(new Set());
+  const query = useQuery({
+    queryKey: ["banners"],
+    queryFn: () => apiX.bannersList({ token }),
+    staleTime: 60_000,
+  });
+  const banners = useMemo(
+    () => (query.data?.banners ?? [])
+      .filter((b) => b.active !== false)
+      .sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0)),
+    [query.data],
+  );
+  const safeIndex = banners.length ? Math.min(index, banners.length - 1) : 0;
+  const current = banners[safeIndex];
+  useEffect(() => {
+    if (!current || dismissed || seenRef.current.has(current.id)) return;
+    seenRef.current.add(current.id);
+    void apiX.bannerTrack({ token, id: current.id, kind: "view" }).catch(() => undefined);
+  }, [current, dismissed, token]);
+  useEffect(() => {
+    if (banners.length < 2 || dismissed) return;
+    const t = window.setInterval(
+      () => setIndex((i) => (i + 1) % banners.length), 7000);
+    return () => window.clearInterval(t);
+  }, [banners.length, dismissed]);
+  if (dismissed || !current) return null;
+  const href = safeHttpUrl(current.linkUrl);
+  const image = safeHttpUrl(current.imageUrl);
+  const trackClick = () => {
+    void apiX.bannerTrack({ token, id: current.id, kind: "click" }).catch(() => undefined);
+  };
+  const content = (
+    <>
+      {image && (
+        <img src={image} alt="" loading="lazy"
+          className="absolute inset-0 h-full w-full object-cover" />
+      )}
+      <span className="absolute inset-0 bg-gradient-to-r from-[#0e2a47]/95 via-[#0e2a47]/80 to-[#0e2a47]/35" aria-hidden />
+      <span className="relative block min-w-0 px-4 py-4 pr-12 text-white sm:px-5">
+        <span className="block break-words text-base font-black tracking-tight sm:text-lg">
+          {current.title}
+        </span>
+        {current.description && (
+          <span className="mt-0.5 block break-words text-sm font-semibold text-white/85">
+            {current.description}
+          </span>
+        )}
+        {href && (
+          <span className="mt-2 inline-flex items-center gap-1 rounded-full bg-[#e8a317] px-3 py-1 text-[11px] font-black text-[#231600]">
+            Saiba mais <ExternalLink size={11} aria-hidden />
+          </span>
+        )}
+      </span>
+    </>
+  );
+  return (
+    <section aria-label="Destaques" className="relative mb-4 overflow-hidden rounded-3xl shadow-sm">
+      {href ? (
+        <a href={href} target="_blank" rel="noopener noreferrer" onClick={trackClick}
+          className="relative block min-h-24">{content}</a>
+      ) : (
+        <div className="relative min-h-24">{content}</div>
+      )}
+      <button type="button" aria-label="Fechar destaques" onClick={() => setDismissed(true)}
+        className="absolute right-2.5 top-2.5 grid h-9 w-9 place-items-center rounded-full bg-black/35 text-white">
+        <X size={16} aria-hidden />
+      </button>
+      {banners.length > 1 && (
+        <div className="absolute bottom-2.5 right-3 flex items-center gap-1.5">
+          <button type="button" aria-label="Banner anterior"
+            onClick={() => setIndex((safeIndex - 1 + banners.length) % banners.length)}
+            className="grid h-8 w-8 place-items-center rounded-full bg-black/35 text-white">
+            <ChevronLeft size={15} aria-hidden />
+          </button>
+          {banners.map((b, i) => (
+            <button key={b.id} type="button" aria-label={`Ir para o banner ${i + 1}`}
+              aria-pressed={i === safeIndex} onClick={() => setIndex(i)}
+              className={`h-2 rounded-full transition-all ${i === safeIndex ? "w-5 bg-[#e8a317]" : "w-2 bg-white/60"}`} />
+          ))}
+          <button type="button" aria-label="Próximo banner"
+            onClick={() => setIndex((safeIndex + 1) % banners.length)}
+            className="grid h-8 w-8 place-items-center rounded-full bg-black/35 text-white">
+            <ChevronRight size={15} aria-hidden />
+          </button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/* Avisos (news) em Mais ações: lista com destaque/categoria e leitura
+   completa (newsRead registra a visualização no servidor). */
+function NewsModal({ initialId, onClose }: {
+  initialId: number | null; onClose: () => void;
+}) {
+  const { token } = useAuth();
+  const [selected, setSelected] = useState<number | null>(initialId);
+  const list = useQuery({
+    queryKey: ["news"],
+    queryFn: () => apiX.newsList({ token }),
+  });
+  const reading = useQuery({
+    queryKey: ["news-read", selected],
+    queryFn: () => apiX.newsRead({ token, id: selected as number }),
+    enabled: selected !== null,
+  });
+  const readItem: NewsOut | undefined = reading.data?.item
+    ?? (Array.isArray(reading.data?.news)
+      ? reading.data.news.find((n) => n.id === selected) ?? reading.data.news[0]
+      : reading.data?.news)
+    ?? list.data?.news.find((n) => n.id === selected);
+  const items = [...(list.data?.news ?? [])]
+    .sort((a, b) => Number(b.featured) - Number(a.featured)
+      || b.createdAt.localeCompare(a.createdAt));
+  return (
+    <Modal title={selected ? "Aviso" : "Avisos"} onClose={onClose} wide>
+      {selected !== null ? (
+        <div>
+          <button type="button" onClick={() => setSelected(null)}
+            className="mb-3 inline-flex items-center gap-1 text-sm font-extrabold text-[var(--brand)]">
+            <ChevronLeft size={15} aria-hidden /> Voltar aos avisos
+          </button>
+          {reading.isPending && !readItem && (
+            <p className="py-6 text-center text-sm text-[var(--dim)]">Abrindo aviso…</p>
+          )}
+          {reading.error && !readItem && (
+            <ErrorCard title="Não foi possível abrir este aviso."
+              onRetry={() => reading.refetch()} />
+          )}
+          {readItem && (
+            <article>
+              {safeHttpUrl(readItem.imageUrl) && (
+                <img src={safeHttpUrl(readItem.imageUrl) as string} alt=""
+                  className="mb-4 max-h-64 w-full rounded-3xl object-cover" />
+              )}
+              <p className="flex flex-wrap items-center gap-1.5">
+                {readItem.featured && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[var(--amber-soft)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--warn)]">
+                    <Star size={11} aria-hidden /> destaque
+                  </span>
+                )}
+                {readItem.category && (
+                  <span className="rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--brand)]">
+                    {readItem.category}
+                  </span>
+                )}
+                <span className="text-[11px] font-semibold text-[var(--dim)]">
+                  {dateOnlyLabel(readItem.createdAt)} · {readItem.views} visualizaç{readItem.views === 1 ? "ão" : "ões"}
+                </span>
+              </p>
+              <h3 className="mt-2 break-words text-xl font-black tracking-tight">{readItem.title}</h3>
+              {readItem.summary && (
+                <p className="mt-1 break-words text-sm font-bold text-[var(--dim)]">{readItem.summary}</p>
+              )}
+              <div className="mt-3 space-y-3 text-sm font-semibold leading-relaxed">
+                {(readItem.body || readItem.summary).split(/\n{2,}/).map((para, i) => (
+                  <p key={i} className="whitespace-pre-wrap break-words">{para}</p>
+                ))}
+              </div>
+            </article>
+          )}
+        </div>
+      ) : (
+        <div>
+          {list.isPending && <p className="py-6 text-center text-sm text-[var(--dim)]">Carregando avisos…</p>}
+          {list.error && (
+            <ErrorCard title="Não foi possível carregar os avisos."
+              onRetry={() => list.refetch()} />
+          )}
+          {list.data && items.length === 0 && (
+            <p className="py-6 text-center text-sm font-semibold text-[var(--dim)]">
+              Nenhum aviso publicado ainda.
+            </p>
+          )}
+          <ul className="space-y-2">
+            {items.map((n) => (
+              <li key={n.id}>
+                <button type="button" onClick={() => setSelected(n.id)}
+                  className="flex w-full items-start gap-3 rounded-2xl border border-[var(--border)] px-4 py-3 text-left hover:border-[var(--brand)]">
+                  {safeHttpUrl(n.imageUrl) ? (
+                    <img src={safeHttpUrl(n.imageUrl) as string} alt="" loading="lazy"
+                      className="h-14 w-14 shrink-0 rounded-2xl object-cover" />
+                  ) : (
+                    <span className="grid h-14 w-14 shrink-0 place-items-center rounded-2xl bg-[var(--brand-soft)] text-[var(--brand)]">
+                      <Newspaper size={22} aria-hidden />
+                    </span>
+                  )}
+                  <span className="min-w-0 flex-1">
+                    <span className="flex flex-wrap items-center gap-1.5 text-sm font-black">
+                      <span className="break-words">{n.title}</span>
+                      {n.featured && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--amber-soft)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--warn)]">
+                          <Star size={11} aria-hidden /> destaque
+                        </span>
+                      )}
+                    </span>
+                    {n.summary && (
+                      <span className="mt-0.5 block break-words text-sm font-semibold text-[var(--dim)]">{n.summary}</span>
+                    )}
+                    <span className="mt-1 block text-[11px] font-semibold text-[var(--dim)]">
+                      {n.category ? `${n.category} · ` : ""}{dateOnlyLabel(n.createdAt)}
+                    </span>
+                  </span>
+                  <ChevronRight size={16} className="mt-1 shrink-0 text-[var(--dim)]" aria-hidden />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+/* Conquistas (progresso) e metas pessoais (CRUD) em Mais ações. */
+function AchievementsGoalsModal({ onClose, showNotice }: {
+  onClose: () => void; showNotice: (m: string) => void;
+}) {
+  const { token } = useAuth();
+  const queryClient = useQueryClient();
+  const [editing, setEditing] = useState<GoalOut | null>(null);
+  const [title, setTitle] = useState("");
+  const [target, setTarget] = useState("");
+  const [current, setCurrent] = useState("");
+  const [deadline, setDeadline] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [error, setError] = useState("");
+  const achievements = useQuery({
+    queryKey: ["achievements"],
+    queryFn: () => apiX.achievementsList({ token }),
+  });
+  const goals = useQuery({
+    queryKey: ["goals"],
+    queryFn: () => apiX.goalsList({ token }),
+  });
+  const resetForm = () => {
+    setEditing(null); setTitle(""); setTarget(""); setCurrent(""); setDeadline("");
+  };
+  const save = useMutation({
+    mutationFn: () => {
+      const targetCents = parseAmountToCents(target);
+      if (!title.trim()) throw new Error("Dê um nome para a meta.");
+      if (!targetCents) throw new Error("Informe o valor alvo da meta (ex.: 1.000,00).");
+      const currentCents = current.trim() ? parseAmountToCents(current) ?? 0 : 0;
+      return apiX.goalSave({
+        token, id: editing?.id, title: title.trim(), targetCents,
+        currentCents, deadline: deadline || null,
+      });
+    },
+    onSuccess: () => {
+      setError(""); resetForm();
+      queryClient.invalidateQueries({ queryKey: ["goals"] });
+      queryClient.invalidateQueries({ queryKey: ["achievements"] });
+      showNotice(editing ? "Meta atualizada." : "Meta criada. Bora guardar!");
+    },
+    onError: (e) => setError(errText(e, "Não foi possível salvar a meta.")),
+  });
+  const remove = useMutation({
+    mutationFn: (id: number) => apiX.goalDelete({ token, id }),
+    onSuccess: () => {
+      setError(""); setConfirmDeleteId(null);
+      queryClient.invalidateQueries({ queryKey: ["goals"] });
+      showNotice("Meta excluída.");
+    },
+    onError: (e) => setError(errText(e, "Não foi possível excluir a meta.")),
+  });
+  const startEdit = (g: GoalOut) => {
+    setEditing(g); setTitle(g.title);
+    setTarget(centsToInput(g.targetCents));
+    setCurrent(g.currentCents ? centsToInput(g.currentCents) : "");
+    setDeadline(g.deadline ? g.deadline.slice(0, 10) : "");
+  };
+  const unlockedCount = (achievements.data?.achievements ?? [])
+    .filter((a) => a.unlocked).length;
+  return (
+    <Modal title="Conquistas e metas" onClose={onClose} wide>
+      <div className="space-y-6">
+        <section aria-label="Conquistas">
+          <h3 className="flex items-center gap-2 text-base font-black tracking-tight">
+            <Trophy size={17} className="text-[var(--brand)]" aria-hidden /> Conquistas
+            {achievements.data && (
+              <span className="num text-xs font-bold text-[var(--dim)]">
+                {unlockedCount} de {achievements.data.achievements.length} desbloqueadas
+              </span>
+            )}
+          </h3>
+          {achievements.isPending && <p className="py-4 text-sm text-[var(--dim)]">Carregando conquistas…</p>}
+          {achievements.error && (
+            <ErrorCard title="Não foi possível carregar as conquistas."
+              onRetry={() => achievements.refetch()} />
+          )}
+          <ul className="mt-3 grid gap-2 sm:grid-cols-2">
+            {(achievements.data?.achievements ?? []).map((a) => (
+              <li key={a.key}
+                className={`rounded-2xl border p-3.5 ${a.unlocked ? "border-[var(--brand)] bg-[var(--brand-soft)]" : "border-[var(--border)]"}`}>
+                <p className="flex items-center gap-2 text-sm font-black">
+                  <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-full ${a.unlocked ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface-alt)] text-[var(--dim)]"}`}>
+                    {a.unlocked ? <Trophy size={15} aria-hidden /> : <Lock size={14} aria-hidden />}
+                  </span>
+                  <span className="min-w-0 break-words">{a.title}</span>
+                  {a.unlocked && (
+                    <span className="ml-auto shrink-0 rounded-full bg-[var(--surface)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--brand)]">
+                      desbloqueada
+                    </span>
+                  )}
+                </p>
+                <p className="mt-1.5 break-words text-xs font-semibold text-[var(--dim)]">{a.description}</p>
+                <div className="mt-2.5">
+                  <ProgressBar value={a.progress} target={a.target}
+                    label={`Progresso de ${a.title}`} />
+                  <p className="num mt-1 text-[11px] font-bold text-[var(--dim)]">
+                    {Math.min(a.progress, a.target)} de {a.target}
+                    {a.target > 0 ? ` · ${Math.min(100, Math.round((a.progress / a.target) * 100))}%` : ""}
+                  </p>
+                </div>
+              </li>
+            ))}
+          </ul>
+          {achievements.data && achievements.data.achievements.length === 0 && (
+            <p className="py-3 text-sm font-semibold text-[var(--dim)]">Nenhuma conquista cadastrada ainda.</p>
+          )}
+        </section>
+
+        <section aria-label="Metas">
+          <h3 className="flex items-center gap-2 text-base font-black tracking-tight">
+            <Target size={17} className="text-[var(--brand)]" aria-hidden /> Minhas metas
+          </h3>
+          {goals.isPending && <p className="py-4 text-sm text-[var(--dim)]">Carregando metas…</p>}
+          {goals.error && (
+            <ErrorCard title="Não foi possível carregar as metas."
+              onRetry={() => goals.refetch()} />
+          )}
+          <ul className="mt-3 space-y-2">
+            {(goals.data?.goals ?? []).map((g) => {
+              const pct = g.targetCents > 0
+                ? Math.min(100, Math.round((g.currentCents / g.targetCents) * 100)) : 0;
+              const doneGoal = g.currentCents >= g.targetCents && g.targetCents > 0;
+              return (
+                <li key={g.id} className="rounded-2xl border border-[var(--border)] p-3.5">
+                  <p className="flex flex-wrap items-center gap-2 text-sm font-black">
+                    <span className="min-w-0 break-words">{g.title}</span>
+                    {doneGoal && (
+                      <span className="rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--brand)]">
+                        meta atingida
+                      </span>
+                    )}
+                    <span className="num ml-auto text-xs font-bold text-[var(--dim)]">
+                      {fmt(g.currentCents)} de {fmt(g.targetCents)} · {pct}%
+                    </span>
+                  </p>
+                  <div className="mt-2">
+                    <ProgressBar value={g.currentCents} target={g.targetCents}
+                      label={`Progresso da meta ${g.title}`} />
+                  </div>
+                  <p className="mt-1.5 text-[11px] font-semibold text-[var(--dim)]">
+                    {doneGoal
+                      ? "Você chegou lá. Parabéns!"
+                      : `Faltam ${fmt(Math.max(0, g.targetCents - g.currentCents))}`}
+                    {g.deadline ? ` · prazo ${dateOnlyLabel(g.deadline)}` : ""}
+                  </p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <button type="button" className={X_GHOST} onClick={() => startEdit(g)}>
+                      <Pencil size={13} aria-hidden /> Editar
+                    </button>
+                    {confirmDeleteId === g.id ? (
+                      <>
+                        <button type="button" disabled={remove.isPending}
+                          onClick={() => remove.mutate(g.id)}
+                          className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[var(--expense)] px-3.5 py-2 text-xs font-black text-white disabled:opacity-60">
+                          <Trash2 size={13} aria-hidden /> Confirmar exclusão
+                        </button>
+                        <button type="button" className={X_GHOST}
+                          onClick={() => setConfirmDeleteId(null)}>Cancelar</button>
+                      </>
+                    ) : (
+                      <button type="button" className={`${X_GHOST} text-[var(--expense)]`}
+                        onClick={() => setConfirmDeleteId(g.id)}>
+                        <Trash2 size={13} aria-hidden /> Excluir
+                      </button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+          {goals.data && goals.data.goals.length === 0 && (
+            <p className="py-3 text-sm font-semibold text-[var(--dim)]">
+              Nenhuma meta ainda. Crie a primeira abaixo — ex.: reserva de emergência.
+            </p>
+          )}
+          <form className="mt-4 rounded-2xl bg-[var(--surface-alt)] p-4"
+            onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
+            <p className="text-sm font-black">{editing ? `Editar meta: ${editing.title}` : "Nova meta"}</p>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <label className={`${X_LABEL} sm:col-span-2`}>Nome da meta
+                <input value={title} maxLength={80} onChange={(e) => setTitle(e.target.value)}
+                  placeholder="Ex.: Reserva de emergência" className={X_INPUT} />
+              </label>
+              <label className={X_LABEL}>Valor alvo (R$)
+                <input value={target} inputMode="decimal" onChange={(e) => setTarget(e.target.value)}
+                  placeholder="5.000,00" className={`${X_INPUT} num`} />
+              </label>
+              <label className={X_LABEL}>Já guardado (R$)
+                <input value={current} inputMode="decimal" onChange={(e) => setCurrent(e.target.value)}
+                  placeholder="0,00" className={`${X_INPUT} num`} />
+              </label>
+              <label className={X_LABEL}>Prazo (opcional)
+                <input type="date" value={deadline} onChange={(e) => setDeadline(e.target.value)}
+                  className={X_INPUT} />
+              </label>
+            </div>
+            {error && <p role="alert" className="mt-3 rounded-lg bg-[var(--surface)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button type="submit" disabled={save.isPending} className={X_PRIMARY}>
+                {save.isPending ? "Salvando…" : editing ? "Salvar meta" : "Criar meta"}
+              </button>
+              {editing && (
+                <button type="button" className={X_GHOST} onClick={resetForm}>Cancelar edição</button>
+              )}
+            </div>
+          </form>
+        </section>
+      </div>
+    </Modal>
+  );
+}
+
+const REPORT_REASONS = [
+  { value: "spam", label: "Spam ou propaganda" },
+  { value: "ofensa", label: "Ofensa ou assédio" },
+  { value: "golpe", label: "Golpe ou fraude" },
+  { value: "falso", label: "Perfil falso / se passa por outra pessoa" },
+  { value: "outro", label: "Outro motivo" },
+];
+const reportStatusLabel = (status: string) =>
+  ({ pendente: "pendente", aberta: "pendente", aberto: "pendente", em_analise: "em análise",
+     em_atendimento: "em análise", resolvida: "resolvida", resolvido: "resolvida",
+     rejeitada: "rejeitada", arquivada: "arquivada", fechada: "fechada" } as Record<string, string>)[status]
+  ?? status.replace(/_/g, " ");
+const reportTargetLabel = (r: ReportOut) => {
+  const u = r.reportedUsername ?? r.targetUsername ?? r.username;
+  return u ? `@${u}` : r.reportedName ?? "perfil denunciado";
+};
+
+/* Denunciar um perfil (dentro da página do membro). */
+function ReportProfileForm({ username, showNotice }: {
+  username: string; showNotice: (m: string) => void;
+}) {
+  const { token } = useAuth();
+  const queryClient = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState(REPORT_REASONS[0].value);
+  const [detail, setDetail] = useState("");
+  const [error, setError] = useState("");
+  const send = useMutation({
+    mutationFn: () => apiX.reportCreate({
+      token, username, reason, detail: detail.trim(),
+    }),
+    onSuccess: () => {
+      setError(""); setOpen(false); setDetail("");
+      queryClient.invalidateQueries({ queryKey: ["my-reports"] });
+      showNotice("Denúncia enviada. A administração vai analisar.");
+    },
+    onError: (e) => setError(errText(e, "Não foi possível enviar a denúncia.")),
+  });
+  if (!open) {
+    return (
+      <button type="button" onClick={() => setOpen(true)}
+        className="inline-flex min-h-10 items-center gap-1.5 rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold text-[var(--dim)] hover:border-[var(--expense)] hover:text-[var(--expense)]">
+        <Flag size={13} aria-hidden /> Denunciar perfil
+      </button>
+    );
+  }
+  return (
+    <form className="rounded-2xl border border-[var(--border)] p-4"
+      onSubmit={(e) => { e.preventDefault(); send.mutate(); }}>
+      <p className="flex items-center gap-2 text-sm font-black">
+        <Flag size={15} className="text-[var(--expense)]" aria-hidden />
+        Denunciar @{username}
+      </p>
+      <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
+        A denúncia vai para a administração. A pessoa denunciada não vê quem denunciou.
+      </p>
+      <div className="mt-3 grid gap-3">
+        <label className={X_LABEL}>Motivo
+          <Dropdown ariaLabel="Motivo da denúncia" value={reason}
+            onChange={setReason} className={X_INPUT}
+            options={REPORT_REASONS} />
+        </label>
+        <label className={X_LABEL}>Detalhes (opcional)
+          <textarea value={detail} rows={3} maxLength={1000}
+            onChange={(e) => setDetail(e.target.value)}
+            placeholder="Conte o que aconteceu…"
+            className={`${X_INPUT} normal-case tracking-normal`} />
+        </label>
+      </div>
+      {error && <p role="alert" className="mt-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button type="submit" disabled={send.isPending}
+          className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[var(--expense)] px-4 py-2 text-xs font-black text-white disabled:opacity-60">
+          <Send size={13} aria-hidden /> {send.isPending ? "Enviando…" : "Enviar denúncia"}
+        </button>
+        <button type="button" className={X_GHOST}
+          onClick={() => { setOpen(false); setError(""); }}>Cancelar</button>
+      </div>
+    </form>
+  );
+}
+
+/* Minhas denúncias e o andamento de cada uma. */
+function MyReportsList() {
+  const { token } = useAuth();
+  const query = useQuery({
+    queryKey: ["my-reports"],
+    queryFn: () => apiX.myReports({ token }),
+  });
+  const reports = query.data?.reports ?? [];
+  if (query.isPending || (query.data && reports.length === 0)) return null;
+  return (
+    <section aria-label="Minhas denúncias">
+      <h3 className="flex items-center gap-2 text-sm font-black">
+        <Flag size={15} className="text-[var(--brand)]" aria-hidden /> Minhas denúncias
+      </h3>
+      {query.error && (
+        <p className="mt-2 text-sm font-semibold text-[var(--dim)]">
+          Não foi possível carregar suas denúncias agora.
+        </p>
+      )}
+      <ul className="mt-2 space-y-2">
+        {reports.map((r) => (
+          <li key={r.id} className="rounded-2xl border border-[var(--border)] px-4 py-3">
+            <p className="flex flex-wrap items-center gap-2 text-sm font-black">
+              <span className="break-words">{reportTargetLabel(r)}</span>
+              <span className="rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--dim)]">
+                {reportStatusLabel(r.status)}
+              </span>
+            </p>
+            <p className="mt-0.5 break-words text-xs font-semibold text-[var(--dim)]">
+              {REPORT_REASONS.find((x) => x.value === r.reason)?.label ?? r.reason}
+              {r.createdAt ? ` · ${dateOnlyLabel(r.createdAt)}` : ""}
+              {r.resolution ? ` · resolução: ${r.resolution}` : ""}
+            </p>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/* Preferências de notificação (Configurações da conta). */
+function NotificationPreferencesSection({ showNotice }: { showNotice: (m: string) => void }) {
+  const { token } = useAuth();
+  const queryClient = useQueryClient();
+  const [error, setError] = useState("");
+  const query = useQuery({
+    queryKey: ["preferences"],
+    queryFn: () => apiX.preferencesGet({ token }),
+  });
+  const prefs = query.data?.preferences;
+  const save = useMutation({
+    mutationFn: (next: NotificationPreferences) =>
+      apiX.preferencesSave({ token, ...next }),
+    onSuccess: () => {
+      setError("");
+      queryClient.invalidateQueries({ queryKey: ["preferences"] });
+      showNotice("Preferências de notificação salvas.");
+    },
+    onError: (e) => setError(errText(e, "Não foi possível salvar as preferências.")),
+  });
+  const toggle = (key: keyof NotificationPreferences, label: string, hint: string) => (
+    <label className="flex w-full cursor-pointer items-center gap-3 rounded-xl bg-[var(--surface-alt)] px-4 py-3">
+      <input type="checkbox" checked={Boolean(prefs?.[key])}
+        disabled={!prefs || save.isPending}
+        onChange={(e) => prefs && save.mutate({ ...prefs, [key]: e.target.checked })}
+        aria-label={label} className="h-5 w-5 shrink-0 accent-[#D97706]" />
+      <span className="min-w-0 flex-1 text-sm font-black">
+        {label}
+        <span className="block text-xs font-semibold text-[var(--dim)]">{hint}</span>
+      </span>
+    </label>
+  );
+  return (
+    <section aria-label="Preferências de notificação" className="card min-w-0 p-4 sm:p-5">
+      <h2 className="flex items-center gap-2 text-lg font-black tracking-tight">
+        <Bell size={18} className="text-[var(--brand)]" aria-hidden /> Notificações
+      </h2>
+      <p className="mt-1 text-sm font-semibold text-[var(--dim)]">
+        Escolha o que aparece no sino de notificações.
+      </p>
+      {query.isPending && <p className="py-3 text-sm text-[var(--dim)]">Carregando preferências…</p>}
+      {query.error && (
+        <ErrorCard title="Não foi possível carregar as preferências."
+          onRetry={() => query.refetch()} />
+      )}
+      {prefs && (
+        <div className="mt-3 space-y-2">
+          {toggle("notifyTickets", "Respostas de tickets", "Quando o suporte responder ou fechar seu chamado.")}
+          {toggle("notifyNews", "Novos avisos", "Quando um aviso for publicado.")}
+          {toggle("notifyBroadcast", "Comunicados gerais", "Mensagens enviadas pela administração para todos.")}
+        </div>
+      )}
+      {error && <p role="alert" className="mt-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+    </section>
+  );
+}
+
+function PaymentRow({ p, showUser = false }: { p: SubscriptionPaymentOut; showUser?: boolean }) {
+  return (
+    <li className="flex flex-wrap items-center gap-2 py-3">
+      <div className="min-w-0 flex-1">
+        <p className="num text-sm font-black">
+          {fmt(p.amountCents)}
+          <span className="ml-2 text-xs font-bold text-[var(--dim)]">
+            {p.method}{p.months ? ` · ${p.months} ${p.months === 1 ? "mês" : "meses"}` : ""}
+            {p.planName ? ` · plano ${p.planName}` : ""}
+          </span>
+        </p>
+        <p className="break-words text-xs font-semibold text-[var(--dim)]">
+          {showUser && (p.userName || p.username || p.userEmail)
+            ? `${p.userName ?? ""}${p.username ? ` (@${p.username})` : ""}${p.userEmail ? ` · ${p.userEmail}` : ""} · `
+            : ""}
+          {dateTimeLabel(p.createdAt)}
+          {p.note ? ` · ${p.note}` : ""}
+        </p>
+      </div>
+    </li>
+  );
+}
+
+/* Histórico de pagamentos da assinatura (Configurações da conta). */
+function MyPaymentsSection() {
+  const { token } = useAuth();
+  const query = useQuery({
+    queryKey: ["my-payments"],
+    queryFn: () => apiX.subscriptionPaymentsMine({ token }),
+  });
+  const payments = query.data?.payments ?? [];
+  return (
+    <section aria-label="Pagamentos da assinatura" className="card min-w-0 p-4 sm:p-5">
+      <h2 className="flex items-center gap-2 text-lg font-black tracking-tight">
+        <Receipt size={18} className="text-[var(--brand)]" aria-hidden /> Pagamentos da assinatura
+      </h2>
+      {query.isPending && <p className="py-3 text-sm text-[var(--dim)]">Carregando pagamentos…</p>}
+      {query.error && (
+        <ErrorCard title="Não foi possível carregar os pagamentos."
+          onRetry={() => query.refetch()} />
+      )}
+      {query.data && payments.length === 0 && (
+        <p className="mt-2 text-sm font-semibold text-[var(--dim)]">
+          Nenhum pagamento registrado ainda. Quando a administração registrar um pagamento seu, ele aparece aqui.
+        </p>
+      )}
+      {payments.length > 0 && (
+        <ul className="mt-1 divide-y divide-[var(--border)]">
+          {payments.map((p) => <PaymentRow key={p.id} p={p} />)}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+/* Excluir a própria conta: senha + confirmação explícita. */
+function DeleteAccountSection() {
+  const { token, logout } = useAuth();
+  const [open, setOpen] = useState(false);
+  const [password, setPassword] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const [error, setError] = useState("");
+  const remove = useMutation({
+    mutationFn: () => apiX.deleteMyAccount({ token, password }),
+    onSuccess: () => logout(),
+    onError: (e) => setError(errText(e, "Não foi possível excluir a conta. Confira a senha.")),
+  });
+  return (
+    <section aria-label="Excluir conta" className="card min-w-0 border-[var(--expense)]/40 p-4 sm:p-5">
+      <h2 className="flex items-center gap-2 text-lg font-black tracking-tight text-[var(--expense)]">
+        <Trash2 size={18} aria-hidden /> Excluir minha conta
+      </h2>
+      <p className="mt-1 text-sm font-semibold text-[var(--dim)]">
+        Apaga sua conta e todos os seus dados (lançamentos, caixinhas, tickets e perfil).
+        Isso não tem volta.
+      </p>
+      {!open ? (
+        <button type="button" onClick={() => setOpen(true)}
+          className="mt-3 inline-flex min-h-10 items-center gap-1.5 rounded-full border border-[var(--expense)] px-4 py-2 text-xs font-black text-[var(--expense)]">
+          <Trash2 size={14} aria-hidden /> Quero excluir minha conta
+        </button>
+      ) : (
+        <form className="mt-3 space-y-3"
+          onSubmit={(e) => { e.preventDefault(); if (confirmed && password) remove.mutate(); }}>
+          <label className={X_LABEL}>Sua senha atual
+            <input type="password" value={password} autoComplete="current-password"
+              onChange={(e) => setPassword(e.target.value)} className={X_INPUT} />
+          </label>
+          <label className="flex cursor-pointer items-start gap-2.5 text-sm font-bold">
+            <input type="checkbox" checked={confirmed}
+              onChange={(e) => setConfirmed(e.target.checked)}
+              aria-label="Confirmo que quero excluir minha conta e todos os dados"
+              className="mt-0.5 h-5 w-5 shrink-0 accent-[#B91C1C]" />
+            <span>Entendo que minha conta e todos os meus dados serão apagados para sempre.</span>
+          </label>
+          {error && <p role="alert" className="rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+          <div className="flex flex-wrap gap-2">
+            <button type="submit" disabled={remove.isPending || !confirmed || !password}
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[var(--expense)] px-4 py-2 text-xs font-black text-white disabled:opacity-60">
+              <Trash2 size={14} aria-hidden />
+              {remove.isPending ? "Excluindo…" : "Excluir minha conta para sempre"}
+            </button>
+            <button type="button" className={X_GHOST}
+              onClick={() => { setOpen(false); setPassword(""); setConfirmed(false); setError(""); }}>
+              Cancelar
+            </button>
+          </div>
+        </form>
+      )}
+    </section>
+  );
+}
+
+/* ---------------- Admin: broadcast, avisos, banners, denúncias,
+   pagamentos e gestão completa de usuários ---------------- */
+
+function AdminBroadcastSection({ showNotice }: { showNotice: (m: string) => void }) {
+  const { token } = useAuth();
+  const queryClient = useQueryClient();
+  const [title, setTitle] = useState("");
+  const [message, setMessage] = useState("");
+  const [confirming, setConfirming] = useState(false);
+  const [error, setError] = useState("");
+  const send = useMutation({
+    mutationFn: () => apiX.adminBroadcast({
+      token, title: title.trim(), message: message.trim(),
+    }),
+    onSuccess: (r) => {
+      setError(""); setTitle(""); setMessage(""); setConfirming(false);
+      queryClient.invalidateQueries({ queryKey: ["notifications"] });
+      showNotice(r.sent !== undefined
+        ? `Comunicado enviado para ${r.sent} conta${r.sent === 1 ? "" : "s"}.`
+        : "Comunicado enviado para todos.");
+    },
+    onError: (e) => setError(errText(e, "Não foi possível enviar o comunicado.")),
+  });
+  return (
+    <section aria-label="Comunicado para todos" className="card min-w-0 p-4 sm:p-5">
+      <h2 className="flex items-center gap-2 text-lg font-black tracking-tight">
+        <Megaphone size={18} className="text-[var(--brand)]" aria-hidden /> Comunicado para todos
+      </h2>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Envia uma notificação para todas as contas (respeita quem desligou
+        “comunicados gerais” nas preferências).
+      </p>
+      <form className="mt-3 grid gap-3"
+        onSubmit={(e) => { e.preventDefault(); if (confirming) send.mutate(); }}>
+        <label className={X_LABEL}>Título
+          <input value={title} maxLength={120} onChange={(e) => setTitle(e.target.value)}
+            placeholder="Ex.: Novidade no painel" className={X_INPUT} />
+        </label>
+        <label className={X_LABEL}>Mensagem
+          <textarea value={message} rows={3} maxLength={1000}
+            onChange={(e) => setMessage(e.target.value)}
+            placeholder="Escreva o comunicado…"
+            className={`${X_INPUT} normal-case tracking-normal`} />
+        </label>
+        {error && <p role="alert" className="rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+        <div className="flex flex-wrap gap-2">
+          {confirming ? (
+            <>
+              <button type="submit" disabled={send.isPending} className={X_PRIMARY}>
+                <Send size={14} aria-hidden />
+                {send.isPending ? "Enviando…" : "Confirmar envio para todos"}
+              </button>
+              <button type="button" className={X_GHOST}
+                onClick={() => setConfirming(false)}>Cancelar</button>
+            </>
+          ) : (
+            <button type="button" className={X_PRIMARY}
+              disabled={!title.trim() || !message.trim()}
+              onClick={() => setConfirming(true)}>
+              <Megaphone size={14} aria-hidden /> Enviar notificação a todos
+            </button>
+          )}
+        </div>
+      </form>
+    </section>
+  );
+}
+
+function AdminNewsSection({ showNotice }: { showNotice: (m: string) => void }) {
+  const { token } = useAuth();
+  const queryClient = useQueryClient();
+  const [editing, setEditing] = useState<NewsOut | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
+  const [title, setTitle] = useState("");
+  const [summary, setSummary] = useState("");
+  const [body, setBody] = useState("");
+  const [category, setCategory] = useState("");
+  const [imageUrl, setImageUrl] = useState("");
+  const [published, setPublished] = useState(true);
+  const [featured, setFeatured] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [error, setError] = useState("");
+  const list = useQuery({
+    queryKey: ["admin-news"],
+    queryFn: () => apiX.adminNewsList({ token }),
+  });
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: ["admin-news"] });
+    queryClient.invalidateQueries({ queryKey: ["news"] });
+  };
+  const resetForm = () => {
+    setEditing(null); setFormOpen(false); setTitle(""); setSummary("");
+    setBody(""); setCategory(""); setImageUrl("");
+    setPublished(true); setFeatured(false);
+  };
+  const startEdit = (n: NewsOut) => {
+    setEditing(n); setFormOpen(true); setTitle(n.title); setSummary(n.summary);
+    setBody(n.body); setCategory(n.category); setImageUrl(n.imageUrl ?? "");
+    setPublished(n.published); setFeatured(n.featured);
+  };
+  const save = useMutation({
+    mutationFn: () => apiX.adminNewsSave({
+      token, id: editing?.id, title: title.trim(), summary: summary.trim(),
+      body: body.trim(), category: category.trim(),
+      imageUrl: imageUrl.trim() || null, published, featured,
+    }),
+    onSuccess: () => {
+      setError(""); refresh();
+      showNotice(editing ? "Aviso atualizado." : published ? "Aviso publicado." : "Rascunho salvo.");
+      resetForm();
+    },
+    onError: (e) => setError(errText(e, "Não foi possível salvar o aviso.")),
+  });
+  const remove = useMutation({
+    mutationFn: (id: number) => apiX.adminNewsDelete({ token, id }),
+    onSuccess: () => {
+      setError(""); setConfirmDeleteId(null); refresh();
+      showNotice("Aviso excluído.");
+    },
+    onError: (e) => setError(errText(e, "Não foi possível excluir o aviso.")),
+  });
+  return (
+    <section aria-label="Avisos" className="card min-w-0 p-4 sm:p-5">
+      <div className="flex flex-wrap items-center gap-2">
+        <Newspaper size={18} className="text-[var(--brand)]" aria-hidden />
+        <h2 className="text-lg font-black tracking-tight">Avisos</h2>
+        <button type="button" className={`${X_PRIMARY} ml-auto`}
+          onClick={() => { resetForm(); setFormOpen(true); }}>
+          <Plus size={14} aria-hidden /> Novo aviso
+        </button>
+      </div>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Avisos publicados aparecem em Mais ações → Avisos para todos os membros.
+        Destaque fixa no topo da lista.
+      </p>
+      {error && <p role="alert" className="mt-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+      {formOpen && (
+        <form className="mt-4 rounded-2xl bg-[var(--surface-alt)] p-4"
+          onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
+          <p className="text-sm font-black">{editing ? `Editar aviso: ${editing.title}` : "Novo aviso"}</p>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <label className={`${X_LABEL} sm:col-span-2`}>Título
+              <input value={title} maxLength={160} onChange={(e) => setTitle(e.target.value)}
+                className={X_INPUT} />
+            </label>
+            <label className={`${X_LABEL} sm:col-span-2`}>Resumo
+              <input value={summary} maxLength={300} onChange={(e) => setSummary(e.target.value)}
+                placeholder="Uma linha que aparece na lista" className={X_INPUT} />
+            </label>
+            <label className={`${X_LABEL} sm:col-span-2`}>Texto completo
+              <textarea value={body} rows={6} maxLength={10000}
+                onChange={(e) => setBody(e.target.value)}
+                className={`${X_INPUT} normal-case tracking-normal`} />
+            </label>
+            <label className={X_LABEL}>Categoria
+              <input value={category} maxLength={60} onChange={(e) => setCategory(e.target.value)}
+                placeholder="Ex.: Novidades" className={X_INPUT} />
+            </label>
+            <label className={X_LABEL}>Imagem (URL, opcional)
+              <input value={imageUrl} maxLength={500} inputMode="url"
+                onChange={(e) => setImageUrl(e.target.value)}
+                placeholder="https://…" className={X_INPUT} />
+            </label>
+            <label className="flex cursor-pointer items-center gap-2.5 text-sm font-bold">
+              <input type="checkbox" checked={published}
+                onChange={(e) => setPublished(e.target.checked)}
+                aria-label="Publicado" className="h-5 w-5 accent-[#D97706]" />
+              Publicado (visível para os membros)
+            </label>
+            <label className="flex cursor-pointer items-center gap-2.5 text-sm font-bold">
+              <input type="checkbox" checked={featured}
+                onChange={(e) => setFeatured(e.target.checked)}
+                aria-label="Destaque" className="h-5 w-5 accent-[#D97706]" />
+              Destaque (topo da lista)
+            </label>
+          </div>
+          {safeHttpUrl(imageUrl) && (
+            <img src={safeHttpUrl(imageUrl) as string} alt="Prévia da imagem do aviso"
+              className="mt-3 max-h-40 w-full rounded-2xl object-cover" />
+          )}
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button type="submit" disabled={save.isPending || !title.trim()} className={X_PRIMARY}>
+              {save.isPending ? "Salvando…" : editing ? "Salvar aviso" : published ? "Publicar aviso" : "Salvar rascunho"}
+            </button>
+            <button type="button" className={X_GHOST} onClick={resetForm}>Cancelar</button>
+          </div>
+        </form>
+      )}
+      {list.isPending && <p className="py-4 text-sm text-[var(--dim)]">Carregando avisos…</p>}
+      {list.error && (
+        <ErrorCard title="Não foi possível carregar os avisos."
+          onRetry={() => list.refetch()} />
+      )}
+      <ul className="mt-3 divide-y divide-[var(--border)]">
+        {(list.data?.news ?? []).map((n) => (
+          <li key={n.id} className="flex flex-wrap items-center gap-2 py-3">
+            <div className="min-w-0 flex-1">
+              <p className="flex flex-wrap items-center gap-1.5 text-sm font-black">
+                <span className="break-words">{n.title}</span>
+                <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${n.published ? "bg-[var(--brand-soft)] text-[var(--brand)]" : "bg-[var(--surface-alt)] text-[var(--dim)]"}`}>
+                  {n.published ? "publicado" : "rascunho"}
+                </span>
+                {n.featured && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[var(--amber-soft)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--warn)]">
+                    <Star size={11} aria-hidden /> destaque
+                  </span>
+                )}
+              </p>
+              <p className="break-words text-xs font-semibold text-[var(--dim)]">
+                {n.category ? `${n.category} · ` : ""}{dateOnlyLabel(n.createdAt)}
+                {` · ${n.views} visualizaç${n.views === 1 ? "ão" : "ões"}`}
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className={X_GHOST} onClick={() => startEdit(n)}>
+                <Pencil size={13} aria-hidden /> Editar
+              </button>
+              {confirmDeleteId === n.id ? (
+                <>
+                  <button type="button" disabled={remove.isPending}
+                    onClick={() => remove.mutate(n.id)}
+                    className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[var(--expense)] px-3.5 py-2 text-xs font-black text-white disabled:opacity-60">
+                    Confirmar exclusão
+                  </button>
+                  <button type="button" className={X_GHOST}
+                    onClick={() => setConfirmDeleteId(null)}>Cancelar</button>
+                </>
+              ) : (
+                <button type="button" className={`${X_GHOST} text-[var(--expense)]`}
+                  onClick={() => setConfirmDeleteId(n.id)}>
+                  <Trash2 size={13} aria-hidden /> Excluir
+                </button>
+              )}
+            </div>
+          </li>
+        ))}
+      </ul>
+      {list.data && list.data.news.length === 0 && (
+        <p className="py-3 text-sm font-semibold text-[var(--dim)]">Nenhum aviso ainda. Crie o primeiro.</p>
+      )}
+    </section>
+  );
+}
+
+function AdminBannersSection({ showNotice }: { showNotice: (m: string) => void }) {
+  const { token } = useAuth();
+  const queryClient = useQueryClient();
+  const [editing, setEditing] = useState<BannerOut | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [imageUrl, setImageUrl] = useState("");
+  const [linkUrl, setLinkUrl] = useState("");
+  const [active, setActive] = useState(true);
+  const [sort, setSort] = useState("0");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [error, setError] = useState("");
+  const list = useQuery({
+    queryKey: ["admin-banners"],
+    queryFn: () => apiX.adminBannersList({ token }),
+  });
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: ["admin-banners"] });
+    queryClient.invalidateQueries({ queryKey: ["banners"] });
+  };
+  const resetForm = () => {
+    setEditing(null); setFormOpen(false); setTitle(""); setDescription("");
+    setImageUrl(""); setLinkUrl(""); setActive(true); setSort("0");
+  };
+  const startEdit = (b: BannerOut) => {
+    setEditing(b); setFormOpen(true); setTitle(b.title);
+    setDescription(b.description); setImageUrl(b.imageUrl ?? "");
+    setLinkUrl(b.linkUrl ?? ""); setActive(b.active); setSort(String(b.sort ?? 0));
+  };
+  const save = useMutation({
+    mutationFn: () => apiX.adminBannerSave({
+      token, id: editing?.id, title: title.trim(),
+      description: description.trim(), imageUrl: imageUrl.trim() || null,
+      linkUrl: linkUrl.trim() || null, active,
+      sort: Number.parseInt(sort, 10) || 0,
+    }),
+    onSuccess: () => {
+      setError(""); refresh();
+      showNotice(editing ? "Banner atualizado." : "Banner criado.");
+      resetForm();
+    },
+    onError: (e) => setError(errText(e, "Não foi possível salvar o banner.")),
+  });
+  const remove = useMutation({
+    mutationFn: (id: number) => apiX.adminBannerDelete({ token, id }),
+    onSuccess: () => {
+      setError(""); setConfirmDeleteId(null); refresh();
+      showNotice("Banner excluído.");
+    },
+    onError: (e) => setError(errText(e, "Não foi possível excluir o banner.")),
+  });
+  return (
+    <section aria-label="Banners" className="card min-w-0 p-4 sm:p-5">
+      <div className="flex flex-wrap items-center gap-2">
+        <ImageIcon size={18} className="text-[var(--brand)]" aria-hidden />
+        <h2 className="text-lg font-black tracking-tight">Banners</h2>
+        <button type="button" className={`${X_PRIMARY} ml-auto`}
+          onClick={() => { resetForm(); setFormOpen(true); }}>
+          <Plus size={14} aria-hidden /> Novo banner
+        </button>
+      </div>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Banners ativos aparecem em faixa/carrossel no topo do painel.
+        Menor ordem aparece primeiro. Visualizações e cliques são contados.
+      </p>
+      {error && <p role="alert" className="mt-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+      {formOpen && (
+        <form className="mt-4 rounded-2xl bg-[var(--surface-alt)] p-4"
+          onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
+          <p className="text-sm font-black">{editing ? `Editar banner: ${editing.title}` : "Novo banner"}</p>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <label className={`${X_LABEL} sm:col-span-2`}>Título
+              <input value={title} maxLength={160} onChange={(e) => setTitle(e.target.value)}
+                className={X_INPUT} />
+            </label>
+            <label className={`${X_LABEL} sm:col-span-2`}>Descrição
+              <input value={description} maxLength={300}
+                onChange={(e) => setDescription(e.target.value)} className={X_INPUT} />
+            </label>
+            <label className={X_LABEL}>Imagem (URL, opcional)
+              <input value={imageUrl} maxLength={500} inputMode="url"
+                onChange={(e) => setImageUrl(e.target.value)}
+                placeholder="https://…" className={X_INPUT} />
+            </label>
+            <label className={X_LABEL}>Link ao clicar (opcional)
+              <input value={linkUrl} maxLength={500} inputMode="url"
+                onChange={(e) => setLinkUrl(e.target.value)}
+                placeholder="https://…" className={X_INPUT} />
+            </label>
+            <label className={X_LABEL}>Ordem
+              <input value={sort} inputMode="numeric"
+                onChange={(e) => setSort(e.target.value.replace(/[^\d-]/g, ""))}
+                className={`${X_INPUT} num`} />
+            </label>
+            <label className="flex cursor-pointer items-center gap-2.5 self-end pb-2 text-sm font-bold">
+              <input type="checkbox" checked={active}
+                onChange={(e) => setActive(e.target.checked)}
+                aria-label="Banner ativo" className="h-5 w-5 accent-[#D97706]" />
+              Ativo (visível no painel)
+            </label>
+          </div>
+          {safeHttpUrl(imageUrl) && (
+            <img src={safeHttpUrl(imageUrl) as string} alt="Prévia da imagem do banner"
+              className="mt-3 max-h-40 w-full rounded-2xl object-cover" />
+          )}
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button type="submit" disabled={save.isPending || !title.trim()} className={X_PRIMARY}>
+              {save.isPending ? "Salvando…" : editing ? "Salvar banner" : "Criar banner"}
+            </button>
+            <button type="button" className={X_GHOST} onClick={resetForm}>Cancelar</button>
+          </div>
+        </form>
+      )}
+      {list.isPending && <p className="py-4 text-sm text-[var(--dim)]">Carregando banners…</p>}
+      {list.error && (
+        <ErrorCard title="Não foi possível carregar os banners."
+          onRetry={() => list.refetch()} />
+      )}
+      <ul className="mt-3 divide-y divide-[var(--border)]">
+        {[...(list.data?.banners ?? [])]
+          .sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0))
+          .map((b) => (
+          <li key={b.id} className="flex flex-wrap items-center gap-2 py-3">
+            {safeHttpUrl(b.imageUrl) ? (
+              <img src={safeHttpUrl(b.imageUrl) as string} alt="" loading="lazy"
+                className="h-12 w-20 shrink-0 rounded-xl object-cover" />
+            ) : (
+              <span className="grid h-12 w-20 shrink-0 place-items-center rounded-xl bg-[var(--brand-soft)] text-[var(--brand)]">
+                <ImageIcon size={18} aria-hidden />
+              </span>
+            )}
+            <div className="min-w-0 flex-1">
+              <p className="flex flex-wrap items-center gap-1.5 text-sm font-black">
+                <span className="break-words">{b.title}</span>
+                <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${b.active ? "bg-[var(--brand-soft)] text-[var(--brand)]" : "bg-[var(--surface-alt)] text-[var(--dim)]"}`}>
+                  {b.active ? "ativo" : "inativo"}
+                </span>
+              </p>
+              <p className="num break-words text-xs font-semibold text-[var(--dim)]">
+                ordem {b.sort ?? 0} · {b.views} visualizaç{b.views === 1 ? "ão" : "ões"} · {b.clicks} clique{b.clicks === 1 ? "" : "s"}
+                {b.linkUrl ? ` · ${b.linkUrl}` : ""}
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className={X_GHOST} onClick={() => startEdit(b)}>
+                <Pencil size={13} aria-hidden /> Editar
+              </button>
+              {confirmDeleteId === b.id ? (
+                <>
+                  <button type="button" disabled={remove.isPending}
+                    onClick={() => remove.mutate(b.id)}
+                    className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[var(--expense)] px-3.5 py-2 text-xs font-black text-white disabled:opacity-60">
+                    Confirmar exclusão
+                  </button>
+                  <button type="button" className={X_GHOST}
+                    onClick={() => setConfirmDeleteId(null)}>Cancelar</button>
+                </>
+              ) : (
+                <button type="button" className={`${X_GHOST} text-[var(--expense)]`}
+                  onClick={() => setConfirmDeleteId(b.id)}>
+                  <Trash2 size={13} aria-hidden /> Excluir
+                </button>
+              )}
+            </div>
+          </li>
+        ))}
+      </ul>
+      {list.data && list.data.banners.length === 0 && (
+        <p className="py-3 text-sm font-semibold text-[var(--dim)]">Nenhum banner ainda. Crie o primeiro.</p>
+      )}
+    </section>
+  );
+}
+
+/* Mesmos status de ReportStatus em src/api.ts. */
+const REPORT_STATUS_OPTIONS = [
+  { value: "pendente", label: "Pendente" },
+  { value: "em_analise", label: "Em análise" },
+  { value: "resolvida", label: "Resolvida" },
+  { value: "rejeitada", label: "Rejeitada" },
+];
+
+function AdminReportItem({ report, showNotice }: {
+  report: ReportOut; showNotice: (m: string) => void;
+}) {
+  const { token, user } = useAuth();
+  const queryClient = useQueryClient();
+  const [status, setStatus] = useState(report.status);
+  const [resolution, setResolution] = useState(report.resolution ?? "");
+  const [error, setError] = useState("");
+  const mine = report.assignedAdminId != null && report.assignedAdminId === user?.id;
+  const lockedByOther = report.assignedAdminId != null && !mine;
+  const update = useMutation({
+    /* assign: "me" assume, "none" libera, omitido só salva status/resolução
+       sem mexer em quem está com o caso. */
+    mutationFn: (assign?: "me" | "none") => apiX.adminReportUpdate({
+      token, id: report.id, status, assign, resolution: resolution.trim(),
+    }),
+    onSuccess: (_r, assign) => {
+      setError("");
+      queryClient.invalidateQueries({ queryKey: ["admin-reports"] });
+      showNotice(assign === "me"
+        ? "Denúncia assumida por você."
+        : assign === "none" ? "Denúncia liberada para a fila." : "Denúncia atualizada.");
+    },
+    onError: (e) => setError(errText(e, "Não foi possível atualizar a denúncia.")),
+  });
+  return (
+    <li className="rounded-2xl border border-[var(--border)] p-4">
+      <p className="flex flex-wrap items-center gap-2 text-sm font-black">
+        <span className="break-words">#{report.id} · {reportTargetLabel(report)}</span>
+        <span className="rounded-full bg-[var(--amber-soft)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--warn)]">
+          {reportStatusLabel(report.status)}
+        </span>
+        {report.assignedName && (
+          <span className="rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--brand)]">
+            com {report.assignedName}{mine ? " (você)" : ""}
+          </span>
+        )}
+      </p>
+      <p className="mt-1 break-words text-xs font-semibold text-[var(--dim)]">
+        {REPORT_REASONS.find((x) => x.value === report.reason)?.label ?? report.reason}
+        {report.reporterName || report.reporterUsername
+          ? ` · denunciado por ${report.reporterName ?? ""}${report.reporterUsername ? ` (@${report.reporterUsername})` : ""}`
+          : ""}
+        {report.createdAt ? ` · ${dateTimeLabel(report.createdAt)}` : ""}
+      </p>
+      {report.detail && (
+        <p className="mt-2 whitespace-pre-wrap break-words rounded-xl bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-semibold">
+          {report.detail}
+        </p>
+      )}
+      {lockedByOther && (
+        <p className="mt-2 rounded-lg bg-[var(--amber-soft)] px-3 py-2.5 text-xs font-bold text-[var(--warn)]">
+          Essa denúncia está com {report.assignedName}. Só quem assumiu resolve — ou assuma para você abaixo.
+        </p>
+      )}
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <label className={X_LABEL}>Status
+          <Dropdown ariaLabel={`Status da denúncia ${report.id}`} value={status}
+            onChange={setStatus} className={X_INPUT}
+            options={[
+              ...(REPORT_STATUS_OPTIONS.some((o) => o.value === status)
+                ? [] : [{ value: status, label: reportStatusLabel(status) }]),
+              ...REPORT_STATUS_OPTIONS,
+            ]} />
+        </label>
+        <label className={X_LABEL}>Resolução
+          <input value={resolution} maxLength={500}
+            onChange={(e) => setResolution(e.target.value)}
+            placeholder="Ex.: perfil advertido, sem infração…"
+            className={X_INPUT} />
+        </label>
+      </div>
+      {error && <p role="alert" className="mt-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button type="button" className={X_PRIMARY} disabled={update.isPending}
+          onClick={() => update.mutate(undefined)}>
+          {update.isPending ? "Salvando…" : "Salvar status e resolução"}
+        </button>
+        {!mine && (
+          <button type="button" className={X_GHOST} disabled={update.isPending}
+            onClick={() => update.mutate("me")}>
+            Assumir denúncia
+          </button>
+        )}
+        {mine && (
+          <button type="button" className={X_GHOST} disabled={update.isPending}
+            onClick={() => update.mutate("none")}>
+            Liberar para a fila
+          </button>
+        )}
+      </div>
+    </li>
+  );
+}
+
+function AdminReportsSection({ showNotice }: { showNotice: (m: string) => void }) {
+  const { token } = useAuth();
+  const [filter, setFilter] = useState("todas");
+  const list = useQuery({
+    queryKey: ["admin-reports", filter],
+    queryFn: () => apiX.adminReportsList({
+      token, status: filter === "todas" ? undefined : filter,
+    }),
+    refetchInterval: 30_000,
+  });
+  const reports = list.data?.reports ?? [];
+  return (
+    <section aria-label="Denúncias" className="card min-w-0 p-4 sm:p-5">
+      <div className="flex flex-wrap items-center gap-2">
+        <Flag size={18} className="text-[var(--brand)]" aria-hidden />
+        <h2 className="text-lg font-black tracking-tight">Denúncias</h2>
+        <label className="ml-auto text-xs font-extrabold text-[var(--dim)]">
+          Filtrar
+          <Dropdown ariaLabel="Filtrar denúncias por status" value={filter}
+            onChange={setFilter}
+            wrapperClassName="ml-2 inline-block align-middle"
+            className="rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm font-bold text-[var(--text)] outline-none focus:border-[var(--brand)]"
+            options={[{ value: "todas", label: "Todas" }, ...REPORT_STATUS_OPTIONS]} />
+        </label>
+      </div>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Fila de denúncias de perfil. Assuma um caso para ele ficar com você,
+        mude o status e registre a resolução.
+      </p>
+      {list.isPending && <p className="py-4 text-sm text-[var(--dim)]">Carregando denúncias…</p>}
+      {list.error && (
+        <ErrorCard title="Não foi possível carregar as denúncias."
+          onRetry={() => list.refetch()} />
+      )}
+      {list.data && reports.length === 0 && (
+        <p className="py-4 text-sm font-semibold text-[var(--dim)]">
+          Nenhuma denúncia{filter === "todas" ? " por aqui. Tudo tranquilo." : " com esse status."}
+        </p>
+      )}
+      <ul className="mt-3 space-y-2">
+        {reports.map((r) => (
+          <AdminReportItem key={r.id} report={r} showNotice={showNotice} />
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/* Pagamentos registrados (admin, seção Financeiro). */
+function AdminPaymentsSection() {
+  const { token } = useAuth();
+  const query = useQuery({
+    queryKey: ["admin-payments"],
+    queryFn: () => apiX.adminPaymentsList({ token }),
+  });
+  const payments = query.data?.payments ?? [];
+  const total = payments.reduce((sum, p) => sum + p.amountCents, 0);
+  return (
+    <section aria-label="Pagamentos registrados" className="card min-w-0 p-4 sm:p-5">
+      <h2 className="flex flex-wrap items-center gap-2 text-lg font-black tracking-tight">
+        <Receipt size={18} className="text-[var(--brand)]" aria-hidden />
+        Pagamentos registrados
+        {payments.length > 0 && (
+          <span className="num ml-auto text-xs font-bold text-[var(--dim)]">
+            {payments.length} pagamento{payments.length === 1 ? "" : "s"} · {fmt(total)} no total
+          </span>
+        )}
+      </h2>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Registre um pagamento na lista de usuários (Usuários → Registrar pagamento).
+        Aqui fica o histórico de todos.
+      </p>
+      {query.isPending && <p className="py-3 text-sm text-[var(--dim)]">Carregando pagamentos…</p>}
+      {query.error && (
+        <ErrorCard title="Não foi possível carregar os pagamentos."
+          onRetry={() => query.refetch()} />
+      )}
+      {query.data && payments.length === 0 && (
+        <p className="mt-2 text-sm font-semibold text-[var(--dim)]">Nenhum pagamento registrado ainda.</p>
+      )}
+      {payments.length > 0 && (
+        <ul className="mt-1 divide-y divide-[var(--border)]">
+          {payments.map((p) => <PaymentRow key={p.id} p={p} showUser />)}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function usePlanOptions() {
+  const { token } = useAuth();
+  const commerce = useQuery({
+    queryKey: ["commerce"],
+    queryFn: () => api.adminCommerce({ token }),
+  });
+  return [
+    { value: "0", label: "Sem plano" },
+    ...(commerce.data?.plans ?? []).map((p) => ({
+      value: String(p.id), label: p.active ? p.name : `${p.name} (inativo)`,
+    })),
+  ];
+}
+
+const ROLE_OPTIONS = [
+  { value: "user", label: "Usuário" },
+  { value: "admin", label: "Administrador" },
+];
+const SUBSCRIPTION_OPTIONS = [
+  { value: "gratuita", label: "Gratuita" },
+  { value: "paga", label: "Paga" },
+  { value: "atrasada", label: "Atrasada" },
+];
+
+/* Criar usuário direto pelo admin (sem depender do registro aberto). */
+function AdminCreateUserForm({ showNotice }: { showNotice: (m: string) => void }) {
+  const { token } = useAuth();
+  const queryClient = useQueryClient();
+  const planOptions = usePlanOptions();
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [username, setUsername] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [role, setRole] = useState<"admin" | "user">("user");
+  const [subscriptionStatus, setSubscriptionStatus] = useState<SubscriptionStatus>("gratuita");
+  const [planId, setPlanId] = useState(0);
+  const [error, setError] = useState("");
+  const create = useMutation({
+    mutationFn: () => apiX.adminCreateUser({
+      token, name: name.trim(), username: username.trim(),
+      email: email.trim(), password, role, subscriptionStatus,
+      planId: planId || null,
+    }),
+    onSuccess: () => {
+      setError(""); setOpen(false);
+      setName(""); setUsername(""); setEmail(""); setPassword("");
+      setRole("user"); setSubscriptionStatus("gratuita"); setPlanId(0);
+      queryClient.invalidateQueries({ queryKey: ["admin"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-stats"] });
+      showNotice("Usuário criado.");
+    },
+    onError: (e) => setError(errText(e, "Não foi possível criar o usuário.")),
+  });
+  if (!open) {
+    return (
+      <button type="button" className={X_PRIMARY} onClick={() => setOpen(true)}>
+        <UserPlus size={14} aria-hidden /> Criar usuário
+      </button>
+    );
+  }
+  return (
+    <form className="rounded-2xl bg-[var(--surface-alt)] p-4"
+      onSubmit={(e) => { e.preventDefault(); create.mutate(); }}>
+      <p className="text-sm font-black">Novo usuário</p>
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <label className={X_LABEL}>Nome
+          <input value={name} maxLength={80} onChange={(e) => setName(e.target.value)}
+            className={X_INPUT} />
+        </label>
+        <label className={X_LABEL}>Nickname (@)
+          <input value={username} maxLength={32} onChange={(e) => setUsername(e.target.value)}
+            placeholder="ex.: maria" className={X_INPUT} />
+        </label>
+        <label className={X_LABEL}>E-mail
+          <input type="email" value={email} maxLength={160}
+            onChange={(e) => setEmail(e.target.value)} className={X_INPUT} />
+        </label>
+        <label className={X_LABEL}>Senha inicial
+          <input type="password" value={password} autoComplete="new-password"
+            onChange={(e) => setPassword(e.target.value)} className={X_INPUT} />
+        </label>
+        <label className={X_LABEL}>Papel
+          <Dropdown ariaLabel="Papel do novo usuário" value={role}
+            onChange={(v) => setRole(v as "admin" | "user")}
+            className={X_INPUT} options={ROLE_OPTIONS} />
+        </label>
+        <label className={X_LABEL}>Assinatura
+          <Dropdown ariaLabel="Assinatura do novo usuário" value={subscriptionStatus}
+            onChange={(v) => setSubscriptionStatus(v as SubscriptionStatus)}
+            className={X_INPUT} options={SUBSCRIPTION_OPTIONS} />
+        </label>
+        <label className={X_LABEL}>Plano
+          <Dropdown ariaLabel="Plano do novo usuário" value={planId}
+            onChange={(v) => setPlanId(Number(v))}
+            className={X_INPUT} options={planOptions} />
+        </label>
+      </div>
+      {error && <p role="alert" className="mt-3 rounded-lg bg-[var(--surface)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button type="submit" className={X_PRIMARY}
+          disabled={create.isPending || !name.trim() || !email.trim() || !password}>
+          {create.isPending ? "Criando…" : "Criar usuário"}
+        </button>
+        <button type="button" className={X_GHOST}
+          onClick={() => { setOpen(false); setError(""); }}>Cancelar</button>
+      </div>
+    </form>
+  );
+}
+
+/* Ações completas por usuário no admin: editar tudo, verificado
+   on/off, registrar pagamento e excluir (com confirmação). */
+function AdminUserActions({ user: u, showNotice }: {
+  user: AdminUserRow & ProfileExtras;
+  showNotice: (m: string) => void;
+}) {
+  const { token, user: me } = useAuth();
+  const queryClient = useQueryClient();
+  const planOptions = usePlanOptions();
+  const [mode, setMode] = useState<"edit" | "payment" | "delete" | null>(null);
+  const [name, setName] = useState(u.name);
+  const [email, setEmail] = useState(u.email);
+  const [username, setUsername] = useState(u.username ?? "");
+  const [role, setRole] = useState<"admin" | "user">(u.role);
+  const [subscriptionStatus, setSubscriptionStatus] =
+    useState<SubscriptionStatus>(u.subscriptionStatus);
+  const [planId, setPlanId] = useState(u.planId ?? 0);
+  const [suspended, setSuspended] = useState(u.suspended);
+  const [amount, setAmount] = useState("");
+  const [method, setMethod] = useState<string>("Pix");
+  const [note, setNote] = useState("");
+  const [months, setMonths] = useState("1");
+  const [deleteConfirmed, setDeleteConfirmed] = useState(false);
+  const [error, setError] = useState("");
+  const isMe = u.id === me?.id;
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: ["admin"] });
+    queryClient.invalidateQueries({ queryKey: ["admin-stats"] });
+    queryClient.invalidateQueries({ queryKey: ["auth"] });
+    queryClient.invalidateQueries({ queryKey: ["public-members"] });
+  };
+  const fail = (e: unknown) => setError(errText(e));
+  const close = () => { setMode(null); setError(""); setDeleteConfirmed(false); };
+  const openEdit = () => {
+    setName(u.name); setEmail(u.email); setUsername(u.username ?? "");
+    setRole(u.role); setSubscriptionStatus(u.subscriptionStatus);
+    setPlanId(u.planId ?? 0); setSuspended(u.suspended);
+    setError(""); setMode("edit");
+  };
+  const saveEdit = useMutation({
+    mutationFn: () => apiX.adminUpdateUser({
+      token, userId: u.id, name: name.trim(), email: email.trim(),
+      username: username.trim(), role, subscriptionStatus,
+      planId: planId || null, suspended,
+    }),
+    onSuccess: () => { refresh(); close(); showNotice(`Usuário ${name.trim()} atualizado.`); },
+    onError: fail,
+  });
+  const setVerified = useMutation({
+    mutationFn: (verified: boolean) =>
+      apiX.adminSetVerified({ token, userId: u.id, verified }),
+    onSuccess: (_r, verified) => {
+      setError(""); refresh();
+      showNotice(verified
+        ? `${u.name} agora é verificado.`
+        : `Selo de verificado removido de ${u.name}.`);
+    },
+    onError: fail,
+  });
+  const recordPayment = useMutation({
+    mutationFn: () => {
+      const amountCents = parseAmountToCents(amount);
+      if (!amountCents) throw new Error("Informe o valor do pagamento (ex.: 29,90).");
+      return apiX.adminRecordPayment({
+        token, userId: u.id, amountCents, method,
+        note: note.trim(), months: Math.max(1, Number.parseInt(months, 10) || 1),
+      });
+    },
+    onSuccess: () => {
+      refresh();
+      queryClient.invalidateQueries({ queryKey: ["admin-payments"] });
+      queryClient.invalidateQueries({ queryKey: ["my-payments"] });
+      setAmount(""); setNote(""); setMonths("1"); close();
+      showNotice(`Pagamento de ${u.name} registrado.`);
+    },
+    onError: fail,
+  });
+  const deleteUser = useMutation({
+    mutationFn: () => apiX.adminDeleteUser({ token, userId: u.id }),
+    onSuccess: () => { refresh(); close(); showNotice(`Usuário ${u.name} excluído.`); },
+    onError: fail,
+  });
+  return (
+    <>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className={X_GHOST} onClick={openEdit}
+          aria-label={`Editar ${u.name}`}>
+          <Pencil size={13} aria-hidden /> Editar
+        </button>
+        <button type="button" className={X_GHOST} disabled={setVerified.isPending}
+          onClick={() => setVerified.mutate(!u.verified)}
+          aria-label={u.verified
+            ? `Remover selo de verificado de ${u.name}`
+            : `Marcar ${u.name} como verificado`}
+          aria-pressed={Boolean(u.verified)}>
+          <BadgeCheck size={13} aria-hidden />
+          {u.verified ? "Remover verificado" : "Verificar"}
+        </button>
+        <button type="button" className={X_GHOST}
+          onClick={() => { setError(""); setMode("payment"); }}
+          aria-label={`Registrar pagamento de ${u.name}`}>
+          <Receipt size={13} aria-hidden /> Registrar pagamento
+        </button>
+        {!isMe && (
+          <button type="button" className={`${X_GHOST} text-[var(--expense)]`}
+            onClick={() => { setError(""); setDeleteConfirmed(false); setMode("delete"); }}
+            aria-label={`Excluir ${u.name}`}>
+            <Trash2 size={13} aria-hidden /> Excluir
+          </button>
+        )}
+      </div>
+      {error && mode === null && (
+        <p role="alert" className="w-full rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>
+      )}
+      {mode === "edit" && (
+        <Modal title={`Editar usuário: ${u.name}`} onClose={close} wide>
+          <form className="grid gap-3 sm:grid-cols-2"
+            onSubmit={(e) => { e.preventDefault(); saveEdit.mutate(); }}>
+            <label className={X_LABEL}>Nome
+              <input value={name} maxLength={80} onChange={(e) => setName(e.target.value)}
+                className={X_INPUT} />
+            </label>
+            <label className={X_LABEL}>Nickname (@)
+              <input value={username} maxLength={32}
+                onChange={(e) => setUsername(e.target.value)} className={X_INPUT} />
+            </label>
+            <label className={`${X_LABEL} sm:col-span-2`}>E-mail
+              <input type="email" value={email} maxLength={160}
+                onChange={(e) => setEmail(e.target.value)} className={X_INPUT} />
+            </label>
+            <label className={X_LABEL}>Papel
+              <Dropdown ariaLabel={`Papel de ${u.name}`} value={role}
+                onChange={(v) => setRole(v as "admin" | "user")}
+                className={X_INPUT} options={ROLE_OPTIONS} />
+            </label>
+            <label className={X_LABEL}>Assinatura
+              <Dropdown ariaLabel={`Assinatura de ${u.name}`} value={subscriptionStatus}
+                onChange={(v) => setSubscriptionStatus(v as SubscriptionStatus)}
+                className={X_INPUT} options={SUBSCRIPTION_OPTIONS} />
+            </label>
+            <label className={X_LABEL}>Plano
+              <Dropdown ariaLabel={`Plano de ${u.name}`} value={planId}
+                onChange={(v) => setPlanId(Number(v))}
+                className={X_INPUT} options={planOptions} />
+            </label>
+            <label className="flex cursor-pointer items-center gap-2.5 self-end pb-2 text-sm font-bold">
+              <input type="checkbox" checked={suspended} disabled={isMe}
+                onChange={(e) => setSuspended(e.target.checked)}
+                aria-label={`Conta de ${u.name} suspensa`}
+                className="h-5 w-5 accent-[#D97706]" />
+              Conta suspensa{isMe ? " (você não pode se suspender)" : ""}
+            </label>
+            {error && <p role="alert" className="rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)] sm:col-span-2">{error}</p>}
+            <div className="flex flex-wrap gap-2 sm:col-span-2">
+              <button type="submit" className={X_PRIMARY}
+                disabled={saveEdit.isPending || !name.trim() || !email.trim()}>
+                {saveEdit.isPending ? "Salvando…" : "Salvar alterações"}
+              </button>
+              <button type="button" className={X_GHOST} onClick={close}>Cancelar</button>
+            </div>
+          </form>
+        </Modal>
+      )}
+      {mode === "payment" && (
+        <Modal title={`Registrar pagamento: ${u.name}`} onClose={close}>
+          <form className="grid gap-3"
+            onSubmit={(e) => { e.preventDefault(); recordPayment.mutate(); }}>
+            <p className="text-sm font-semibold text-[var(--dim)]">
+              Registra o pagamento no histórico da assinatura
+              {u.planName ? ` (plano atual: ${u.planName})` : ""}.
+            </p>
+            <label className={X_LABEL}>Valor (R$)
+              <input value={amount} inputMode="decimal"
+                onChange={(e) => setAmount(e.target.value)}
+                placeholder="29,90" className={`${X_INPUT} num`} />
+            </label>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className={X_LABEL}>Forma de pagamento
+                <Dropdown ariaLabel="Forma de pagamento" value={method}
+                  onChange={setMethod} className={X_INPUT}
+                  options={PAYMENT_METHODS.map((m) => ({ value: m, label: m }))} />
+              </label>
+              <label className={X_LABEL}>Meses pagos
+                <input value={months} inputMode="numeric"
+                  onChange={(e) => setMonths(e.target.value.replace(/[^\d]/g, ""))}
+                  className={`${X_INPUT} num`} />
+              </label>
+            </div>
+            <label className={X_LABEL}>Observação (opcional)
+              <input value={note} maxLength={200}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="Ex.: Pix recebido em 20/12" className={X_INPUT} />
+            </label>
+            {error && <p role="alert" className="rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+            <div className="flex flex-wrap gap-2">
+              <button type="submit" className={X_PRIMARY} disabled={recordPayment.isPending}>
+                {recordPayment.isPending ? "Registrando…" : "Registrar pagamento"}
+              </button>
+              <button type="button" className={X_GHOST} onClick={close}>Cancelar</button>
+            </div>
+          </form>
+        </Modal>
+      )}
+      {mode === "delete" && (
+        <Modal title={`Excluir usuário: ${u.name}`} onClose={close}>
+          <p className="text-sm font-semibold text-[var(--dim)]">
+            Isso apaga a conta de <strong className="text-[var(--text)]">{u.name}</strong>
+            {u.username ? ` (@${u.username})` : ""} e todos os dados dela
+            (lançamentos, caixinhas, tickets e perfil). Não tem volta.
+          </p>
+          <label className="mt-4 flex cursor-pointer items-start gap-2.5 text-sm font-bold">
+            <input type="checkbox" checked={deleteConfirmed}
+              onChange={(e) => setDeleteConfirmed(e.target.checked)}
+              aria-label={`Confirmo a exclusão de ${u.name}`}
+              className="mt-0.5 h-5 w-5 shrink-0 accent-[#B91C1C]" />
+            <span>Confirmo que quero excluir este usuário e todos os dados dele.</span>
+          </label>
+          {error && <p role="alert" className="mt-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+          <div className="mt-4 flex flex-wrap gap-2">
+            <button type="button" disabled={deleteUser.isPending || !deleteConfirmed}
+              onClick={() => deleteUser.mutate()}
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[var(--expense)] px-4 py-2 text-xs font-black text-white disabled:opacity-60">
+              <Trash2 size={14} aria-hidden />
+              {deleteUser.isPending ? "Excluindo…" : "Excluir usuário para sempre"}
+            </button>
+            <button type="button" className={X_GHOST} onClick={close}>Cancelar</button>
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+}
+
 function AdminPanel({ section, showNotice }: { section: AdminSection; showNotice: (m: string) => void }) {
   const { token, user } = useAuth();
   const queryClient = useQueryClient();
@@ -8617,6 +10812,8 @@ function AdminPanel({ section, showNotice }: { section: AdminSection; showNotice
 
       <SiteSettingsSection site={data.site} showNotice={showNotice} />
 
+      <AdminBroadcastSection showNotice={showNotice} />
+
       <StatsSection />
       </>)}
 
@@ -8627,6 +10824,9 @@ function AdminPanel({ section, showNotice }: { section: AdminSection; showNotice
           <h2 className="text-lg font-black tracking-tight">Usuários</h2>
         </div>
         {error && <p role="alert" className="mt-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+        <div className="mt-3">
+          <AdminCreateUserForm showNotice={showNotice} />
+        </div>
         <ul className="mt-3 divide-y divide-[var(--border)]">
           {data.users.map((u) => (
             <li key={u.id} className="flex flex-wrap items-center gap-2 py-3">
@@ -8638,6 +10838,7 @@ function AdminPanel({ section, showNotice }: { section: AdminSection; showNotice
                   <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${u.role === "admin" ? "bg-[var(--brand-soft)] text-[var(--brand)]" : "bg-[var(--surface-alt)] text-[var(--dim)]"}`}>
                     {u.role === "admin" ? "admin" : "usuário"}
                   </span>
+                  {(u as typeof u & ProfileExtras).verified && <VerifiedBadge />}
                   {u.suspended && (
                     <span className="rounded-full bg-[var(--expense)] px-2 py-0.5 text-[11px] font-extrabold text-white">suspenso</span>
                   )}
@@ -8650,6 +10851,7 @@ function AdminPanel({ section, showNotice }: { section: AdminSection; showNotice
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
+                <AdminUserActions user={u as typeof u & ProfileExtras} showNotice={showNotice} />
                 <UsernameEditor user={u} showNotice={showNotice} />
                 {u.id !== user?.id && (
                   <>
@@ -8725,13 +10927,21 @@ function AdminPanel({ section, showNotice }: { section: AdminSection; showNotice
       <BackupSection showNotice={showNotice} />
       </>)}
 
-      {section === "financeiro" && (
+      {section === "financeiro" && (<>
         <SubscriptionsSection users={data.users} showNotice={showNotice} />
-      )}
+        <AdminPaymentsSection />
+      </>)}
 
       {section === "comercio" && <CommerceSections showNotice={showNotice} />}
 
       {section === "tickets" && <AdminTicketsSection showNotice={showNotice} />}
+
+      {section === "conteudo" && (<>
+        <AdminNewsSection showNotice={showNotice} />
+        <AdminBannersSection showNotice={showNotice} />
+      </>)}
+
+      {section === "denuncias" && <AdminReportsSection showNotice={showNotice} />}
 
       {section === "console" && <AuditConsole />}
     </div>
