@@ -2409,14 +2409,18 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
               )}
               <button type="button" onClick={onLogout} className={item}>
                 <LogOut size={18} className="shrink-0 text-[var(--brand)]" />
-                <span>Sair<span className={hint}>Volta para a visualização pública somente leitura</span></span>
+                <span>Sair<span className={hint}>Encerra a sessão neste aparelho</span></span>
               </button>
-              <TwoFactorSection />
-              <SecuritySection showNotice={undefined} />
+              {user.role === "admin" ? (
+                <button type="button" onClick={onAdmin} className={item}>
+                  <ShieldCheck size={18} className="shrink-0 text-[var(--brand)]" />
+                  <span>Segurança da conta<span className={hint}>2FA, passkey, sessões, códigos de recuperação e backup — no painel admin</span></span>
+                </button>
+              ) : (<><TwoFactorSection /><SecuritySection showNotice={undefined} /></>)}
             </>
           ) : (
             <p className="rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-sm font-semibold text-[var(--dim)]">
-              Você está na visualização pública, somente leitura. Importar, exportar e excluir pedem login — é só tocar numa ação acima.
+              Você não está logado. Importar, exportar e excluir pedem login — é só tocar numa ação acima.
             </p>
           )}
         </div>
