@@ -154,6 +154,13 @@ img, svg, video { max-width: 100%; }
 }
 .view-enter { animation: view-in 0.32s ease both; }
 
+/* Lista do dropdown próprio: abre com leve subida/escala. */
+@keyframes dropdown-in {
+  from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+.dropdown-pop { animation: dropdown-in 0.16s ease both; transform-origin: top center; }
+
 /* Skeleton de carregamento no lugar de tela vazia/texto solto. */
 @keyframes skeleton-pulse {
   0%, 100% { opacity: 1; }
@@ -166,7 +173,7 @@ img, svg, video { max-width: 100%; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .view-enter, .skeleton { animation: none; }
+  .view-enter, .skeleton, .dropdown-pop { animation: none; }
   .chart-bar, .bar-fill { transition: none; }
 }
 

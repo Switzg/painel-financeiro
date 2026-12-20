@@ -1,7 +1,7 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  ArrowDownRight, ArrowUpRight, Bell, CalendarClock, CalendarRange, Check, ChevronLeft, ChevronRight,
+  ArrowDownRight, ArrowUpRight, Bell, CalendarClock, CalendarRange, Check, ChevronDown, ChevronLeft, ChevronRight,
   Cloud, Copy, CreditCard, Download, Eye, EyeOff, FileText, Gauge, Landmark, Lock, LogOut, Pencil, PiggyBank,
   Fingerprint, KeyRound, Layers, MonitorSmartphone, Plus, Printer, Receipt, Repeat, Search, Sparkles, Trophy, Zap,
   LayoutGrid, ShieldCheck, SlidersHorizontal, Target, Trash2, TrendingDown, TrendingUp,
@@ -60,6 +60,137 @@ type TxStatus = "pago" | "pendente";
 type Dashboard = ApiResponse<typeof api, "getDashboard">;
 type Tx = Dashboard["transactions"][number];
 type Category = Dashboard["categories"][number];
+
+/* Dropdown próprio (substitui o select nativo, com cara de sistema):
+   botão e lista com a identidade marinho/âmbar do painel. A lista é
+   fixa na tela (posição calculada do botão, virando para cima perto do
+   rodapé) para não ser cortada por modal/cartão com rolagem, e fica
+   sempre dentro da largura da tela no celular. Fecha ao clicar fora,
+   Esc ou Tab; setas/Home/End navegam, Enter/Espaço escolhe e digitar
+   a primeira letra pula para a opção. Valores e handlers iguais aos
+   do select: onChange recebe o value (string) da opção escolhida. */
+type DropdownOption = { value: string; label: ReactNode };
+function Dropdown({ ariaLabel, value, options, onChange, className = "", wrapperClassName = "", disabled = false }: {
+  ariaLabel: string;
+  value: string | number;
+  options: DropdownOption[];
+  onChange: (value: string) => void;
+  className?: string;
+  wrapperClassName?: string;
+  disabled?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const [pos, setPos] = useState<{ top?: number; bottom?: number; left: number; width: number; maxHeight: number } | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const listId = useId();
+  const valueStr = String(value);
+  const selectedIndex = options.findIndex((o) => o.value === valueStr);
+  const selected = selectedIndex >= 0 ? options[selectedIndex] : undefined;
+
+  const openMenu = () => {
+    const rect = buttonRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const spaceBelow = window.innerHeight - rect.bottom - 12;
+    const spaceAbove = rect.top - 12;
+    const up = spaceBelow < 220 && spaceAbove > spaceBelow;
+    const width = Math.min(Math.max(rect.width, 180), window.innerWidth - 16);
+    setPos({
+      ...(up ? { bottom: window.innerHeight - rect.top + 6 } : { top: rect.bottom + 6 }),
+      left: Math.min(Math.max(8, rect.left), window.innerWidth - width - 8),
+      width,
+      maxHeight: Math.max(120, Math.min(320, up ? spaceAbove : spaceBelow)),
+    });
+    setActive(selectedIndex >= 0 ? selectedIndex : 0);
+    setOpen(true);
+  };
+  const close = () => setOpen(false);
+  const choose = (v: string) => { onChange(v); close(); buttonRef.current?.focus(); };
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (e: PointerEvent) => {
+      if (!rootRef.current?.contains(e.target as Node)) close();
+    };
+    const onScroll = (e: Event) => {
+      if (listRef.current?.contains(e.target as Node)) return;
+      close();
+    };
+    document.addEventListener("pointerdown", onPointer);
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [open ]);
+
+  useEffect(() => {
+    if (open) listRef.current?.children[active]?.scrollIntoView({ block: "nearest" });
+  }, [open, active]);
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (options.length === 0) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!open) openMenu();
+      else setActive((a) => (a + (e.key === "ArrowDown" ? 1 : -1) + options.length) % options.length);
+    } else if (e.key === "Home" && open) { e.preventDefault(); setActive(0); }
+    else if (e.key === "End" && open) { e.preventDefault(); setActive(options.length - 1); }
+    else if ((e.key === "Enter" || e.key === " ") && open) {
+      e.preventDefault();
+      if (options[active]) choose(options[active].value);
+    } else if (e.key === "Escape" && open) { e.preventDefault(); close(); }
+    else if (e.key === "Tab" && open) close();
+    else if (open && e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      const i = options.findIndex((o) => typeof o.label === "string" &&
+        o.label.toLocaleLowerCase("pt-BR").startsWith(e.key.toLocaleLowerCase("pt-BR")));
+      if (i >= 0) setActive(i);
+    }
+  };
+
+  return (
+    <div ref={rootRef} className={`relative min-w-0 ${wrapperClassName}`}>
+      <button ref={buttonRef} type="button" aria-label={ariaLabel} aria-haspopup="listbox"
+        aria-expanded={open} aria-controls={listId}
+        aria-activedescendant={open ? `${listId}-${active}` : undefined}
+        disabled={disabled} onKeyDown={onKeyDown}
+        onClick={() => (open ? close() : openMenu())}
+        style={open ? { borderColor: "var(--amber)", boxShadow: "0 0 0 3px color-mix(in srgb, var(--amber) 25%, transparent)" } : undefined}
+        className={`${className} flex cursor-pointer items-center justify-between gap-2 text-left normal-case tracking-normal transition-colors hover:border-[var(--brand)] disabled:cursor-not-allowed disabled:opacity-60`}>
+        <span className="min-w-0 flex-1 truncate">{selected?.label ?? valueStr}</span>
+        <ChevronDown size={16} aria-hidden
+          className={`shrink-0 text-[var(--amber)] transition-transform duration-200 ${open ? "rotate-180" : ""}`} />
+      </button>
+      {open && pos && (
+        <div ref={listRef} id={listId} role="listbox" aria-label={ariaLabel}
+          className="dropdown-pop fixed z-[70] overflow-y-auto overscroll-contain rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-2xl shadow-black/25"
+          style={{ top: pos.top, bottom: pos.bottom, left: pos.left, width: pos.width, maxHeight: pos.maxHeight }}>
+          {options.map((o, i) => {
+            const isSelected = o.value === valueStr;
+            return (
+              <div key={`${o.value}-${i}`} id={`${listId}-${i}`} role="option" aria-selected={isSelected}
+                onMouseEnter={() => setActive(i)}
+                onClick={() => choose(o.value)}
+                className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-sm ${
+                  isSelected
+                    ? "bg-[var(--amber-soft)] font-extrabold text-[var(--text)]"
+                    : i === active
+                      ? "bg-[var(--brand-soft)] font-semibold text-[var(--text)]"
+                      : "font-semibold text-[var(--dim)]"}`}>
+                <span className="min-w-0 flex-1">{o.label}</span>
+                {isSelected && <Check size={16} aria-hidden className="shrink-0 text-[var(--amber)]" />}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
 
 const MESES = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
 const MESES_CURTOS = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
@@ -516,19 +647,19 @@ function Panel() {
                       </button>
                     ))}
                   </div>
-                  <select aria-label="Filtrar por categoria" value={categoryFilter}
-                    onChange={(e) => { setCategoryFilter(Number(e.target.value)); resetHistory(); }}
-                    className="min-h-11 min-w-0 flex-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-bold outline-none min-[480px]:flex-none">
-                    <option value={0}>Todas as categorias</option>
-                    {data.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                  </select>
-                  <select aria-label="Ordenar lançamentos" value={sort}
-                    onChange={(e) => { setSort(e.target.value as typeof sort); resetHistory(); }}
-                    className="min-h-11 min-w-0 flex-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-bold outline-none min-[480px]:flex-none">
-                    <option value="data">Mais recentes</option>
-                    <option value="maior">Maior valor</option>
-                    <option value="menor">Menor valor</option>
-                  </select>
+                  <Dropdown ariaLabel="Filtrar por categoria" value={categoryFilter}
+                    onChange={(v) => { setCategoryFilter(Number(v)); resetHistory(); }}
+                    wrapperClassName="flex-1 min-[480px]:flex-none"
+                    className="min-h-11 w-full rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-bold text-[var(--text)] outline-none"
+                    options={[{ value: "0", label: "Todas as categorias" },
+                      ...data.categories.map((c) => ({ value: String(c.id), label: c.name }))]} />
+                  <Dropdown ariaLabel="Ordenar lançamentos" value={sort}
+                    onChange={(v) => { setSort(v as typeof sort); resetHistory(); }}
+                    wrapperClassName="flex-1 min-[480px]:flex-none"
+                    className="min-h-11 w-full rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-bold text-[var(--text)] outline-none"
+                    options={[{ value: "data", label: "Mais recentes" },
+                      { value: "maior", label: "Maior valor" },
+                      { value: "menor", label: "Menor valor" }]} />
                   {hasFilters && (
                     <button type="button" onClick={clearFilters} className="text-xs font-extrabold text-[var(--brand)]">
                       Limpar filtros
@@ -2696,10 +2827,9 @@ function TransactionForm({ month, categories, editing, initial = null, suggestio
           </label>
           <label className={labelCls}>
             Categoria
-            <select aria-label="Categoria" value={selectedCategory ?? ""}
-              onChange={(e) => { setCategoryId(Number(e.target.value)); setCategoryTouched(true); }} className={inputCls}>
-              {options.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-            </select>
+            <Dropdown ariaLabel="Categoria" value={selectedCategory ?? ""}
+              onChange={(v) => { setCategoryId(Number(v)); setCategoryTouched(true); }} className={inputCls}
+              options={options.map((c) => ({ value: String(c.id), label: c.name }))} />
           </label>
         </div>
 
@@ -2707,16 +2837,13 @@ function TransactionForm({ month, categories, editing, initial = null, suggestio
           <div>
             <label className={labelCls}>
               Caixinha (opcional)
-              <select aria-label="Caixinha vinculada" value={caixinhaId ?? ""}
-                onChange={(e) => setCaixinhaId(e.target.value === "" ? null : Number(e.target.value))}
-                className={inputCls}>
-                <option value="">Nenhuma — não mexer em caixinha</option>
-                {caixinhaOptions.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} · {fmt(c.estimatedGrossCents)}
-                  </option>
-                ))}
-              </select>
+              <Dropdown ariaLabel="Caixinha vinculada" value={caixinhaId ?? ""}
+                onChange={(v) => setCaixinhaId(v === "" ? null : Number(v))}
+                className={inputCls}
+                options={[{ value: "", label: "Nenhuma — não mexer em caixinha" },
+                  ...caixinhaOptions.map((c) => ({
+                    value: String(c.id), label: `${c.name} · ${fmt(c.estimatedGrossCents)}`,
+                  }))]} />
             </label>
             <p className="mt-1.5 text-xs font-semibold text-[var(--dim)]">
               {caixinhasQuery.isPending
@@ -2749,12 +2876,11 @@ function TransactionForm({ month, categories, editing, initial = null, suggestio
         <div className={isCardPayment(paymentMethod) ? "grid grid-cols-1 gap-3 min-[420px]:grid-cols-2" : undefined}>
           <label className={labelCls}>
             Forma de pagamento
-            <select aria-label="Forma de pagamento" value={paymentMethod}
-              onChange={(e) => { setPaymentMethod(e.target.value as PaymentMethod | ""); setPaymentTouched(true); }}
-              className={inputCls}>
-              <option value="">Não informado</option>
-              {PAYMENT_METHODS.map((m) => <option key={m} value={m}>{m}</option>)}
-            </select>
+            <Dropdown ariaLabel="Forma de pagamento" value={paymentMethod}
+              onChange={(v) => { setPaymentMethod(v as PaymentMethod | ""); setPaymentTouched(true); }}
+              className={inputCls}
+              options={[{ value: "", label: "Não informado" },
+                ...PAYMENT_METHODS.map((m) => ({ value: m, label: m }))]} />
           </label>
           {isCardPayment(paymentMethod) && (
             <label className={labelCls}>
@@ -3380,15 +3506,14 @@ function StatementImportDialog({ categories, onClose, onImported }: {
       <div className="mt-4 grid gap-3 min-[480px]:grid-cols-2">
         <label className="block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
           Tipo de arquivo
-          <select aria-label="Tipo de arquivo" value={source}
-            onChange={(e) => setSource(e.target.value as StatementSourceChoice)}
-            className="mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-sm font-semibold normal-case tracking-normal text-[var(--text)] outline-none focus:border-[var(--brand)]">
-            <option value="auto">Detectar automaticamente</option>
-            <option value="nubank-fatura">Fatura do Nubank (CSV)</option>
-            <option value="nubank-extrato">Extrato do Nubank (CSV)</option>
-            <option value="itau-extrato">Extrato do Itaú (CSV)</option>
-            <option value="generico">Outro CSV (data, descrição, valor)</option>
-          </select>
+          <Dropdown ariaLabel="Tipo de arquivo" value={source}
+            onChange={(v) => setSource(v as StatementSourceChoice)}
+            className="mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-sm font-semibold normal-case tracking-normal text-[var(--text)] outline-none focus:border-[var(--brand)]"
+            options={[{ value: "auto", label: "Detectar automaticamente" },
+              { value: "nubank-fatura", label: "Fatura do Nubank (CSV)" },
+              { value: "nubank-extrato", label: "Extrato do Nubank (CSV)" },
+              { value: "itau-extrato", label: "Extrato do Itaú (CSV)" },
+              { value: "generico", label: "Outro CSV (data, descrição, valor)" }]} />
         </label>
         <label className="flex cursor-pointer items-center justify-center gap-2 self-end rounded-xl border border-dashed border-[var(--border)] px-4 py-3 text-sm font-extrabold hover:border-[var(--brand)]">
           <Upload size={16} />
@@ -3468,24 +3593,26 @@ function StatementImportDialog({ categories, onClose, onImported }: {
                             </p>
                           )}
                           <div className="mt-2 flex flex-wrap gap-2">
-                            <select aria-label={`Categoria de ${row.description || "lançamento"}`}
+                            <Dropdown ariaLabel={`Categoria de ${row.description || "lançamento"}`}
                               value={draft?.category ?? row.category}
-                              onChange={(e) => setDraft(row.index, { category: e.target.value })}
-                              className={`${inputCls} max-w-full flex-1`}>
-                              {!catsOfType.some((c) => c.name === (draft?.category ?? row.category)) && (
-                                <option value={draft?.category ?? row.category}>{draft?.category ?? row.category} (nova)</option>
-                              )}
-                              {catsOfType.map((c) => <option key={c.id} value={c.name}>{c.name}</option>)}
-                            </select>
-                            <select aria-label={`Forma de pagamento de ${row.description || "lançamento"}`}
+                              onChange={(v) => setDraft(row.index, { category: v })}
+                              wrapperClassName="max-w-full flex-1"
+                              className={`${inputCls} w-full`}
+                              options={[
+                                ...(!catsOfType.some((c) => c.name === (draft?.category ?? row.category))
+                                  ? [{ value: draft?.category ?? row.category, label: `${draft?.category ?? row.category} (nova)` }]
+                                  : []),
+                                ...catsOfType.map((c) => ({ value: c.name, label: c.name })),
+                              ]} />
+                            <Dropdown ariaLabel={`Forma de pagamento de ${row.description || "lançamento"}`}
                               value={draft?.paymentMethod ?? ""}
-                              onChange={(e) => setDraft(row.index, {
-                                paymentMethod: e.target.value as PaymentMethod | "",
+                              onChange={(v) => setDraft(row.index, {
+                                paymentMethod: v as PaymentMethod | "",
                               })}
-                              className={`${inputCls} max-w-full flex-1`}>
-                              <option value="">Sem forma informada</option>
-                              {PAYMENT_METHODS.map((m) => <option key={m} value={m}>{m}</option>)}
-                            </select>
+                              wrapperClassName="max-w-full flex-1"
+                              className={`${inputCls} w-full`}
+                              options={[{ value: "", label: "Sem forma informada" },
+                                ...PAYMENT_METHODS.map((m) => ({ value: m, label: m }))]} />
                             {isCardPayment(draft?.paymentMethod) && (
                               <input aria-label={`Qual cartão ou banco de ${row.description || "lançamento"}`}
                                 value={draft?.cardLabel ?? ""}
@@ -3604,24 +3731,23 @@ function BulkDeleteDialog({ categories, onClose, onDone }: {
       <div className="mt-4 grid grid-cols-2 gap-3">
         <label className={labelCls}>
           Categoria
-          <select aria-label="Categoria" value={categoryId}
-            onChange={(e) => { setCategoryId(Number(e.target.value)); resetPreview(); }}
-            className={inputCls}>
-            <option value={0}>Todas as categorias</option>
-            {categories.map((c) => (
-              <option key={c.id} value={c.id}>{c.name} ({c.type === "receita" ? "receita" : "despesa"})</option>
-            ))}
-          </select>
+          <Dropdown ariaLabel="Categoria" value={categoryId}
+            onChange={(v) => { setCategoryId(Number(v)); resetPreview(); }}
+            className={inputCls}
+            options={[{ value: "0", label: "Todas as categorias" },
+              ...categories.map((c) => ({
+                value: String(c.id),
+                label: `${c.name} (${c.type === "receita" ? "receita" : "despesa"})`,
+              }))]} />
         </label>
         <label className={labelCls}>
           Tipo
-          <select aria-label="Tipo" value={type}
-            onChange={(e) => { setType(e.target.value as typeof type); resetPreview(); }}
-            className={inputCls}>
-            <option value="todos">Receitas e despesas</option>
-            <option value="receita">Só receitas</option>
-            <option value="despesa">Só despesas</option>
-          </select>
+          <Dropdown ariaLabel="Tipo" value={type}
+            onChange={(v) => { setType(v as typeof type); resetPreview(); }}
+            className={inputCls}
+            options={[{ value: "todos", label: "Receitas e despesas" },
+              { value: "receita", label: "Só receitas" },
+              { value: "despesa", label: "Só despesas" }]} />
         </label>
         <label className={`${labelCls} col-span-2`}>
           Descrição contém
@@ -4292,13 +4418,11 @@ function YearReviewPage({ onPickMonth }: { onPickMonth: (month: string) => void 
         </div>
         <label className="ml-auto inline-flex items-center gap-2 text-sm font-extrabold">
           Ano
-          <select aria-label="Ano da revista" value={year}
-            onChange={(e) => setYear(Number(e.target.value))}
-            className="min-h-11 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-2 outline-none">
-            {(data?.availableYears ?? [year]).map((y) => (
-              <option key={y} value={y}>{y}</option>
-            ))}
-          </select>
+          <Dropdown ariaLabel="Ano da revista" value={year}
+            onChange={(v) => setYear(Number(v))}
+            wrapperClassName="inline-block"
+            className="min-h-11 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-2 font-bold text-[var(--text)] outline-none"
+            options={(data?.availableYears ?? [year]).map((y) => ({ value: String(y), label: String(y) }))} />
         </label>
       </div>
 
@@ -4547,13 +4671,11 @@ function ReportDialog({ month, onClose }: { month: string; onClose: () => void }
         {period === "ano" && (
           <label className="mt-3 inline-flex items-center gap-2 text-sm font-extrabold">
             Ano
-            <select aria-label="Ano do relatório" value={year}
-              onChange={(e) => setYear(Number(e.target.value))}
-              className="min-h-11 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-2 outline-none">
-              {(review.data?.availableYears ?? [year]).map((y) => (
-                <option key={y} value={y}>{y}</option>
-              ))}
-            </select>
+            <Dropdown ariaLabel="Ano do relatório" value={year}
+              onChange={(v) => setYear(Number(v))}
+              wrapperClassName="inline-block"
+              className="min-h-11 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-2 font-bold text-[var(--text)] outline-none"
+              options={(review.data?.availableYears ?? [year]).map((y) => ({ value: String(y), label: String(y) }))} />
           </label>
         )}
       </div>
@@ -5162,18 +5284,17 @@ function CaixinhaForm({ editing, onClose, onSaved }: {
         <div className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-2">
           <label className={labelCls}>
             Tipo
-            <select aria-label="Tipo de caixinha" value={kind}
-              onChange={(e) => {
-                const next = e.target.value as CaixinhaKind;
+            <Dropdown ariaLabel="Tipo de caixinha" value={kind}
+              onChange={(v) => {
+                const next = v as CaixinhaKind;
                 setKind(next);
                 const suggested = CAIXINHA_KINDS.find((k) => k.kind === next)?.suggestedCdi;
                 if (!cdi.trim() && suggested !== null && suggested !== undefined) {
                   setCdi(String(suggested));
                 }
               }}
-              className={inputCls}>
-              {CAIXINHA_KINDS.map((k) => <option key={k.kind} value={k.kind}>{k.kind}</option>)}
-            </select>
+              className={inputCls}
+              options={CAIXINHA_KINDS.map((k) => ({ value: k.kind, label: k.kind }))} />
           </label>
           <label className={labelCls}>
             % do CDI
@@ -6572,17 +6693,17 @@ function SubscriptionsSection({ users, showNotice }: {
             </div>
             <label className="text-xs font-extrabold text-[var(--dim)]">
               Status
-              <select aria-label={`Assinatura de ${u.name}`}
+              <Dropdown ariaLabel={`Assinatura de ${u.name}`}
                 value={u.subscriptionStatus}
                 disabled={setStatus.isPending}
-                onChange={(e) => setStatus.mutate({
-                  userId: u.id, status: e.target.value as SubscriptionStatus,
+                onChange={(v) => setStatus.mutate({
+                  userId: u.id, status: v as SubscriptionStatus,
                 })}
-                className="ml-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-2 text-sm font-bold text-[var(--text)] outline-none focus:border-[var(--brand)]">
-                <option value="gratuita">Gratuita</option>
-                <option value="paga">Paga</option>
-                <option value="atrasada">Atrasada</option>
-              </select>
+                wrapperClassName="ml-2 inline-block align-middle"
+                className="rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm font-bold text-[var(--text)] outline-none focus:border-[var(--brand)]"
+                options={[{ value: "gratuita", label: "Gratuita" },
+                  { value: "paga", label: "Paga" },
+                  { value: "atrasada", label: "Atrasada" }]} />
             </label>
           </li>
         ))}
@@ -6956,12 +7077,11 @@ function CommerceSections({ showNotice }: { showNotice: (m: string) => void }) {
               placeholder="20" className={`${inputCls} num`} />
           </label>
           <label className={labelCls}>Plano
-            <select aria-label="Plano do cupom" value={couponPlanId}
-              onChange={(e) => setCouponPlanId(Number(e.target.value))}
-              className={inputCls}>
-              <option value={0}>Todos os planos</option>
-              {plans.map((pl) => <option key={pl.id} value={pl.id}>{pl.name}</option>)}
-            </select>
+            <Dropdown ariaLabel="Plano do cupom" value={couponPlanId}
+              onChange={(v) => setCouponPlanId(Number(v))}
+              className={inputCls}
+              options={[{ value: "0", label: "Todos os planos" },
+                ...plans.map((pl) => ({ value: String(pl.id), label: pl.name }))]} />
           </label>
           <label className={labelCls}>Limite de usos (vazio = sem limite)
             <input aria-label="Limite de usos do cupom" value={couponMaxUses}
@@ -7017,22 +7137,20 @@ function CommerceSections({ showNotice }: { showNotice: (m: string) => void }) {
         <form className="mt-4 grid gap-3 rounded-2xl bg-[var(--surface-alt)] p-4 sm:grid-cols-2 lg:grid-cols-4"
           onSubmit={(e) => { e.preventDefault(); generate.mutate(); }}>
           <label className={labelCls}>Plano
-            <select aria-label="Plano da licença" value={licPlanId}
-              onChange={(e) => setLicPlanId(Number(e.target.value))}
-              className={inputCls}>
-              <option value={0}>Escolha…</option>
-              {plans.map((pl) => <option key={pl.id} value={pl.id}>{pl.name}</option>)}
-            </select>
+            <Dropdown ariaLabel="Plano da licença" value={licPlanId}
+              onChange={(v) => setLicPlanId(Number(v))}
+              className={inputCls}
+              options={[{ value: "0", label: "Escolha…" },
+                ...plans.map((pl) => ({ value: String(pl.id), label: pl.name }))]} />
           </label>
           <label className={labelCls}>Validade
-            <select aria-label="Validade da licença" value={licDuration}
-              onChange={(e) => setLicDuration(e.target.value as typeof licDuration)}
-              className={inputCls}>
-              <option value="30">30 dias</option>
-              <option value="90">90 dias</option>
-              <option value="365">365 dias</option>
-              <option value="vitalicia">Vitalícia</option>
-            </select>
+            <Dropdown ariaLabel="Validade da licença" value={licDuration}
+              onChange={(v) => setLicDuration(v as typeof licDuration)}
+              className={inputCls}
+              options={[{ value: "30", label: "30 dias" },
+                { value: "90", label: "90 dias" },
+                { value: "365", label: "365 dias" },
+                { value: "vitalicia", label: "Vitalícia" }]} />
           </label>
           <label className={labelCls}>Quantidade
             <input aria-label="Quantidade de licenças" value={licQty}
@@ -7427,22 +7545,20 @@ function TicketsModal({ onClose, showNotice }: {
           </label>
           <div className="grid grid-cols-2 gap-3">
             <label className={labelCls}>Categoria
-              <select aria-label="Categoria do ticket" value={category}
-                onChange={(e) => setCategory(e.target.value as TicketCategory)}
-                className={inputCls}>
-                {(Object.keys(TICKET_CATEGORY_LABELS) as TicketCategory[]).map((c) => (
-                  <option key={c} value={c}>{TICKET_CATEGORY_LABELS[c]}</option>
-                ))}
-              </select>
+              <Dropdown ariaLabel="Categoria do ticket" value={category}
+                onChange={(v) => setCategory(v as TicketCategory)}
+                className={inputCls}
+                options={(Object.keys(TICKET_CATEGORY_LABELS) as TicketCategory[]).map((c) => ({
+                  value: c, label: TICKET_CATEGORY_LABELS[c],
+                }))} />
             </label>
             <label className={labelCls}>Prioridade
-              <select aria-label="Prioridade do ticket" value={priority}
-                onChange={(e) => setPriority(e.target.value as TicketPriority)}
-                className={inputCls}>
-                {(Object.keys(TICKET_PRIORITY_LABELS) as TicketPriority[]).map((pr) => (
-                  <option key={pr} value={pr}>{TICKET_PRIORITY_LABELS[pr]}</option>
-                ))}
-              </select>
+              <Dropdown ariaLabel="Prioridade do ticket" value={priority}
+                onChange={(v) => setPriority(v as TicketPriority)}
+                className={inputCls}
+                options={(Object.keys(TICKET_PRIORITY_LABELS) as TicketPriority[]).map((pr) => ({
+                  value: pr, label: TICKET_PRIORITY_LABELS[pr],
+                }))} />
             </label>
           </div>
           <label className={labelCls}>Descrição
@@ -7619,12 +7735,11 @@ function MyPlanModal({ onClose, showNotice }: {
             </label>
             <label className={`${labelCls} basis-40`}>
               Plano
-              <select aria-label="Plano do cupom" value={couponPlanId}
-                onChange={(e) => setCouponPlanId(Number(e.target.value))}
-                className={inputCls}>
-                <option value={0}>Qualquer</option>
-                {d.plans.map((pl) => <option key={pl.id} value={pl.id}>{pl.name}</option>)}
-              </select>
+              <Dropdown ariaLabel="Plano do cupom" value={couponPlanId}
+                onChange={(v) => setCouponPlanId(Number(v))}
+                className={inputCls}
+                options={[{ value: "0", label: "Qualquer" },
+                  ...d.plans.map((pl) => ({ value: String(pl.id), label: pl.name }))]} />
             </label>
             <button type="submit" disabled={validateCoupon.isPending || !couponCode.trim()}
               className="rounded-full border border-[var(--border)] px-5 py-2.5 text-sm font-extrabold hover:border-[var(--brand)] disabled:opacity-60">
