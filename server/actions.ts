@@ -654,6 +654,16 @@ function maskMoneyValues<T>(value: T): T {
   return value;
 }
 
+/* Visão pública: DESLIGADA por padrão (sem registro = desligada).
+   Só religa se o admin ligar explicitamente na seção Visão pública. */
+async function publicViewEnabled(): Promise<boolean> {
+  const row = await queryOne(
+    "SELECT value FROM app_settings WHERE key = 'public_view_enabled'", [],
+    (r) => String(r.value),
+  );
+  return row === "1";
+}
+
 async function publicMaskEnabled(): Promise<boolean> {
   const row = await queryOne(
     "SELECT value FROM app_settings WHERE key = 'public_mask_values'", [],
@@ -1054,6 +1064,21 @@ async function publicOwner(): Promise<UserRow | null> {
     "SELECT * FROM users ORDER BY (role = 'admin') DESC, id ASC LIMIT 1",
     [], toUserRow,
   );
+}
+
+/* Leitura do painel: sessão válida vê a própria conta; sem sessão,
+   só vê o admin se a visão pública estiver ligada. Desligada (padrão),
+   nenhum dado sai: erro claro pedindo login. */
+async function resolveReadUser(sessionUser: UserRow | null): Promise<UserRow> {
+  if (sessionUser) return sessionUser;
+  if (!(await publicViewEnabled())) {
+    throw new Error("Entre para ver o painel.");
+  }
+  const owner = await publicOwner();
+  if (!owner) {
+    throw new Error("O painel ainda não foi configurado. Crie a conta do administrador para começar.");
+  }
+  return owner;
 }
 
 /* Configuração de registros: por padrão só 01 conta (a do admin) e
@@ -1948,14 +1973,16 @@ export const actions: Record<string, Handler> = {
   getAuthState: defineAction(
     z.object({ token: z.string().max(200).optional() }),
     async (args) => {
-      const [user, config, total] = await Promise.all([
+      const [user, config, total, publicView] = await Promise.all([
         userFromToken(args.token), registrationConfig(), countUsers(),
+        publicViewEnabled(),
       ]);
       const isFirstSetup = total === 0;
       return {
         user: user ? toUserOut(user) : null,
         isFirstSetup,
         canRegister: isFirstSetup || (config.registrationOpen && total < config.maxUsers),
+        publicViewEnabled: publicView,
       };
     },
   ),
@@ -2791,6 +2818,7 @@ export const actions: Record<string, Handler> = {
         registrationOpen: config.registrationOpen,
         maxUsers: config.maxUsers,
         publicMaskValues: await publicMaskEnabled(),
+        publicViewEnabled: await publicViewEnabled(),
       };
     },
   ),
@@ -2883,6 +2911,17 @@ export const actions: Record<string, Handler> = {
       await logAudit(admin, "visao_publica_mascara",
         args.masked ? "valores mascarados" : "valores visíveis", ctx);
       return { ok: true, publicMaskValues: args.masked };
+    },
+  ),
+
+  adminSetPublicView: defineAction(
+    z.object({ token: tokenField, enabled: z.boolean() }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      await setSetting("public_view_enabled", args.enabled ? "1" : "0");
+      await logAudit(admin, "visao_publica",
+        args.enabled ? "ligada" : "desligada", ctx);
+      return { ok: true, publicViewEnabled: args.enabled };
     },
   ),
 
@@ -2980,10 +3019,7 @@ export const actions: Record<string, Handler> = {
     z.object({ token: z.string().max(200).optional(), month: monthField }),
     async (args) => {
       const sessionUser = await userFromToken(args.token);
-      const user = sessionUser ?? (await publicOwner());
-      if (!user) {
-        throw new Error("O painel ainda não foi configurado. Crie a conta do administrador para começar.");
-      }
+      const user = await resolveReadUser(sessionUser);
       const readOnly = !sessionUser;
       const { start, end } = monthRange(args.month);
       const prevMonth = shiftMonth(args.month, -1);
@@ -3597,10 +3633,7 @@ export const actions: Record<string, Handler> = {
     }),
     async (args) => {
       const sessionUser = await userFromToken(args.token);
-      const user = sessionUser ?? (await publicOwner());
-      if (!user) {
-        throw new Error("O painel ainda não foi configurado. Crie a conta do administrador para começar.");
-      }
+      const user = await resolveReadUser(sessionUser);
       const [cats, yearRows, yearList] = await Promise.all([
         query(
           "SELECT * FROM categories WHERE user_id = ? ORDER BY sort ASC, id ASC",
@@ -4432,10 +4465,7 @@ export const actions: Record<string, Handler> = {
     z.object({ token: z.string().max(200).optional() }),
     async (args) => {
       const sessionUser = await userFromToken(args.token);
-      const user = sessionUser ?? (await publicOwner());
-      if (!user) {
-        throw new Error("O painel ainda não foi configurado. Crie a conta do administrador para começar.");
-      }
+      const user = await resolveReadUser(sessionUser);
       const today = saoPauloDateKey(Date.now());
       /* Buscas independentes em paralelo (antes: caixinhas, depois
          CDI/IPCA no BCB, depois ritmo de aportes, depois saldo — cada
