@@ -1,0 +1,28 @@
+# Robô de atualização das bibliotecas: toda semana o Dependabot abre
+# um pull request com as versões novas das dependências npm (e das
+# actions do GitHub, se houver). Nada é publicado sozinho: o Gustavo
+# (ou o Muse, a pedido dele) revisa e aprova cada atualização.
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "America/Sao_Paulo"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependências"
+    commit-message:
+      prefix: "deps"
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "America/Sao_Paulo"
+    open-pull-requests-limit: 3
+    labels:
+      - "dependências"
