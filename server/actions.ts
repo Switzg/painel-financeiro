@@ -134,6 +134,7 @@ type UserRow = {
   totpSecret: string | null; totpEnabled: boolean;
   totpPendingSecret: string | null; totpPendingExpiresAt: number | null;
   totpLastCounter: number | null; totpEnabledAt: number | null;
+  profileVisibility: "publico" | "privado"; bio: string | null;
 };
 type CatRow = {
   id: number; userId: number | null; type: "receita" | "despesa"; name: string;
@@ -177,6 +178,8 @@ function toUserRow(r: Record<string, unknown>): UserRow {
     totpPendingExpiresAt: numOrNull(r.totp_pending_expires_at),
     totpLastCounter: numOrNull(r.totp_last_counter),
     totpEnabledAt: numOrNull(r.totp_enabled_at),
+    profileVisibility: r.profile_visibility === "publico" ? "publico" : "privado",
+    bio: r.bio ? String(r.bio) : null,
   };
 }
 function toCatRow(r: Record<string, unknown>): CatRow {
@@ -1160,6 +1163,8 @@ function toUserOut(u: UserRow) {
     role: u.role, subscriptionStatus: u.subscriptionStatus,
     planId: u.planId,
     planExpiresAt: u.planExpiresAt ? new Date(u.planExpiresAt).toISOString() : null,
+    profileVisibility: u.profileVisibility, bio: u.bio,
+    memberSince: new Date(u.createdAt).toISOString(),
   };
 }
 
@@ -2609,6 +2614,104 @@ export const actions: Record<string, Handler> = {
       );
       await logAudit(user, "senha_trocada", null, ctx);
       return { ok: true };
+    },
+  ),
+
+  /* Perfil de membro + configurações da conta (todos os usuários).
+     Perfil público mostra só nome, @, bio, plano e desde quando é
+     membro — nunca e-mail nem dados financeiros. */
+  updateProfile: defineAction(
+    z.object({
+      token: tokenField,
+      name: z.string().trim().min(2, "Informe seu nome.").max(80),
+      username: z.string().trim().max(32).optional(),
+      visibility: z.enum(["publico", "privado"]),
+      bio: z.string().trim().max(160).optional(),
+    }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      let username: string | null = user.username;
+      if (args.username !== undefined) {
+        const raw = args.username.trim();
+        if (!raw) {
+          username = null;
+        } else {
+          username = normalizeUsername(raw);
+          const err = usernameError(username);
+          if (err) throw new Error(err);
+          const taken = await queryOne(
+            "SELECT id FROM users WHERE username = ? AND id <> ?",
+            [username, user.id], (r) => num(r.id),
+          );
+          if (taken) throw new Error("Esse nickname já está em uso. Escolha outro.");
+        }
+      }
+      if (args.visibility === "publico" && !username) {
+        throw new Error("Para deixar o perfil público, escolha um nickname (@).");
+      }
+      try {
+        await exec(
+          "UPDATE users SET name = ?, username = ?, profile_visibility = ?, bio = ? WHERE id = ?",
+          [args.name, username, args.visibility, args.bio?.trim() || null, user.id],
+        );
+      } catch {
+        throw new Error("Esse nickname já está em uso. Escolha outro.");
+      }
+      await logAudit(user, "perfil_atualizado",
+        `visibilidade: ${args.visibility}${username ? ` · @${username}` : ""}`, ctx);
+      const fresh = await requireUser(args.token);
+      return { user: toUserOut(fresh) };
+    },
+  ),
+
+  listPublicMembers: defineAction(
+    z.object({ token: tokenField, query: z.string().trim().max(60).optional() }),
+    async (args) => {
+      await requireUser(args.token);
+      const q = (args.query ?? "").replace(/^@+/, "").toLowerCase();
+      const rows = await query(
+        `SELECT u.*, p.name AS plan_name FROM users u
+         LEFT JOIN plans p ON p.id = u.plan_id
+         WHERE u.profile_visibility = 'publico' AND u.username IS NOT NULL
+           AND u.suspended = 0
+         ORDER BY u.name COLLATE NOCASE ASC LIMIT 100`,
+        [], (r) => ({ user: toUserRow(r), planName: r.plan_name ? String(r.plan_name) : null }),
+      );
+      const members = rows
+        .filter(({ user }) => !q
+          || user.username?.includes(q) || user.name.toLowerCase().includes(q))
+        .map(({ user, planName }) => ({
+          name: user.name, username: user.username, bio: user.bio,
+          planName, memberSince: new Date(user.createdAt).toISOString(),
+        }));
+      return { members };
+    },
+  ),
+
+  getMemberProfile: defineAction(
+    z.object({ token: tokenField, username: z.string().trim().min(1).max(32) }),
+    async (args) => {
+      const me = await requireUser(args.token);
+      const username = normalizeUsername(args.username);
+      const row = await queryOne(
+        `SELECT u.*, p.name AS plan_name FROM users u
+         LEFT JOIN plans p ON p.id = u.plan_id WHERE u.username = ?`,
+        [username],
+        (r) => ({ user: toUserRow(r), planName: r.plan_name ? String(r.plan_name) : null }),
+      );
+      if (!row || row.user.suspended
+        || (row.user.profileVisibility !== "publico" && row.user.id !== me.id && me.role !== "admin")) {
+        throw new Error("Perfil não encontrado ou privado.");
+      }
+      const { user, planName } = row;
+      return {
+        profile: {
+          name: user.name, username: user.username, bio: user.bio,
+          planName, memberSince: new Date(user.createdAt).toISOString(),
+          isMe: user.id === me.id,
+          visibility: user.profileVisibility,
+        },
+      };
     },
   ),
 

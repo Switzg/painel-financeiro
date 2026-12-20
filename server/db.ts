@@ -382,6 +382,10 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: "users", column: "subscription_updated_at", definition: "INTEGER" },
   { table: "users", column: "plan_id", definition: "INTEGER" },
   { table: "users", column: "plan_expires_at", definition: "INTEGER" },
+  // Perfil de membro (schema v8): visibilidade público/privado
+  // (padrão privado) e bio curta. Sem dados financeiros no perfil.
+  { table: "users", column: "profile_visibility", definition: "TEXT NOT NULL DEFAULT 'privado'" },
+  { table: "users", column: "bio", definition: "TEXT" },
 ];
 
 async function addMissingColumns() {
@@ -476,7 +480,7 @@ async function finishSchemaSetup() {
 // maior parte do atraso ao abrir o painel. Com o marcador, a instância
 // fria faz 1 consulta e segue. Ao mudar o schema, suba a versão do
 // marcador para a preparação completa rodar de novo uma vez.
-const SCHEMA_MARKER = "schema_ready_v7";
+const SCHEMA_MARKER = "schema_ready_v8";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {
