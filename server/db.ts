@@ -29,10 +29,21 @@ const SCHEMA_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
+    -- Nickname (@ único, minúsculas) para login e exibição; contas
+    -- antigas podem não ter (NULL) e continuam entrando pelo e-mail.
+    username TEXT,
     email TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT 'user',
     suspended INTEGER NOT NULL DEFAULT 0,
+    -- Assinatura controlada pelo admin (sem cobrança real):
+    -- 'gratuita' | 'paga' | 'atrasada'.
+    subscription_status TEXT NOT NULL DEFAULT 'gratuita',
+    subscription_updated_at INTEGER,
+    -- Plano atual (licença resgatada ou definido pelo admin) e
+    -- validade dele; NULL = sem plano/sem vencimento (vitalício).
+    plan_id INTEGER,
+    plan_expires_at INTEGER,
     -- 2FA (TOTP) opcional por conta: segredo só no servidor, nunca
     -- retornado depois da ativação nem incluído em backup/exportação.
     totp_secret TEXT,
@@ -272,6 +283,71 @@ const SCHEMA_STATEMENTS = [
     expires_at INTEGER NOT NULL,
     created_at INTEGER NOT NULL
   )`,
+  // Tickets de suporte: usuário abre (assunto/categoria/prioridade),
+  // conversa com o admin e pode fechar/reabrir. Um admin por ticket
+  // (assigned_admin_id = trava de atendimento).
+  // status: 'aberto' | 'em_atendimento' | 'fechado'.
+  `CREATE TABLE IF NOT EXISTS tickets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    subject TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'geral',
+    priority TEXT NOT NULL DEFAULT 'media',
+    status TEXT NOT NULL DEFAULT 'aberto',
+    assigned_admin_id INTEGER REFERENCES users(id),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    closed_at INTEGER
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_tickets_user ON tickets(user_id, status, updated_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets(status, updated_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS ticket_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_id INTEGER NOT NULL REFERENCES tickets(id),
+    author_user_id INTEGER NOT NULL REFERENCES users(id),
+    author_role TEXT NOT NULL DEFAULT 'user',
+    body TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_ticket_messages_ticket ON ticket_messages(ticket_id, id)`,
+  // Planos (preços/recursos editáveis pelo admin, sem cobrança real),
+  // cupons de desconto e licenças VIP resgatáveis pelo usuário.
+  `CREATE TABLE IF NOT EXISTS plans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    price_cents INTEGER NOT NULL DEFAULT 0,
+    features TEXT NOT NULL DEFAULT '',
+    active INTEGER NOT NULL DEFAULT 1,
+    sort INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS coupons (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT NOT NULL UNIQUE,
+    percent INTEGER NOT NULL,
+    plan_id INTEGER REFERENCES plans(id),
+    max_uses INTEGER,
+    used_count INTEGER NOT NULL DEFAULT 0,
+    expires_at INTEGER,
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  // Licença: chave de ativação de um plano por N dias (NULL =
+  // vitalícia). status: 'disponivel' | 'resgatada' | 'revogada'.
+  `CREATE TABLE IF NOT EXISTS licenses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT NOT NULL UNIQUE,
+    plan_id INTEGER NOT NULL REFERENCES plans(id),
+    duration_days INTEGER,
+    status TEXT NOT NULL DEFAULT 'disponivel',
+    redeemed_by INTEGER REFERENCES users(id),
+    redeemed_at INTEGER,
+    created_by INTEGER,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_licenses_status ON licenses(status, id DESC)`,
 ];
 
 // Colunas acrescentadas depois da primeira versão: em bancos que já
@@ -299,6 +375,13 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: "sessions", column: "device_label", definition: "TEXT" },
   { table: "sessions", column: "ip_hash", definition: "TEXT" },
   { table: "sessions", column: "last_seen_at", definition: "INTEGER" },
+  // Nickname (@) e assinatura (schema v7). Contas existentes ficam
+  // com username NULL (entram pelo e-mail) e assinatura 'gratuita'.
+  { table: "users", column: "username", definition: "TEXT" },
+  { table: "users", column: "subscription_status", definition: "TEXT NOT NULL DEFAULT 'gratuita'" },
+  { table: "users", column: "subscription_updated_at", definition: "INTEGER" },
+  { table: "users", column: "plan_id", definition: "INTEGER" },
+  { table: "users", column: "plan_expires_at", definition: "INTEGER" },
 ];
 
 async function addMissingColumns() {
@@ -358,6 +441,28 @@ async function finishSchemaSetup() {
       "CREATE INDEX IF NOT EXISTS idx_tx_caixinha ON transactions(caixinha_id)",
       // Compras no crédito da fatura (coluna payment_method já migrada).
       "CREATE INDEX IF NOT EXISTS idx_tx_user_payment_date ON transactions(user_id, payment_method, date)",
+      // Nickname único (só quem tem um; NULL pode repetir). Criado
+      // aqui porque em banco antigo a coluna só existe após a
+      // migração de colunas acima.
+      "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username) WHERE username IS NOT NULL",
+      {
+        sql: `INSERT INTO plans (name, price_cents, features, active, sort, created_at, updated_at)
+              SELECT 'Grátis', 0, 'Lançamentos e categorias\nResumo do mês', 1, 0, ?, ?
+              WHERE NOT EXISTS (SELECT 1 FROM plans)`,
+        args: [now, now],
+      },
+      {
+        sql: `INSERT INTO plans (name, price_cents, features, active, sort, created_at, updated_at)
+              SELECT 'PRO', 1990, 'Tudo do Grátis\nCaixinhas e faturas\nRelatórios e exportação', 1, 1, ?, ?
+              WHERE (SELECT count(*) FROM plans) = 1`,
+        args: [now, now],
+      },
+      {
+        sql: `INSERT INTO plans (name, price_cents, features, active, sort, created_at, updated_at)
+              SELECT 'Business', 4990, 'Tudo do PRO\nSuporte prioritário por ticket', 1, 2, ?, ?
+              WHERE (SELECT count(*) FROM plans) = 2`,
+        args: [now, now],
+      },
       `INSERT INTO app_settings (key, value) VALUES ('${SCHEMA_MARKER}', '1')
        ON CONFLICT(key) DO UPDATE SET value = '1'`,
     ],
@@ -371,7 +476,7 @@ async function finishSchemaSetup() {
 // maior parte do atraso ao abrir o painel. Com o marcador, a instância
 // fria faz 1 consulta e segue. Ao mudar o schema, suba a versão do
 // marcador para a preparação completa rodar de novo uma vez.
-const SCHEMA_MARKER = "schema_ready_v6";
+const SCHEMA_MARKER = "schema_ready_v7";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {

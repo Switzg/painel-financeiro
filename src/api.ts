@@ -18,7 +18,49 @@ export type PaymentMethod =
   | "Pix" | "Transferência bancária" | "Cartão de Crédito" | "Cartão de Débito" | "Dinheiro"
   | "Cartão Corp (VR)" | "Boleto" | "Outro";
 
-export type UserOut = { id: number; name: string; email: string; role: Role };
+export type SubscriptionStatus = "gratuita" | "paga" | "atrasada";
+
+export type UserOut = {
+  id: number; name: string; username: string | null; email: string;
+  role: Role; subscriptionStatus: SubscriptionStatus;
+  planId: number | null; planExpiresAt: string | null;
+};
+
+export type PlanOut = {
+  id: number; name: string; priceCents: number;
+  features: string[]; active: boolean;
+};
+export type CouponOut = {
+  id: number; code: string; percent: number;
+  planId: number | null; planName: string | null;
+  maxUses: number | null; usedCount: number;
+  expiresAt: string | null; active: boolean; createdAt: string;
+};
+export type LicenseOut = {
+  id: number; code: string; planId: number; planName: string;
+  durationDays: number | null;
+  status: "disponivel" | "resgatada" | "revogada";
+  redeemedByName: string | null; redeemedByEmail: string | null;
+  redeemedByUsername: string | null;
+  redeemedAt: string | null; createdAt: string;
+};
+export type TicketCategory =
+  | "geral" | "conta" | "pagamento" | "tecnico" | "sugestao" | "outro";
+export type TicketPriority = "baixa" | "media" | "alta";
+export type TicketStatus = "aberto" | "em_atendimento" | "fechado";
+export type TicketOut = {
+  id: number; userId: number; subject: string;
+  category: TicketCategory; priority: TicketPriority; status: TicketStatus;
+  assignedAdminId: number | null; assignedName: string | null;
+  ownerName: string | null; ownerEmail: string | null;
+  ownerUsername: string | null;
+  createdAt: string; updatedAt: string; closedAt: string | null;
+};
+export type TicketMessageOut = {
+  id: number; authorUserId: number; authorName: string;
+  authorUsername: string | null; authorRole: Role;
+  body: string; createdAt: string;
+};
 
 export type CategoryOut = {
   id: number; type: TxType; name: string; color: string;
@@ -377,10 +419,13 @@ export type BackupStatusOut = {
 export interface Actions {
   getAuthState: {
     args: { token?: string };
-    result: { user: UserOut | null; isFirstSetup: boolean; canRegister: boolean; publicViewEnabled: boolean };
+    result: {
+      user: UserOut | null; isFirstSetup: boolean; canRegister: boolean;
+      publicViewEnabled: boolean; maintenanceEnabled: boolean;
+    };
   };
   register: {
-    args: { name: string; email: string; password: string };
+    args: { name: string; username: string; email: string; password: string };
     result: { user: UserOut };
   };
   login: {
@@ -477,7 +522,7 @@ export interface Actions {
       | { requiresTotp: true; challengeToken: string };
   };
   adminAuditLog: {
-    args: { token: string };
+    args: { token: string; afterId?: number; limit?: number };
     result: {
       entries: {
         id: number; actorEmail: string | null; action: string;
@@ -514,13 +559,19 @@ export interface Actions {
     args: { token: string };
     result: {
       users: {
-        id: number; name: string; email: string; role: Role;
+        id: number; name: string; username: string | null; email: string;
+        role: Role;
         suspended: boolean; createdAt: string; transactionCount: number;
+        subscriptionStatus: SubscriptionStatus;
+        subscriptionUpdatedAt: string | null;
+        planId: number | null; planName: string | null;
+        planExpiresAt: string | null;
       }[];
       registrationOpen: boolean;
       maxUsers: number;
       publicMaskValues: boolean;
       publicViewEnabled: boolean;
+      maintenanceEnabled: boolean;
     };
   };
   adminUpdateRegistration: {
@@ -533,6 +584,157 @@ export interface Actions {
   };
   adminSetUserSuspended: {
     args: { token: string; userId: number; suspended: boolean };
+    result: { ok: boolean };
+  };
+  adminSetSubscription: {
+    args: { token: string; userId: number; status: SubscriptionStatus };
+    result: { ok: boolean };
+  };
+  adminSetUsername: {
+    args: { token: string; userId: number; username: string | null };
+    result: { ok: boolean; username: string | null };
+  };
+  adminSetMaintenance: {
+    args: { token: string; enabled: boolean };
+    result: { ok: boolean; maintenanceEnabled: boolean };
+  };
+  adminStats: {
+    args: { token: string };
+    result: {
+      users: {
+        total: number; admins: number; suspended: number;
+        new7: number; new30: number; active7: number; active30: number;
+      };
+      transactions: { total: number; last7: number; last30: number };
+      logins: { last24h: number; last7: number; last30: number };
+      auditEvents7: number;
+      subscriptions: { gratuita: number; paga: number; atrasada: number };
+      tickets: { open: number; total: number };
+      recentLogins: {
+        name: string; username: string | null; email: string;
+        method: string; deviceLabel: string; createdAt: string;
+      }[];
+      activity14: { date: string; logins: number; transactions: number }[];
+    };
+  };
+  adminCommerce: {
+    args: { token: string };
+    result: {
+      plans: (PlanOut & { userCount: number })[];
+      coupons: CouponOut[];
+      licenses: { disponivel: number; resgatada: number; revogada: number };
+    };
+  };
+  adminPlanSave: {
+    args: {
+      token: string; id?: number | null; name: string;
+      priceCents: number; features: string; active: boolean;
+    };
+    result: { ok: boolean; id: number };
+  };
+  adminPlanDelete: {
+    args: { token: string; id: number };
+    result: { ok: boolean };
+  };
+  adminCouponSave: {
+    args: {
+      token: string; id?: number | null; code: string; percent: number;
+      planId?: number | null; maxUses?: number | null;
+      expiresAt?: string | null; active: boolean;
+    };
+    result: { ok: boolean; id: number };
+  };
+  adminCouponDelete: {
+    args: { token: string; id: number };
+    result: { ok: boolean };
+  };
+  adminLicenseGenerate: {
+    args: {
+      token: string; planId: number;
+      durationDays: 30 | 90 | 365 | null; quantity: number;
+    };
+    result: { codes: string[] };
+  };
+  adminLicenseList: {
+    args: {
+      token: string; query?: string;
+      status?: "todas" | "disponivel" | "resgatada" | "revogada";
+    };
+    result: { licenses: LicenseOut[] };
+  };
+  adminLicenseRevoke: {
+    args: { token: string; id: number };
+    result: { ok: boolean };
+  };
+  adminLicenseDelete: {
+    args: { token: string; id: number };
+    result: { ok: boolean };
+  };
+  myPlan: {
+    args: { token: string };
+    result: {
+      subscriptionStatus: SubscriptionStatus;
+      plan: PlanOut | null;
+      planExpiresAt: string | null;
+      planExpired: boolean;
+      plans: PlanOut[];
+    };
+  };
+  licenseRedeem: {
+    args: { token: string; code: string };
+    result: { ok: boolean; planName: string; planExpiresAt: string | null };
+  };
+  couponValidate: {
+    args: { token: string; code: string; planId?: number | null };
+    result: {
+      code: string; percent: number; planName: string | null;
+      priceCents: number | null; discountedPriceCents: number | null;
+    };
+  };
+  ticketCreate: {
+    args: {
+      token: string; subject: string; category: TicketCategory;
+      priority: TicketPriority; description: string;
+    };
+    result: { ok: boolean; id: number };
+  };
+  ticketListMine: {
+    args: { token: string };
+    result: { tickets: TicketOut[]; maxOpen: number };
+  };
+  ticketGet: {
+    args: { token: string; ticketId: number };
+    result: { ticket: TicketOut; messages: TicketMessageOut[] };
+  };
+  ticketReply: {
+    args: { token: string; ticketId: number; body: string };
+    result: { ok: boolean };
+  };
+  ticketClose: {
+    args: { token: string; ticketId: number };
+    result: { ok: boolean };
+  };
+  ticketReopen: {
+    args: { token: string; ticketId: number };
+    result: { ok: boolean };
+  };
+  adminTicketList: {
+    args: {
+      token: string;
+      filter?: "todos" | "abertos" | "em_atendimento" | "fechados" | "meus";
+      query?: string;
+    };
+    result: {
+      tickets: TicketOut[];
+      counts: { aberto: number; emAtendimento: number; fechado: number };
+    };
+  };
+  adminTicketClaim: {
+    args: { token: string; ticketId: number };
+    result: { ok: boolean };
+  };
+  adminTicketRelease: {
+    args: { token: string; ticketId: number };
     result: { ok: boolean };
   };
   backupStatus: { args: { token: string }; result: BackupStatusOut };
