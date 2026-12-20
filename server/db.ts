@@ -151,6 +151,31 @@ const SCHEMA_STATEMENTS = [
     created_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_login_attempts_key ON login_attempts(key, created_at)`,
+  // Backup automático no OneDrive: configuração única (id = 1) com o
+  // refresh token da Microsoft e a chave de backup protegida (pela
+  // senha do dono e pelo segredo do servidor) — nunca em texto puro,
+  // nunca exposta ao cliente. Ver server/backup.ts.
+  `CREATE TABLE IF NOT EXISTS backup_config (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    refresh_token TEXT,
+    account_name TEXT,
+    connected_at INTEGER,
+    wrapped_key_password TEXT,
+    wrapped_key_server TEXT,
+    password_set_at INTEGER,
+    last_backup_at INTEGER,
+    last_backup_file TEXT,
+    last_backup_status TEXT,
+    last_backup_error TEXT,
+    updated_at INTEGER NOT NULL DEFAULT 0
+  )`,
+  // States do OAuth (CSRF da conexão com a Microsoft): só o SHA-256,
+  // uso único, validade de 10 minutos.
+  `CREATE TABLE IF NOT EXISTS oauth_states (
+    state_hash TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
 ];
 
 // Colunas acrescentadas depois da primeira versão: em bancos que já
@@ -239,7 +264,7 @@ async function finishSchemaSetup() {
 // maior parte do atraso ao abrir o painel. Com o marcador, a instância
 // fria faz 1 consulta e segue. Ao mudar o schema, suba a versão do
 // marcador para a preparação completa rodar de novo uma vez.
-const SCHEMA_MARKER = "schema_ready_v3";
+const SCHEMA_MARKER = "schema_ready_v4";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {

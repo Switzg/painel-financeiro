@@ -1,5 +1,9 @@
 import { z } from "zod";
 import { db, ensureSchema } from "./db.js";
+import {
+  disconnectOneDrive, downloadBackup, getBackupStatus, restoreBackup,
+  runBackup, setBackupPassword, startOneDriveConnect,
+} from "./backup.js";
 
 // Ações do Painel Financeiro (mesma semântica da versão original):
 // - primeira conta registrada vira admin e assume lançamentos sem dono;
@@ -1663,6 +1667,78 @@ export const actions: Record<string, Handler> = {
         await exec("DELETE FROM sessions WHERE user_id = ?", [args.userId]);
       }
       return { ok: true };
+    },
+  ),
+
+  /* ---------- Backup automático no OneDrive (só admin) ----------
+     Arquivo semanal criptografado na pasta do aplicativo no OneDrive
+     do administrador. Nada aqui é público: status, conexão, senha,
+     backup manual e restauração exigem sessão de administrador.
+     Detalhes da criptografia em server/backup.ts. */
+
+  backupStatus: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      await requireAdmin(args.token);
+      return getBackupStatus();
+    },
+  ),
+
+  backupConnectStart: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      await requireAdmin(args.token);
+      return startOneDriveConnect();
+    },
+  ),
+
+  backupDisconnect: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      await requireAdmin(args.token);
+      return disconnectOneDrive();
+    },
+  ),
+
+  backupSetPassword: defineAction(
+    z.object({
+      token: tokenField,
+      password: z.string().min(10, "A senha de backup precisa de pelo menos 10 caracteres.").max(200),
+      currentPassword: z.string().max(200).optional(),
+      reset: z.boolean().optional(),
+    }),
+    async (args) => {
+      await requireAdmin(args.token);
+      return setBackupPassword(args.password, args.currentPassword, args.reset);
+    },
+  ),
+
+  backupNow: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      const admin = await requireAdmin(args.token);
+      return runBackup(admin.id, "manual");
+    },
+  ),
+
+  backupDownload: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      const admin = await requireAdmin(args.token);
+      return downloadBackup(admin.id);
+    },
+  ),
+
+  backupRestore: defineAction(
+    z.object({
+      token: tokenField,
+      fileContent: z.string().min(1, "Escolha o arquivo de backup.").max(3_500_000),
+      password: z.string().min(1, "Informe a senha de backup.").max(200),
+      confirm: z.literal(true, { error: "Confirme a restauração para continuar." }),
+    }),
+    async (args) => {
+      const admin = await requireAdmin(args.token);
+      return restoreBackup(admin.id, args.fileContent, args.password);
     },
   ),
 
