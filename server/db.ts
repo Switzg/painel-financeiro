@@ -473,6 +473,18 @@ const SCHEMA_STATEMENTS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_content_engagement_item
      ON content_engagement(kind, item_id, action)`,
+  // ---- Schema v12: cópia interna de imagens externas. ----
+  // Bytes da imagem guardados no banco, deduplicados pelo SHA-256;
+  // avisos/banners/corpo apontam para /api/media?h=<sha256> e o
+  // navegador dos membros nunca fala com o site de origem.
+  `CREATE TABLE IF NOT EXISTS media (
+    sha256 TEXT PRIMARY KEY,
+    content_type TEXT NOT NULL,
+    byte_size INTEGER NOT NULL,
+    bytes BLOB NOT NULL,
+    source_url TEXT,
+    created_at INTEGER NOT NULL
+  )`,
 ];
 
 // Colunas acrescentadas depois da primeira versão: em bancos que já
@@ -666,7 +678,7 @@ async function finishSchemaSetup() {
 // maior parte do atraso ao abrir o painel. Com o marcador, a instância
 // fria faz 1 consulta e segue. Ao mudar o schema, suba a versão do
 // marcador para a preparação completa rodar de novo uma vez.
-const SCHEMA_MARKER = "schema_ready_v11";
+const SCHEMA_MARKER = "schema_ready_v12";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {
