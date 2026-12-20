@@ -1,8 +1,19 @@
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { runAction } from "../server/actions.js";
 
 // Função serverless da Vercel: recebe POST /api com { action, args }
 // e responde { result } ou { error: "mensagem em pt-BR" }.
 // Roda no runtime Node.js (padrão da Vercel para /api).
+//
+// Sessão em cookie httpOnly (pf_session, SameSite=Lax, Secure em
+// produção, 7 dias renovados pelo uso): o JavaScript da página não
+// lê o token, então um XSS não o rouba. Como cookie vai junto em
+// requisição de outro site, a proteção CSRF é dupla:
+// 1) Origin, quando presente, precisa ser o próprio host;
+// 2) double-submit: o cliente lê o cookie pf_csrf (não httpOnly) e
+//    devolve o valor no cabeçalho x-csrf-token; sem bater, recusa.
+// Token no corpo ainda é aceito (migração de quem estava logado com
+// a versão antiga) e, quando válido, vira cookie na resposta.
 
 type Req = {
   method?: string;
@@ -12,8 +23,15 @@ type Req = {
 type Res = {
   status: (code: number) => Res;
   json: (body: unknown) => void;
-  setHeader: (name: string, value: string) => void;
+  setHeader: (name: string, value: string | string[]) => void;
 };
+
+const SESSION_COOKIE = "pf_session";
+const CSRF_COOKIE = "pf_csrf";
+const SESSION_MAX_AGE_S = 7 * 24 * 60 * 60;
+// Ações que criam sessão: a resposta traz o token uma vez para virar
+// cookie aqui; o cliente não guarda token nenhum.
+const SESSION_ACTIONS = new Set(["login", "loginTotp", "register", "passkeyLogin"]);
 
 // Erros internos (banco, rede, SQL) nunca vão para o cliente: só as
 // mensagens de regra/validação em pt-BR das ações. O detalhe fica no
@@ -21,13 +39,55 @@ type Res = {
 const INTERNAL_ERROR =
   /turso|libsql|sqlite|database|sql|constraint|unique|no such|fetch failed|network|econn|timeout|typeerror|referenceerror|undefined is not|null is not|stack/i;
 
+function header(req: Req, name: string): string | undefined {
+  const v = req.headers?.[name];
+  return Array.isArray(v) ? v[0] : v;
+}
+
 function clientIp(req: Req): string {
-  const forwarded = req.headers?.["x-forwarded-for"];
-  const first = (Array.isArray(forwarded) ? forwarded[0] : forwarded)
-    ?.split(",")[0]?.trim();
-  const real = req.headers?.["x-real-ip"];
-  const ip = first || (Array.isArray(real) ? real[0] : real) || "desconhecido";
+  const forwarded = header(req, "x-forwarded-for");
+  const first = forwarded?.split(",")[0]?.trim();
+  const ip = first || header(req, "x-real-ip") || "desconhecido";
   return ip.slice(0, 64);
+}
+
+function parseCookies(req: Req): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const part of (header(req, "cookie") ?? "").split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const name = part.slice(0, idx).trim();
+    try {
+      out[name] = decodeURIComponent(part.slice(idx + 1).trim());
+    } catch { /* cookie malformado é ignorado */ }
+  }
+  return out;
+}
+
+function cookieAttrs(req: Req, httpOnly: boolean, maxAge: number): string {
+  const host = header(req, "host") ?? "";
+  const secure = process.env.VERCEL || (!host.startsWith("localhost")
+    && !host.startsWith("127.0.0.1"));
+  return [
+    "Path=/",
+    `Max-Age=${maxAge}`,
+    "SameSite=Lax",
+    httpOnly ? "HttpOnly" : "",
+    secure ? "Secure" : "",
+  ].filter(Boolean).join("; ");
+}
+
+function sessionCookies(req: Req, token: string): string[] {
+  const csrf = randomBytes(32).toString("hex");
+  return [
+    `${SESSION_COOKIE}=${encodeURIComponent(token)}; ${cookieAttrs(req, true, SESSION_MAX_AGE_S)}`,
+    `${CSRF_COOKIE}=${csrf}; ${cookieAttrs(req, false, SESSION_MAX_AGE_S)}`,
+  ];
+}
+
+function safeEqual(a: string, b: string): boolean {
+  const ba = Buffer.from(a); const bb = Buffer.from(b);
+  return ba.length === bb.length && timingSafeEqual(ba, bb);
 }
 
 export default async function handler(req: Req, res: Res) {
@@ -36,6 +96,18 @@ export default async function handler(req: Req, res: Res) {
   if (req.method !== "POST") {
     res.status(405).json({ error: "Método não permitido." });
     return;
+  }
+
+  // CSRF (1): Origin de outro site nunca chama a API.
+  const host = header(req, "host") ?? "";
+  const origin = header(req, "origin");
+  if (origin) {
+    let originHost = "";
+    try { originHost = new URL(origin).host; } catch { originHost = ""; }
+    if (!originHost || originHost !== host) {
+      res.status(403).json({ error: "Origem não permitida." });
+      return;
+    }
   }
 
   let body: { action?: unknown; args?: unknown } = {};
@@ -60,8 +132,68 @@ export default async function handler(req: Req, res: Res) {
     return;
   }
 
+  const cookies = parseCookies(req);
+  const cookieToken = cookies[SESSION_COOKIE];
+  const argsObj = body.args && typeof body.args === "object" && !Array.isArray(body.args)
+    ? body.args as Record<string, unknown> : {};
+  const bodyToken = typeof argsObj.token === "string" && argsObj.token
+    ? argsObj.token : undefined;
+
+  // CSRF (2): autenticado pelo cookie (sem token no corpo), o
+  // cabeçalho precisa repetir o cookie pf_csrf (double-submit).
+  const READ_ACTIONS = new Set([
+    "getAuthState", "getDashboard", "getYearReview", "listCaixinhas",
+  ]);
+  if (cookieToken && !bodyToken) {
+    const csrfCookie = cookies[CSRF_COOKIE] ?? "";
+    const csrfHeader = header(req, "x-csrf-token") ?? "";
+    // Sem cookie CSRF ainda (sessão migrada), só leitura passa — e a
+    // resposta já grava o pf_csrf para as próximas chamadas.
+    const csrfOk = csrfCookie
+      ? safeEqual(csrfCookie, csrfHeader)
+      : READ_ACTIONS.has(action);
+    if (!csrfOk) {
+      res.status(403).json({
+        error: "Sessão expirada ou inválida. Recarregue a página e entre novamente.",
+      });
+      return;
+    }
+  }
+
   try {
-    const result = await runAction(action, body.args ?? {}, { ip: clientIp(req) });
+    const result = await runAction(action, body.args ?? {}, {
+      ip: clientIp(req),
+      userAgent: header(req, "user-agent")?.slice(0, 300),
+      host,
+      sessionToken: cookieToken,
+    }) as Record<string, unknown> | null;
+
+    const setCookies: string[] = [];
+    if (action === "logout") {
+      setCookies.push(
+        `${SESSION_COOKIE}=; ${cookieAttrs(req, true, 0)}`,
+        `${CSRF_COOKIE}=; ${cookieAttrs(req, false, 0)}`,
+      );
+    } else if (result && typeof result.token === "string"
+      && SESSION_ACTIONS.has(action)) {
+      // Login/registro: token vira cookie httpOnly e sai da resposta.
+      setCookies.push(...sessionCookies(req, result.token));
+      delete result.token;
+    } else if (bodyToken && result && result.user) {
+      // Migração: token antigo (localStorage) válido vira cookie.
+      setCookies.push(...sessionCookies(req, bodyToken));
+    } else if (cookieToken) {
+      // Renovação pelo uso: cookie acompanha os 7 dias do servidor.
+      setCookies.push(
+        `${SESSION_COOKIE}=${encodeURIComponent(cookieToken)}; ${cookieAttrs(req, true, SESSION_MAX_AGE_S)}`,
+      );
+      if (!cookies[CSRF_COOKIE]) {
+        setCookies.push(
+          `${CSRF_COOKIE}=${randomBytes(32).toString("hex")}; ${cookieAttrs(req, false, SESSION_MAX_AGE_S)}`,
+        );
+      }
+    }
+    if (setCookies.length > 0) res.setHeader("set-cookie", setCookies);
     res.status(200).json({ result });
   } catch (err) {
     const raw = err instanceof Error ? err.message : "";
