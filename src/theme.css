@@ -250,3 +250,6 @@ img, svg, video { max-width: 100%; }
   }
   .print-block, .print-summary > div { break-inside: avoid; }
 }
+
+/* Menu inferior: rótulo nunca quebra no meio da palavra. */
+nav[aria-label="Navegação principal"] button { overflow-wrap: normal; word-break: normal; white-space: nowrap; font-size: clamp(9px, 2.8vw, 11px); }
