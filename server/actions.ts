@@ -45,6 +45,14 @@ function normalizePayment(
   };
 }
 const roleEnum = z.enum(["admin", "user"]);
+// Assinatura controlada pelo admin (sem cobrança real).
+const SUBSCRIPTION_STATUSES = ["gratuita", "paga", "atrasada"] as const;
+type SubscriptionStatus = (typeof SUBSCRIPTION_STATUSES)[number];
+const subscriptionEnum = z.enum(SUBSCRIPTION_STATUSES, "Status de assinatura inválido.");
+// Tickets de suporte.
+const TICKET_CATEGORIES = ["geral", "conta", "pagamento", "tecnico", "sugestao", "outro"] as const;
+const TICKET_PRIORITIES = ["baixa", "media", "alta"] as const;
+const MAX_OPEN_TICKETS = 5;
 
 // Tipos de caixinha do Nubank (o percentual do CDI é editável à parte,
 // porque varia por caixinha e ao longo do tempo).
@@ -119,8 +127,10 @@ const DEFAULT_CATEGORIES: { type: "receita" | "despesa"; name: string; color: st
 /* ---------------- Tipos das linhas ---------------- */
 
 type UserRow = {
-  id: number; name: string; email: string; passwordHash: string;
+  id: number; name: string; username: string | null; email: string; passwordHash: string;
   role: "admin" | "user"; suspended: boolean; createdAt: number;
+  subscriptionStatus: SubscriptionStatus; subscriptionUpdatedAt: number | null;
+  planId: number | null; planExpiresAt: number | null;
   totpSecret: string | null; totpEnabled: boolean;
   totpPendingSecret: string | null; totpPendingExpiresAt: number | null;
   totpLastCounter: number | null; totpEnabledAt: number | null;
@@ -151,10 +161,16 @@ const bool = (v: unknown): boolean => Number(v ?? 0) !== 0;
 
 function toUserRow(r: Record<string, unknown>): UserRow {
   return {
-    id: num(r.id), name: String(r.name), email: String(r.email),
+    id: num(r.id), name: String(r.name),
+    username: r.username ? String(r.username) : null,
+    email: String(r.email),
     passwordHash: String(r.password_hash),
     role: r.role === "admin" ? "admin" : "user",
     suspended: bool(r.suspended), createdAt: num(r.created_at),
+    subscriptionStatus: (SUBSCRIPTION_STATUSES as readonly string[]).includes(String(r.subscription_status))
+      ? (r.subscription_status as SubscriptionStatus) : "gratuita",
+    subscriptionUpdatedAt: numOrNull(r.subscription_updated_at),
+    planId: numOrNull(r.plan_id), planExpiresAt: numOrNull(r.plan_expires_at),
     totpSecret: r.totp_secret == null ? null : String(r.totp_secret),
     totpEnabled: bool(r.totp_enabled),
     totpPendingSecret: r.totp_pending_secret == null ? null : String(r.totp_pending_secret),
@@ -672,6 +688,40 @@ async function publicMaskEnabled(): Promise<boolean> {
   return row === "1";
 }
 
+/* Modo manutenção: DESLIGADO por padrão (sem registro = desligado).
+   Ligado, só admin usa o painel — a trava fica em runAction, que
+   recusa qualquer ação de não-admin (menos entrar/sair e consultar
+   o estado, para o admin conseguir logar e desligar). */
+async function maintenanceEnabled(): Promise<boolean> {
+  const row = await queryOne(
+    "SELECT value FROM app_settings WHERE key = 'maintenance_mode'", [],
+    (r) => String(r.value),
+  );
+  return row === "1";
+}
+
+const MAINTENANCE_MESSAGE =
+  "O painel está em manutenção no momento. Tente de novo daqui a pouco.";
+
+/* Nickname (@): guardado sem @ e em minúsculas, único no banco.
+   Letras, números, ponto, hífen e underline; 3 a 30 caracteres. */
+const RESERVED_USERNAMES = new Set([
+  "admin", "administrador", "suporte", "sistema", "painel", "root",
+  "moderador", "oficial", "ajuda", "login", "registro",
+]);
+function normalizeUsername(raw: string): string {
+  return raw.trim().replace(/^@+/, "").toLowerCase();
+}
+function usernameError(username: string): string | null {
+  if (!/^[a-z0-9][a-z0-9._-]{1,28}[a-z0-9]$/.test(username)) {
+    return "Nickname inválido: use de 3 a 30 caracteres, só letras minúsculas, números, ponto, hífen ou underline, começando e terminando com letra ou número.";
+  }
+  if (RESERVED_USERNAMES.has(username)) {
+    return "Esse nickname é reservado. Escolha outro.";
+  }
+  return null;
+}
+
 /* ---------------- Passkey (WebAuthn) ----------------
    Login com biometria/PIN do aparelho, sem biblioteca externa:
    verificação da assinatura com WebCrypto, chave pública guardada
@@ -1105,7 +1155,12 @@ async function setSetting(key: string, value: string) {
 const countUsers = () => count("SELECT count(*) AS n FROM users");
 
 function toUserOut(u: UserRow) {
-  return { id: u.id, name: u.name, email: u.email, role: u.role };
+  return {
+    id: u.id, name: u.name, username: u.username, email: u.email,
+    role: u.role, subscriptionStatus: u.subscriptionStatus,
+    planId: u.planId,
+    planExpiresAt: u.planExpiresAt ? new Date(u.planExpiresAt).toISOString() : null,
+  };
 }
 
 /* ---------------- Categorias padrão por usuário ---------------- */
@@ -1967,22 +2022,131 @@ function defineAction<S extends z.ZodTypeAny>(
   };
 }
 
+/* ---------------- Planos, cupons, licenças e tickets ---------------- */
+
+type PlanRow = {
+  id: number; name: string; priceCents: number; features: string;
+  active: boolean; sort: number;
+};
+function toPlanRow(r: Record<string, unknown>): PlanRow {
+  return {
+    id: num(r.id), name: String(r.name), priceCents: num(r.price_cents),
+    features: String(r.features ?? ""), active: bool(r.active),
+    sort: num(r.sort),
+  };
+}
+function planOut(pl: PlanRow) {
+  return {
+    id: pl.id, name: pl.name, priceCents: pl.priceCents,
+    features: pl.features.split("\n").map((f) => f.trim()).filter(Boolean),
+    active: pl.active,
+  };
+}
+
+type CouponRow = {
+  id: number; code: string; percent: number; planId: number | null;
+  planName: string | null; maxUses: number | null; usedCount: number;
+  expiresAt: number | null; active: boolean; createdAt: number;
+};
+function toCouponRow(r: Record<string, unknown>): CouponRow {
+  return {
+    id: num(r.id), code: String(r.code), percent: num(r.percent),
+    planId: numOrNull(r.plan_id),
+    planName: r.plan_name ? String(r.plan_name) : null,
+    maxUses: numOrNull(r.max_uses), usedCount: num(r.used_count),
+    expiresAt: numOrNull(r.expires_at), active: bool(r.active),
+    createdAt: num(r.created_at),
+  };
+}
+function couponOut(c: CouponRow) {
+  return {
+    id: c.id, code: c.code, percent: c.percent, planId: c.planId,
+    planName: c.planName, maxUses: c.maxUses, usedCount: c.usedCount,
+    expiresAt: c.expiresAt ? new Date(c.expiresAt).toISOString() : null,
+    active: c.active, createdAt: new Date(c.createdAt).toISOString(),
+  };
+}
+
+/* Chave de licença legível, sem caracteres confusos (0/O, 1/I/L). */
+function newLicenseCode(): string {
+  const alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  const bytes = crypto.getRandomValues(new Uint8Array(12));
+  const chars = [...bytes].map((b) => alphabet[b % alphabet.length]);
+  return `PF-${chars.slice(0, 4).join("")}-${chars.slice(4, 8).join("")}-${chars.slice(8, 12).join("")}`;
+}
+
+type TicketRow = {
+  id: number; userId: number; subject: string; category: string;
+  priority: string; status: string; assignedAdminId: number | null;
+  assignedName: string | null;
+  ownerName: string | null; ownerEmail: string | null;
+  ownerUsername: string | null;
+  createdAt: number; updatedAt: number; closedAt: number | null;
+};
+function toTicketRow(r: Record<string, unknown>): TicketRow {
+  return {
+    id: num(r.id), userId: num(r.user_id), subject: String(r.subject),
+    category: String(r.category), priority: String(r.priority),
+    status: String(r.status),
+    assignedAdminId: numOrNull(r.assigned_admin_id),
+    assignedName: r.assigned_name ? String(r.assigned_name) : null,
+    ownerName: r.owner_name ? String(r.owner_name) : null,
+    ownerEmail: r.owner_email ? String(r.owner_email) : null,
+    ownerUsername: r.owner_username ? String(r.owner_username) : null,
+    createdAt: num(r.created_at), updatedAt: num(r.updated_at),
+    closedAt: numOrNull(r.closed_at),
+  };
+}
+function ticketOut(t: TicketRow) {
+  return {
+    id: t.id, userId: t.userId, subject: t.subject,
+    category: t.category, priority: t.priority, status: t.status,
+    assignedAdminId: t.assignedAdminId, assignedName: t.assignedName,
+    ownerName: t.ownerName, ownerEmail: t.ownerEmail,
+    ownerUsername: t.ownerUsername,
+    createdAt: new Date(t.createdAt).toISOString(),
+    updatedAt: new Date(t.updatedAt).toISOString(),
+    closedAt: t.closedAt ? new Date(t.closedAt).toISOString() : null,
+  };
+}
+async function loadTicket(ticketId: number): Promise<TicketRow> {
+  const ticket = await queryOne(
+    `SELECT t.*, a.name AS assigned_name,
+            u.name AS owner_name, u.email AS owner_email,
+            u.username AS owner_username
+     FROM tickets t
+     JOIN users u ON u.id = t.user_id
+     LEFT JOIN users a ON a.id = t.assigned_admin_id
+     WHERE t.id = ?`,
+    [ticketId], toTicketRow,
+  );
+  if (!ticket) throw new Error("Ticket não encontrado.");
+  return ticket;
+}
+function assertTicketAccess(user: UserRow, ticket: TicketRow) {
+  if (user.role !== "admin" && ticket.userId !== user.id) {
+    throw new Error("Ticket não encontrado.");
+  }
+}
+
 export const actions: Record<string, Handler> = {
   /* ---------- Conta e acesso ---------- */
 
   getAuthState: defineAction(
     z.object({ token: z.string().max(200).optional() }),
     async (args) => {
-      const [user, config, total, publicView] = await Promise.all([
+      const [user, config, total, publicView, maintenance] = await Promise.all([
         userFromToken(args.token), registrationConfig(), countUsers(),
-        publicViewEnabled(),
+        publicViewEnabled(), maintenanceEnabled(),
       ]);
       const isFirstSetup = total === 0;
       return {
         user: user ? toUserOut(user) : null,
         isFirstSetup,
-        canRegister: isFirstSetup || (config.registrationOpen && total < config.maxUsers),
+        canRegister: !maintenance
+          && (isFirstSetup || (config.registrationOpen && total < config.maxUsers)),
         publicViewEnabled: publicView,
+        maintenanceEnabled: maintenance,
       };
     },
   ),
@@ -1991,9 +2155,13 @@ export const actions: Record<string, Handler> = {
     z.object({
       name: z.string().trim().min(2, "Informe seu nome.").max(80),
       email: emailField,
+      username: z.string().trim().min(1, "Escolha um nickname (@).").max(32),
       password: newPasswordField,
     }),
     async (args, ctx) => {
+      const username = normalizeUsername(args.username);
+      const nickError = usernameError(username);
+      if (nickError) throw new Error(nickError);
       const weak = strongPasswordError(args.password, args.email, args.name);
       if (weak) throw new Error(weak);
       const registerKey = `register:ip:${ctx.ip}`;
@@ -2013,6 +2181,10 @@ export const actions: Record<string, Handler> = {
         "SELECT * FROM users WHERE email = ?", [args.email], toUserRow,
       );
       if (existing) throw new Error("Já existe uma conta com esse e-mail. Faça login.");
+      const nickTaken = await queryOne(
+        "SELECT * FROM users WHERE username = ?", [username], toUserRow,
+      );
+      if (nickTaken) throw new Error("Esse nickname já está em uso. Escolha outro.");
 
       // Inserção atômica: o papel e o limite são decididos no próprio
       // INSERT, então dois registros simultâneos não viram dois admins
@@ -2020,20 +2192,20 @@ export const actions: Record<string, Handler> = {
       let inserted: UserRow | null;
       try {
         inserted = await queryOne(
-          `INSERT INTO users (name, email, password_hash, role, suspended, created_at)
-           SELECT ?, ?, ?,
+          `INSERT INTO users (name, username, email, password_hash, role, suspended, created_at)
+           SELECT ?, ?, ?, ?,
                   CASE WHEN (SELECT count(*) FROM users) = 0 THEN 'admin' ELSE 'user' END,
                   0, ?
            WHERE (SELECT count(*) FROM users) = 0
               OR (? = 1 AND (SELECT count(*) FROM users) < ?)
            RETURNING *`,
-          [args.name.trim(), args.email, await hashPassword(args.password),
+          [args.name.trim(), username, args.email, await hashPassword(args.password),
             Date.now(), config.registrationOpen ? 1 : 0, config.maxUsers],
           toUserRow,
         );
       } catch (err) {
         if (err instanceof Error && /unique|constraint/i.test(err.message)) {
-          throw new Error("Já existe uma conta com esse e-mail. Faça login.");
+          throw new Error("Já existe uma conta com esse e-mail ou nickname. Faça login ou escolha outro nickname.");
         }
         throw err;
       }
@@ -2057,9 +2229,14 @@ export const actions: Record<string, Handler> = {
   ),
 
   login: defineAction(
-    z.object({ email: emailField, password: z.string().min(1, "Informe a senha.").max(200) }),
+    z.object({
+      // E-mail ou nickname (@), no mesmo campo.
+      email: z.string().trim().min(1, "Informe seu e-mail ou nickname.").max(160),
+      password: z.string().min(1, "Informe a senha.").max(200),
+    }),
     async (args, ctx) => {
-      const emailKey = `login:email:${args.email}`;
+      const identifier = normalizeUsername(args.email);
+      const emailKey = `login:email:${identifier}`;
       const ipKey = `login:ip:${ctx.ip}`;
       const [emailFails, ipFails] = await Promise.all([
         countRecentAttempts(emailKey, 15 * 60 * 1000),
@@ -2069,7 +2246,8 @@ export const actions: Record<string, Handler> = {
         throw new Error("Muitas tentativas de login. Aguarde 15 minutos e tente de novo.");
       }
       const user = await queryOne(
-        "SELECT * FROM users WHERE email = ?", [args.email], toUserRow,
+        "SELECT * FROM users WHERE email = ? OR username = ?",
+        [identifier, identifier], toUserRow,
       );
       // E-mail inexistente verifica contra hash fictício: mesmo tempo
       // de resposta e mesma mensagem, sem revelar se a conta existe.
@@ -2079,7 +2257,7 @@ export const actions: Record<string, Handler> = {
       if (!user || !passwordOk) {
         await Promise.all([recordAttempt(emailKey), recordAttempt(ipKey)]);
         if (user) await logAudit(user, "login_falhou", "senha incorreta", ctx);
-        throw new Error("E-mail ou senha incorretos.");
+        throw new Error("E-mail/nickname ou senha incorretos.");
       }
       if (user.suspended) throw new Error("Esta conta está suspensa. Fale com o administrador.");
       // Hash antigo (menos iterações) é refeito no padrão atual.
@@ -2800,25 +2978,36 @@ export const actions: Record<string, Handler> = {
     z.object({ token: tokenField }),
     async (args) => {
       await requireAdmin(args.token);
-      const [allUsers, config, counts] = await Promise.all([
+      const [allUsers, config, counts, plans] = await Promise.all([
         query("SELECT * FROM users ORDER BY id ASC", [], toUserRow),
         registrationConfig(),
         query(
           "SELECT user_id, count(*) AS n FROM transactions GROUP BY user_id", [],
           (r) => ({ userId: numOrNull(r.user_id), n: num(r.n) }),
         ),
+        query("SELECT * FROM plans ORDER BY sort ASC, id ASC", [], toPlanRow),
       ]);
+      const planName = new Map(plans.map((pl) => [pl.id, pl.name]));
       const countByUser = new Map(counts.map((c) => [c.userId, c.n]));
       return {
         users: allUsers.map((u) => ({
-          id: u.id, name: u.name, email: u.email, role: u.role,
+          id: u.id, name: u.name, username: u.username, email: u.email,
+          role: u.role,
           suspended: u.suspended, createdAt: new Date(u.createdAt).toISOString(),
           transactionCount: countByUser.get(u.id) ?? 0,
+          subscriptionStatus: u.subscriptionStatus,
+          subscriptionUpdatedAt: u.subscriptionUpdatedAt
+            ? new Date(u.subscriptionUpdatedAt).toISOString() : null,
+          planId: u.planId,
+          planName: u.planId ? (planName.get(u.planId) ?? null) : null,
+          planExpiresAt: u.planExpiresAt
+            ? new Date(u.planExpiresAt).toISOString() : null,
         })),
         registrationOpen: config.registrationOpen,
         maxUsers: config.maxUsers,
         publicMaskValues: await publicMaskEnabled(),
         publicViewEnabled: await publicViewEnabled(),
+        maintenanceEnabled: await maintenanceEnabled(),
       };
     },
   ),
@@ -2883,23 +3072,40 @@ export const actions: Record<string, Handler> = {
 
 
   /* Registro de ações (auditoria) e máscara da visão pública. */
+  /* Auditoria para o console (tail -f): sem afterId devolve os
+     últimos registros em ordem cronológica; com afterId, só os
+     novos desde aquele id — o cliente busca de tempos em tempos e
+     acrescenta no terminal. */
   adminAuditLog: defineAction(
-    z.object({ token: tokenField }),
+    z.object({
+      token: tokenField,
+      afterId: z.number().int().min(0).optional(),
+      limit: z.number().int().min(1).max(200).optional(),
+    }),
     async (args) => {
       await requireAdmin(args.token);
+      const limit = args.limit ?? 200;
+      const mapRow = (r: Record<string, unknown>) => ({
+        id: num(r.id),
+        actorEmail: r.actor_email ? String(r.actor_email) : null,
+        action: String(r.action),
+        detail: r.detail ? String(r.detail) : null,
+        createdAt: new Date(num(r.created_at)).toISOString(),
+      });
+      if (args.afterId !== undefined) {
+        const rows = await query(
+          `SELECT id, actor_email, action, detail, created_at FROM audit_log
+           WHERE id > ? ORDER BY id ASC LIMIT ?`,
+          [args.afterId, limit], mapRow,
+        );
+        return { entries: rows };
+      }
       const rows = await query(
         `SELECT id, actor_email, action, detail, created_at FROM audit_log
-         ORDER BY id DESC LIMIT 100`,
-        [],
-        (r) => ({
-          id: num(r.id),
-          actorEmail: r.actor_email ? String(r.actor_email) : null,
-          action: String(r.action),
-          detail: r.detail ? String(r.detail) : null,
-          createdAt: new Date(num(r.created_at)).toISOString(),
-        }),
+         ORDER BY id DESC LIMIT ?`,
+        [limit], mapRow,
       );
-      return { entries: rows };
+      return { entries: rows.reverse() };
     },
   ),
 
@@ -2922,6 +3128,835 @@ export const actions: Record<string, Handler> = {
       await logAudit(admin, "visao_publica",
         args.enabled ? "ligada" : "desligada", ctx);
       return { ok: true, publicViewEnabled: args.enabled };
+    },
+  ),
+
+  /* Assinatura do usuário (gratuita/paga/atrasada), sem cobrança
+     real: é só o controle de quem está em dia, feito pelo admin. */
+  adminSetSubscription: defineAction(
+    z.object({
+      token: tokenField, userId: z.number().int().positive(),
+      status: subscriptionEnum,
+    }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      const target = await queryOne("SELECT * FROM users WHERE id = ?", [args.userId], toUserRow);
+      if (!target) throw new Error("Usuário não encontrado.");
+      await exec(
+        "UPDATE users SET subscription_status = ?, subscription_updated_at = ? WHERE id = ?",
+        [args.status, Date.now(), args.userId],
+      );
+      await logAudit(admin, "assinatura_status",
+        `${target.email} -> ${args.status}`, ctx);
+      return { ok: true };
+    },
+  ),
+
+  /* Nickname (@) do usuário, editável pelo admin (vazio remove). */
+  adminSetUsername: defineAction(
+    z.object({
+      token: tokenField, userId: z.number().int().positive(),
+      username: z.string().trim().max(32).nullable(),
+    }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      const target = await queryOne("SELECT * FROM users WHERE id = ?", [args.userId], toUserRow);
+      if (!target) throw new Error("Usuário não encontrado.");
+      const username = args.username ? normalizeUsername(args.username) : null;
+      if (username) {
+        const err = usernameError(username);
+        if (err) throw new Error(err);
+        const taken = await queryOne(
+          "SELECT * FROM users WHERE username = ? AND id <> ?",
+          [username, args.userId], toUserRow,
+        );
+        if (taken) throw new Error("Esse nickname já está em uso. Escolha outro.");
+      }
+      try {
+        await exec("UPDATE users SET username = ? WHERE id = ?", [username, args.userId]);
+      } catch (err) {
+        if (err instanceof Error && /unique|constraint/i.test(err.message)) {
+          throw new Error("Esse nickname já está em uso. Escolha outro.");
+        }
+        throw err;
+      }
+      await logAudit(admin, "usuario_nickname",
+        `${target.email} -> ${username ? "@" + username : "(sem nickname)"}`, ctx);
+      return { ok: true, username };
+    },
+  ),
+
+  /* Modo manutenção: ligado, só admin usa o painel (trava em
+     runAction). O admin continua entrando para desligar. */
+  adminSetMaintenance: defineAction(
+    z.object({ token: tokenField, enabled: z.boolean() }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      await setSetting("maintenance_mode", args.enabled ? "1" : "0");
+      await logAudit(admin, "manutencao", args.enabled ? "ligado" : "desligado", ctx);
+      return { ok: true, maintenanceEnabled: args.enabled };
+    },
+  ),
+
+  /* Estatísticas de uso (analytics) a partir dos dados existentes:
+     usuários, lançamentos, logins e atividade dos últimos dias. */
+  adminStats: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      await requireAdmin(args.token);
+      const now = Date.now();
+      const day = 24 * 60 * 60 * 1000;
+      const [
+        usersTotal, admins, suspended, users7, users30,
+        txTotal, tx7, tx30, logins24, logins7, logins30,
+        active7, active30, audit7, subs, ticketsOpen, ticketsTotal,
+        recentLogins, loginDays, txDays,
+      ] = await Promise.all([
+        countUsers(),
+        count("SELECT count(*) AS n FROM users WHERE role = 'admin'"),
+        count("SELECT count(*) AS n FROM users WHERE suspended = 1"),
+        count("SELECT count(*) AS n FROM users WHERE created_at >= ?", [now - 7 * day]),
+        count("SELECT count(*) AS n FROM users WHERE created_at >= ?", [now - 30 * day]),
+        count("SELECT count(*) AS n FROM transactions"),
+        count("SELECT count(*) AS n FROM transactions WHERE created_at >= ?", [now - 7 * day]),
+        count("SELECT count(*) AS n FROM transactions WHERE created_at >= ?", [now - 30 * day]),
+        count("SELECT count(*) AS n FROM login_events WHERE created_at >= ?", [now - day]),
+        count("SELECT count(*) AS n FROM login_events WHERE created_at >= ?", [now - 7 * day]),
+        count("SELECT count(*) AS n FROM login_events WHERE created_at >= ?", [now - 30 * day]),
+        count("SELECT count(DISTINCT user_id) AS n FROM login_events WHERE created_at >= ?", [now - 7 * day]),
+        count("SELECT count(DISTINCT user_id) AS n FROM login_events WHERE created_at >= ?", [now - 30 * day]),
+        count("SELECT count(*) AS n FROM audit_log WHERE created_at >= ?", [now - 7 * day]),
+        query(
+          "SELECT subscription_status AS st, count(*) AS n FROM users GROUP BY subscription_status",
+          [], (r) => ({ st: String(r.st), n: num(r.n) }),
+        ),
+        count("SELECT count(*) AS n FROM tickets WHERE status <> 'fechado'"),
+        count("SELECT count(*) AS n FROM tickets"),
+        query(
+          `SELECT u.name AS name, u.username AS username, u.email AS email,
+                  e.method AS method, e.device_label AS device_label,
+                  e.created_at AS created_at
+           FROM login_events e JOIN users u ON u.id = e.user_id
+           ORDER BY e.id DESC LIMIT 10`,
+          [],
+          (r) => ({
+            name: String(r.name),
+            username: r.username ? String(r.username) : null,
+            email: String(r.email), method: String(r.method),
+            deviceLabel: r.device_label ? String(r.device_label) : "Aparelho desconhecido",
+            createdAt: new Date(num(r.created_at)).toISOString(),
+          }),
+        ),
+        query("SELECT created_at FROM login_events WHERE created_at >= ?",
+          [now - 14 * day], (r) => num(r.created_at)),
+        query("SELECT created_at FROM transactions WHERE created_at >= ?",
+          [now - 14 * day], (r) => num(r.created_at)),
+      ]);
+      const subCount = (st: string) => subs.find((x) => x.st === st)?.n ?? 0;
+      // Atividade dia a dia (14 dias, fuso de São Paulo).
+      const days: { date: string; logins: number; transactions: number }[] = [];
+      for (let i = 13; i >= 0; i--) {
+        days.push({
+          date: saoPauloDateKey(now - i * day), logins: 0, transactions: 0,
+        });
+      }
+      const byDate = new Map(days.map((d) => [d.date, d]));
+      for (const ts of loginDays) {
+        const d = byDate.get(saoPauloDateKey(ts));
+        if (d) d.logins += 1;
+      }
+      for (const ts of txDays) {
+        const d = byDate.get(saoPauloDateKey(ts));
+        if (d) d.transactions += 1;
+      }
+      return {
+        users: {
+          total: usersTotal, admins, suspended,
+          new7: users7, new30: users30, active7, active30,
+        },
+        transactions: { total: txTotal, last7: tx7, last30: tx30 },
+        logins: { last24h: logins24, last7: logins7, last30: logins30 },
+        auditEvents7: audit7,
+        subscriptions: {
+          gratuita: subCount("gratuita"), paga: subCount("paga"),
+          atrasada: subCount("atrasada"),
+        },
+        tickets: { open: ticketsOpen, total: ticketsTotal },
+        recentLogins,
+        activity14: days,
+      };
+    },
+  ),
+
+  /* ---------- Planos, cupons e licenças VIP (sem cobrança) ---------- */
+
+  adminCommerce: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      await requireAdmin(args.token);
+      const [plans, coupons, userCounts, licenseCounts] = await Promise.all([
+        query("SELECT * FROM plans ORDER BY sort ASC, id ASC", [], toPlanRow),
+        query(
+          `SELECT c.*, p.name AS plan_name FROM coupons c
+           LEFT JOIN plans p ON p.id = c.plan_id ORDER BY c.id DESC`,
+          [], toCouponRow,
+        ),
+        query(
+          "SELECT plan_id, count(*) AS n FROM users WHERE plan_id IS NOT NULL GROUP BY plan_id",
+          [], (r) => ({ planId: num(r.plan_id), n: num(r.n) }),
+        ),
+        query(
+          "SELECT status, count(*) AS n FROM licenses GROUP BY status",
+          [], (r) => ({ status: String(r.status), n: num(r.n) }),
+        ),
+      ]);
+      const usersByPlan = new Map(userCounts.map((c) => [c.planId, c.n]));
+      const licByStatus = new Map(licenseCounts.map((c) => [c.status, c.n]));
+      return {
+        plans: plans.map((pl) => ({
+          ...planOut(pl), userCount: usersByPlan.get(pl.id) ?? 0,
+        })),
+        coupons: coupons.map(couponOut),
+        licenses: {
+          disponivel: licByStatus.get("disponivel") ?? 0,
+          resgatada: licByStatus.get("resgatada") ?? 0,
+          revogada: licByStatus.get("revogada") ?? 0,
+        },
+      };
+    },
+  ),
+
+  adminPlanSave: defineAction(
+    z.object({
+      token: tokenField,
+      id: z.number().int().positive().nullable().optional(),
+      name: z.string().trim().min(1, "Informe o nome do plano.").max(60),
+      priceCents: z.number().int().min(0, "Preço inválido.").max(MAX_CENTS),
+      features: z.string().max(2000).default(""),
+      active: z.boolean().default(true),
+    }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      const now = Date.now();
+      if (args.id) {
+        const rows = await query(
+          `UPDATE plans SET name = ?, price_cents = ?, features = ?,
+                  active = ?, updated_at = ? WHERE id = ? RETURNING id`,
+          [args.name, args.priceCents, args.features.trim(),
+           args.active ? 1 : 0, now, args.id],
+          (r) => num(r.id),
+        );
+        if (rows.length === 0) throw new Error("Plano não encontrado.");
+        await logAudit(admin, "plano_editado", args.name, ctx);
+        return { ok: true, id: args.id };
+      }
+      const sort = await count("SELECT count(*) AS n FROM plans");
+      const created = await queryOne(
+        `INSERT INTO plans (name, price_cents, features, active, sort, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        [args.name, args.priceCents, args.features.trim(),
+         args.active ? 1 : 0, sort, now, now],
+        (r) => num(r.id),
+      );
+      await logAudit(admin, "plano_criado", args.name, ctx);
+      return { ok: true, id: created ?? 0 };
+    },
+  ),
+
+  adminPlanDelete: defineAction(
+    z.object({ token: tokenField, id: z.number().int().positive() }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      const plan = await queryOne("SELECT * FROM plans WHERE id = ?", [args.id], toPlanRow);
+      if (!plan) throw new Error("Plano não encontrado.");
+      const [users, licenses] = await Promise.all([
+        count("SELECT count(*) AS n FROM users WHERE plan_id = ?", [args.id]),
+        count("SELECT count(*) AS n FROM licenses WHERE plan_id = ?", [args.id]),
+      ]);
+      if (users > 0 || licenses > 0) {
+        throw new Error(
+          "Esse plano está em uso (usuários ou licenças). Desative o plano em vez de excluir.",
+        );
+      }
+      await exec("UPDATE coupons SET plan_id = NULL WHERE plan_id = ?", [args.id]);
+      await exec("DELETE FROM plans WHERE id = ?", [args.id]);
+      await logAudit(admin, "plano_excluido", plan.name, ctx);
+      return { ok: true };
+    },
+  ),
+
+  adminCouponSave: defineAction(
+    z.object({
+      token: tokenField,
+      id: z.number().int().positive().nullable().optional(),
+      code: z.string().trim().min(3, "O código precisa de pelo menos 3 caracteres.").max(40),
+      percent: z.number().int().min(1, "Desconto entre 1% e 100%.").max(100),
+      planId: z.number().int().positive().nullable().optional(),
+      maxUses: z.number().int().min(1).max(100000).nullable().optional(),
+      expiresAt: z.string().max(40).nullable().optional(),
+      active: z.boolean().default(true),
+    }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      const code = args.code.trim().toUpperCase().replace(/\s+/g, "");
+      if (!/^[A-Z0-9._-]+$/.test(code)) {
+        throw new Error("Código inválido: use letras, números, ponto, hífen ou underline, sem espaços.");
+      }
+      if (args.planId) {
+        const plan = await queryOne("SELECT * FROM plans WHERE id = ?", [args.planId], toPlanRow);
+        if (!plan) throw new Error("Plano do cupom não encontrado.");
+      }
+      let expiresAt: number | null = null;
+      if (args.expiresAt) {
+        const ts = Date.parse(args.expiresAt);
+        if (!Number.isFinite(ts)) throw new Error("Validade do cupom inválida.");
+        expiresAt = ts;
+      }
+      const now = Date.now();
+      try {
+        if (args.id) {
+          const rows = await query(
+            `UPDATE coupons SET code = ?, percent = ?, plan_id = ?,
+                    max_uses = ?, expires_at = ?, active = ?, updated_at = ?
+             WHERE id = ? RETURNING id`,
+            [code, args.percent, args.planId ?? null, args.maxUses ?? null,
+             expiresAt, args.active ? 1 : 0, now, args.id],
+            (r) => num(r.id),
+          );
+          if (rows.length === 0) throw new Error("Cupom não encontrado.");
+          await logAudit(admin, "cupom_editado", `${code} (${args.percent}%)`, ctx);
+          return { ok: true, id: args.id };
+        }
+        const created = await queryOne(
+          `INSERT INTO coupons
+             (code, percent, plan_id, max_uses, used_count, expires_at, active, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?) RETURNING id`,
+          [code, args.percent, args.planId ?? null, args.maxUses ?? null,
+           expiresAt, args.active ? 1 : 0, now, now],
+          (r) => num(r.id),
+        );
+        await logAudit(admin, "cupom_criado", `${code} (${args.percent}%)`, ctx);
+        return { ok: true, id: created ?? 0 };
+      } catch (err) {
+        if (err instanceof Error && /unique|constraint/i.test(err.message)) {
+          throw new Error("Já existe um cupom com esse código.");
+        }
+        throw err;
+      }
+    },
+  ),
+
+  adminCouponDelete: defineAction(
+    z.object({ token: tokenField, id: z.number().int().positive() }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      const rows = await query(
+        "DELETE FROM coupons WHERE id = ? RETURNING code", [args.id],
+        (r) => String(r.code),
+      );
+      if (rows.length === 0) throw new Error("Cupom não encontrado.");
+      await logAudit(admin, "cupom_excluido", rows[0] ?? null, ctx);
+      return { ok: true };
+    },
+  ),
+
+  /* Gerador de licenças VIP: chaves de ativação de um plano por
+     30/90/365 dias ou vitalícia (durationDays null). */
+  adminLicenseGenerate: defineAction(
+    z.object({
+      token: tokenField,
+      planId: z.number().int().positive(),
+      durationDays: z.union([
+        z.literal(30), z.literal(90), z.literal(365), z.null(),
+      ]),
+      quantity: z.number().int().min(1).max(100),
+    }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      const plan = await queryOne("SELECT * FROM plans WHERE id = ?", [args.planId], toPlanRow);
+      if (!plan) throw new Error("Plano não encontrado.");
+      const now = Date.now();
+      const codes: string[] = [];
+      const writes: { sql: string; args: (string | number | null)[] }[] = [];
+      const seen = new Set<string>();
+      while (codes.length < args.quantity) {
+        const code = newLicenseCode();
+        if (seen.has(code)) continue;
+        seen.add(code);
+        codes.push(code);
+        writes.push({
+          sql: `INSERT INTO licenses
+                  (code, plan_id, duration_days, status, created_by, created_at)
+                VALUES (?, ?, ?, 'disponivel', ?, ?)`,
+          args: [code, args.planId, args.durationDays, admin.id, now],
+        });
+      }
+      await db().batch(writes, "write");
+      await logAudit(admin, "licencas_geradas",
+        `${args.quantity} x ${plan.name} (${args.durationDays ? args.durationDays + " dias" : "vitalícia"})`, ctx);
+      return { codes };
+    },
+  ),
+
+  adminLicenseList: defineAction(
+    z.object({
+      token: tokenField,
+      query: z.string().trim().max(80).optional(),
+      status: z.enum(["todas", "disponivel", "resgatada", "revogada"]).default("todas"),
+    }),
+    async (args) => {
+      await requireAdmin(args.token);
+      const like = `%${(args.query ?? "").toUpperCase()}%`;
+      const rows = await query(
+        `SELECT l.*, p.name AS plan_name,
+                u.name AS redeemed_name, u.email AS redeemed_email,
+                u.username AS redeemed_username
+         FROM licenses l
+         JOIN plans p ON p.id = l.plan_id
+         LEFT JOIN users u ON u.id = l.redeemed_by
+         WHERE (? = 'todas' OR l.status = ?)
+           AND (l.code LIKE ? OR upper(p.name) LIKE ?
+                OR upper(coalesce(u.email, '')) LIKE ?
+                OR upper(coalesce(u.username, '')) LIKE ?)
+         ORDER BY l.id DESC LIMIT 200`,
+        [args.status, args.status, like, like, like, like],
+        (r) => ({
+          id: num(r.id), code: String(r.code),
+          planId: num(r.plan_id), planName: String(r.plan_name),
+          durationDays: numOrNull(r.duration_days),
+          status: String(r.status),
+          redeemedByName: r.redeemed_name ? String(r.redeemed_name) : null,
+          redeemedByEmail: r.redeemed_email ? String(r.redeemed_email) : null,
+          redeemedByUsername: r.redeemed_username ? String(r.redeemed_username) : null,
+          redeemedAt: r.redeemed_at
+            ? new Date(num(r.redeemed_at)).toISOString() : null,
+          createdAt: new Date(num(r.created_at)).toISOString(),
+        }),
+      );
+      return { licenses: rows };
+    },
+  ),
+
+  adminLicenseRevoke: defineAction(
+    z.object({ token: tokenField, id: z.number().int().positive() }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      const rows = await query(
+        `UPDATE licenses SET status = 'revogada'
+         WHERE id = ? AND status = 'disponivel' RETURNING code`,
+        [args.id], (r) => String(r.code),
+      );
+      if (rows.length === 0) {
+        throw new Error("Licença não encontrada ou já resgatada/revogada.");
+      }
+      await logAudit(admin, "licenca_revogada", rows[0] ?? null, ctx);
+      return { ok: true };
+    },
+  ),
+
+  adminLicenseDelete: defineAction(
+    z.object({ token: tokenField, id: z.number().int().positive() }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      const rows = await query(
+        "DELETE FROM licenses WHERE id = ? AND status <> 'resgatada' RETURNING code",
+        [args.id], (r) => String(r.code),
+      );
+      if (rows.length === 0) {
+        throw new Error("Licença não encontrada ou já resgatada (histórico mantido).");
+      }
+      await logAudit(admin, "licenca_excluida", rows[0] ?? null, ctx);
+      return { ok: true };
+    },
+  ),
+
+  /* Meu plano: plano atual, validade, assinatura e planos ativos. */
+  myPlan: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const [plan, plans] = await Promise.all([
+        user.planId
+          ? queryOne("SELECT * FROM plans WHERE id = ?", [user.planId], toPlanRow)
+          : Promise.resolve(null),
+        query(
+          "SELECT * FROM plans WHERE active = 1 ORDER BY sort ASC, id ASC",
+          [], toPlanRow,
+        ),
+      ]);
+      return {
+        subscriptionStatus: user.subscriptionStatus,
+        plan: plan ? planOut(plan) : null,
+        planExpiresAt: user.planExpiresAt
+          ? new Date(user.planExpiresAt).toISOString() : null,
+        planExpired: Boolean(
+          user.planExpiresAt && user.planExpiresAt < Date.now(),
+        ),
+        plans: plans.map(planOut),
+      };
+    },
+  ),
+
+  /* Resgatar licença VIP: ativa o plano na conta (validade a partir
+     do resgate; vitalícia não vence). Uso único, atômico. */
+  licenseRedeem: defineAction(
+    z.object({
+      token: tokenField,
+      code: z.string().trim().min(4, "Informe o código da licença.").max(60),
+    }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      const code = args.code.trim().toUpperCase();
+      const license = await queryOne(
+        `SELECT l.*, p.name AS plan_name, p.price_cents AS plan_price
+         FROM licenses l JOIN plans p ON p.id = l.plan_id
+         WHERE l.code = ?`,
+        [code],
+        (r) => ({
+          id: num(r.id), planId: num(r.plan_id),
+          planName: String(r.plan_name), planPrice: num(r.plan_price),
+          durationDays: numOrNull(r.duration_days), status: String(r.status),
+        }),
+      );
+      if (!license || license.status !== "disponivel") {
+        throw new Error("Licença inválida, já resgatada ou revogada. Confira o código.");
+      }
+      const now = Date.now();
+      const claimed = await query(
+        `UPDATE licenses SET status = 'resgatada', redeemed_by = ?,
+                redeemed_at = ?
+         WHERE id = ? AND status = 'disponivel' RETURNING id`,
+        [user.id, now, license.id], (r) => num(r.id),
+      );
+      if (claimed.length === 0) {
+        throw new Error("Licença inválida, já resgatada ou revogada. Confira o código.");
+      }
+      const expiresAt = license.durationDays
+        ? now + license.durationDays * 24 * 60 * 60 * 1000 : null;
+      await exec(
+        `UPDATE users SET plan_id = ?, plan_expires_at = ?,
+                subscription_status = ?, subscription_updated_at = ?
+         WHERE id = ?`,
+        [license.planId, expiresAt,
+         license.planPrice > 0 ? "paga" : "gratuita", now, user.id],
+      );
+      await logAudit(user, "licenca_resgatada",
+        `${license.planName} (${license.durationDays ? license.durationDays + " dias" : "vitalícia"})`, ctx);
+      return {
+        ok: true, planName: license.planName,
+        planExpiresAt: expiresAt ? new Date(expiresAt).toISOString() : null,
+      };
+    },
+  ),
+
+  /* Validar cupom (não consome uso — sem cobrança real, é só a
+     conferência do desconto para o plano escolhido). */
+  couponValidate: defineAction(
+    z.object({
+      token: tokenField,
+      code: z.string().trim().min(3, "Informe o código do cupom.").max(40),
+      planId: z.number().int().positive().nullable().optional(),
+    }),
+    async (args) => {
+      await requireUser(args.token);
+      const code = args.code.trim().toUpperCase().replace(/\s+/g, "");
+      const coupon = await queryOne(
+        `SELECT c.*, p.name AS plan_name FROM coupons c
+         LEFT JOIN plans p ON p.id = c.plan_id WHERE c.code = ?`,
+        [code], toCouponRow,
+      );
+      if (!coupon || !coupon.active) throw new Error("Cupom inválido ou desativado.");
+      if (coupon.expiresAt && coupon.expiresAt < Date.now()) {
+        throw new Error("Esse cupom já venceu.");
+      }
+      if (coupon.maxUses !== null && coupon.usedCount >= coupon.maxUses) {
+        throw new Error("Esse cupom já atingiu o limite de usos.");
+      }
+      if (coupon.planId && args.planId && coupon.planId !== args.planId) {
+        throw new Error(`Esse cupom vale só para o plano ${coupon.planName ?? ""}.`);
+      }
+      const planId = args.planId ?? coupon.planId;
+      const plan = planId
+        ? await queryOne("SELECT * FROM plans WHERE id = ?", [planId], toPlanRow)
+        : null;
+      return {
+        code: coupon.code, percent: coupon.percent,
+        planName: plan?.name ?? coupon.planName,
+        priceCents: plan?.priceCents ?? null,
+        discountedPriceCents: plan
+          ? Math.round(plan.priceCents * (100 - coupon.percent) / 100)
+          : null,
+      };
+    },
+  ),
+
+  /* ---------- Tickets de suporte ----------
+     Usuário abre (assunto/categoria/prioridade/descrição), conversa
+     e pode fechar/reabrir. Admin vê a fila, assume (um admin por
+     ticket), responde e fecha. Limite de tickets abertos por conta. */
+
+  ticketCreate: defineAction(
+    z.object({
+      token: tokenField,
+      subject: z.string().trim().min(3, "Informe o assunto do ticket.").max(120),
+      category: z.enum(TICKET_CATEGORIES).default("geral"),
+      priority: z.enum(TICKET_PRIORITIES).default("media"),
+      description: z.string().trim().min(5, "Descreva o problema ou pedido.").max(4000),
+    }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      const open = await count(
+        "SELECT count(*) AS n FROM tickets WHERE user_id = ? AND status <> 'fechado'",
+        [user.id],
+      );
+      if (open >= MAX_OPEN_TICKETS) {
+        throw new Error(
+          `Você já tem ${MAX_OPEN_TICKETS} tickets abertos. Feche ou aguarde um deles antes de abrir outro.`,
+        );
+      }
+      const now = Date.now();
+      const id = await queryOne(
+        `INSERT INTO tickets
+           (user_id, subject, category, priority, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'aberto', ?, ?) RETURNING id`,
+        [user.id, args.subject, args.category, args.priority, now, now],
+        (r) => num(r.id),
+      );
+      if (!id) throw new Error("Não foi possível abrir o ticket. Tente de novo.");
+      await exec(
+        `INSERT INTO ticket_messages
+           (ticket_id, author_user_id, author_role, body, created_at)
+         VALUES (?, ?, ?, ?, ?)`,
+        [id, user.id, user.role, args.description, now],
+      );
+      await logAudit(user, "ticket_aberto", `#${id} ${args.subject}`, ctx);
+      return { ok: true, id };
+    },
+  ),
+
+  ticketListMine: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const rows = await query(
+        `SELECT t.*, a.name AS assigned_name FROM tickets t
+         LEFT JOIN users a ON a.id = t.assigned_admin_id
+         WHERE t.user_id = ? ORDER BY t.updated_at DESC LIMIT 100`,
+        [user.id], toTicketRow,
+      );
+      return { tickets: rows.map(ticketOut), maxOpen: MAX_OPEN_TICKETS };
+    },
+  ),
+
+  ticketGet: defineAction(
+    z.object({ token: tokenField, ticketId: z.number().int().positive() }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const ticket = await loadTicket(args.ticketId);
+      assertTicketAccess(user, ticket);
+      const messages = await query(
+        `SELECT m.*, u.name AS author_name, u.username AS author_username
+         FROM ticket_messages m JOIN users u ON u.id = m.author_user_id
+         WHERE m.ticket_id = ? ORDER BY m.id ASC LIMIT 500`,
+        [args.ticketId],
+        (r) => ({
+          id: num(r.id), authorUserId: num(r.author_user_id),
+          authorName: String(r.author_name),
+          authorUsername: r.author_username ? String(r.author_username) : null,
+          authorRole: String(r.author_role), body: String(r.body),
+          createdAt: new Date(num(r.created_at)).toISOString(),
+        }),
+      );
+      return { ticket: ticketOut(ticket), messages };
+    },
+  ),
+
+  ticketReply: defineAction(
+    z.object({
+      token: tokenField, ticketId: z.number().int().positive(),
+      body: z.string().trim().min(1, "Escreva a mensagem.").max(4000),
+    }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      const ticket = await loadTicket(args.ticketId);
+      assertTicketAccess(user, ticket);
+      if (ticket.status === "fechado") {
+        throw new Error("Esse ticket está fechado. Reabra para continuar a conversa.");
+      }
+      const now = Date.now();
+      if (user.role === "admin" && ticket.userId !== user.id) {
+        // Trava: quem assumiu responde; outro admin não entra no meio.
+        if (ticket.assignedAdminId && ticket.assignedAdminId !== user.id) {
+          throw new Error(
+            `Esse ticket está em atendimento por ${ticket.assignedName ?? "outro admin"}.`,
+          );
+        }
+        if (!ticket.assignedAdminId) {
+          await exec(
+            `UPDATE tickets SET assigned_admin_id = ?, status = 'em_atendimento',
+                    updated_at = ? WHERE id = ? AND assigned_admin_id IS NULL`,
+            [user.id, now, args.ticketId],
+          );
+        }
+      }
+      await exec(
+        `INSERT INTO ticket_messages
+           (ticket_id, author_user_id, author_role, body, created_at)
+         VALUES (?, ?, ?, ?, ?)`,
+        [args.ticketId, user.id, user.role, args.body, now],
+      );
+      await exec("UPDATE tickets SET updated_at = ? WHERE id = ?", [now, args.ticketId]);
+      await logAudit(user, "ticket_resposta", `#${args.ticketId}`, ctx);
+      return { ok: true };
+    },
+  ),
+
+  ticketClose: defineAction(
+    z.object({ token: tokenField, ticketId: z.number().int().positive() }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      const ticket = await loadTicket(args.ticketId);
+      assertTicketAccess(user, ticket);
+      if (user.role === "admin" && ticket.userId !== user.id
+          && ticket.assignedAdminId && ticket.assignedAdminId !== user.id) {
+        throw new Error(
+          `Esse ticket está em atendimento por ${ticket.assignedName ?? "outro admin"}.`,
+        );
+      }
+      if (ticket.status === "fechado") return { ok: true };
+      const now = Date.now();
+      await exec(
+        "UPDATE tickets SET status = 'fechado', closed_at = ?, updated_at = ? WHERE id = ?",
+        [now, now, args.ticketId],
+      );
+      await logAudit(user, "ticket_fechado", `#${args.ticketId}`, ctx);
+      return { ok: true };
+    },
+  ),
+
+  ticketReopen: defineAction(
+    z.object({ token: tokenField, ticketId: z.number().int().positive() }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      const ticket = await loadTicket(args.ticketId);
+      assertTicketAccess(user, ticket);
+      if (ticket.status !== "fechado") return { ok: true };
+      if (user.role !== "admin") {
+        const open = await count(
+          "SELECT count(*) AS n FROM tickets WHERE user_id = ? AND status <> 'fechado'",
+          [user.id],
+        );
+        if (open >= MAX_OPEN_TICKETS) {
+          throw new Error(
+            `Você já tem ${MAX_OPEN_TICKETS} tickets abertos. Feche um antes de reabrir este.`,
+          );
+        }
+      }
+      const now = Date.now();
+      await exec(
+        `UPDATE tickets SET status = ?, closed_at = NULL, updated_at = ?
+         WHERE id = ?`,
+        [ticket.assignedAdminId ? "em_atendimento" : "aberto", now, args.ticketId],
+      );
+      await logAudit(user, "ticket_reaberto", `#${args.ticketId}`, ctx);
+      return { ok: true };
+    },
+  ),
+
+  adminTicketList: defineAction(
+    z.object({
+      token: tokenField,
+      filter: z.enum(["todos", "abertos", "em_atendimento", "fechados", "meus"])
+        .default("todos"),
+      query: z.string().trim().max(80).optional(),
+    }),
+    async (args) => {
+      const admin = await requireAdmin(args.token);
+      const like = `%${(args.query ?? "").toLowerCase()}%`;
+      const rows = await query(
+        `SELECT t.*, a.name AS assigned_name,
+                u.name AS owner_name, u.email AS owner_email,
+                u.username AS owner_username
+         FROM tickets t
+         JOIN users u ON u.id = t.user_id
+         LEFT JOIN users a ON a.id = t.assigned_admin_id
+         WHERE (CASE ?
+                  WHEN 'abertos' THEN t.status = 'aberto'
+                  WHEN 'em_atendimento' THEN t.status = 'em_atendimento'
+                  WHEN 'fechados' THEN t.status = 'fechado'
+                  WHEN 'meus' THEN t.assigned_admin_id = ? AND t.status <> 'fechado'
+                  ELSE 1 END)
+           AND (lower(t.subject) LIKE ? OR lower(u.name) LIKE ?
+                OR lower(u.email) LIKE ?
+                OR lower(coalesce(u.username, '')) LIKE ?)
+         ORDER BY (t.status = 'fechado') ASC,
+                  CASE t.priority WHEN 'alta' THEN 0 WHEN 'media' THEN 1 ELSE 2 END,
+                  t.updated_at DESC
+         LIMIT 200`,
+        [args.filter, admin.id, like, like, like, like],
+        toTicketRow,
+      );
+      const counts = await query(
+        "SELECT status, count(*) AS n FROM tickets GROUP BY status",
+        [], (r) => ({ status: String(r.status), n: num(r.n) }),
+      );
+      const byStatus = new Map(counts.map((c) => [c.status, c.n]));
+      return {
+        tickets: rows.map(ticketOut),
+        counts: {
+          aberto: byStatus.get("aberto") ?? 0,
+          emAtendimento: byStatus.get("em_atendimento") ?? 0,
+          fechado: byStatus.get("fechado") ?? 0,
+        },
+      };
+    },
+  ),
+
+  adminTicketClaim: defineAction(
+    z.object({ token: tokenField, ticketId: z.number().int().positive() }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      const ticket = await loadTicket(args.ticketId);
+      if (ticket.status === "fechado") {
+        throw new Error("Esse ticket está fechado. Reabra antes de assumir.");
+      }
+      if (ticket.assignedAdminId && ticket.assignedAdminId !== admin.id) {
+        throw new Error(
+          `Esse ticket já está em atendimento por ${ticket.assignedName ?? "outro admin"}.`,
+        );
+      }
+      const now = Date.now();
+      const claimed = await query(
+        `UPDATE tickets SET assigned_admin_id = ?, status = 'em_atendimento',
+                updated_at = ?
+         WHERE id = ? AND (assigned_admin_id IS NULL OR assigned_admin_id = ?)
+         RETURNING id`,
+        [admin.id, now, args.ticketId, admin.id], (r) => num(r.id),
+      );
+      if (claimed.length === 0) {
+        throw new Error("Outro admin acabou de assumir esse ticket.");
+      }
+      await logAudit(admin, "ticket_assumido", `#${args.ticketId}`, ctx);
+      return { ok: true };
+    },
+  ),
+
+  adminTicketRelease: defineAction(
+    z.object({ token: tokenField, ticketId: z.number().int().positive() }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      const rows = await query(
+        `UPDATE tickets SET assigned_admin_id = NULL,
+                status = CASE WHEN status = 'fechado' THEN 'fechado' ELSE 'aberto' END,
+                updated_at = ?
+         WHERE id = ? AND assigned_admin_id = ? RETURNING id`,
+        [Date.now(), args.ticketId, admin.id], (r) => num(r.id),
+      );
+      if (rows.length === 0) {
+        throw new Error("Esse ticket não está assumido por você.");
+      }
+      await logAudit(admin, "ticket_liberado", `#${args.ticketId}`, ctx);
+      return { ok: true };
     },
   ),
 
@@ -4811,6 +5846,26 @@ export async function runAction(
     const obj = args as Record<string, unknown>;
     if (typeof obj.token !== "string" || obj.token.length === 0) {
       finalArgs = { ...obj, token: ctx.sessionToken };
+    }
+  }
+  // Modo manutenção: só admin usa o painel. Entrar/sair e consultar
+  // o estado continuam liberados (o admin precisa logar para
+  // desligar; o não-admin cai na tela de manutenção). Qualquer
+  // outra ação de visitante ou usuário comum é recusada aqui,
+  // antes de chegar na ação — inclusive leitura pública e registro.
+  const MAINTENANCE_FREE = new Set([
+    "getAuthState", "login", "loginTotp",
+    "passkeyLoginOptions", "passkeyLogin", "logout",
+  ]);
+  if (!MAINTENANCE_FREE.has(action) && await maintenanceEnabled()) {
+    const token = finalArgs && typeof finalArgs === "object"
+      && !Array.isArray(finalArgs)
+      ? (finalArgs as Record<string, unknown>).token : undefined;
+    const user = await userFromToken(
+      typeof token === "string" ? token : undefined,
+    );
+    if (!user || user.role !== "admin") {
+      throw new Error(MAINTENANCE_MESSAGE);
     }
   }
   const result = await handler(finalArgs as never, ctx);
