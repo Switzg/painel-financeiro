@@ -260,3 +260,23 @@ img, svg, video { max-width: 100%; }
 
 /* Menu inferior: rótulo nunca quebra no meio da palavra. */
 nav[aria-label="Navegação principal"] button { overflow-wrap: normal; word-break: normal; white-space: nowrap; font-size: clamp(9px, 2.8vw, 11px); }
+
+/* Texto rico dos Avisos (editor + leitura + prévia). */
+.rich-body { overflow-wrap: anywhere; line-height: 1.65; }
+.rich-body p { margin: 0 0 0.75rem; }
+.rich-body p:last-child { margin-bottom: 0; }
+.rich-body h1 { font-size: 1.6rem; font-weight: 900; letter-spacing: -0.02em; margin: 1rem 0 0.5rem; }
+.rich-body h2 { font-size: 1.35rem; font-weight: 900; letter-spacing: -0.02em; margin: 1rem 0 0.5rem; }
+.rich-body h3 { font-size: 1.15rem; font-weight: 900; margin: 0.9rem 0 0.4rem; }
+.rich-body h4, .rich-body h5, .rich-body h6 { font-size: 1rem; font-weight: 900; margin: 0.8rem 0 0.4rem; }
+.rich-body ul { list-style: disc; padding-left: 1.4rem; margin: 0 0 0.75rem; }
+.rich-body ol { list-style: decimal; padding-left: 1.4rem; margin: 0 0 0.75rem; }
+.rich-body li { margin: 0.2rem 0; }
+.rich-body blockquote { border-left: 4px solid var(--accent); padding: 0.25rem 0 0.25rem 0.9rem; margin: 0 0 0.75rem; color: var(--dim); font-style: italic; }
+.rich-body pre { background: var(--bg); border: 1px solid var(--border); border-radius: 0.75rem; padding: 0.75rem; overflow-x: auto; margin: 0 0 0.75rem; font-size: 0.8rem; }
+.rich-body code { font-family: var(--font-mono, monospace); font-size: 0.85em; }
+.rich-body a { color: var(--brand); font-weight: 800; text-decoration: underline; text-underline-offset: 2px; }
+.rich-body img { max-width: 100%; height: auto; border-radius: 1rem; margin: 0.5rem 0; }
+.rich-body hr { border: none; border-top: 1px solid var(--border); margin: 1rem 0; }
+.rich-editor:empty::before { content: attr(data-placeholder); color: var(--dim); pointer-events: none; }
+.rich-editor:focus { outline: none; }
