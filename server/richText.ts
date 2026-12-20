@@ -161,7 +161,9 @@ export function sanitizeRichHtml(input: string): string {
       if (!href) continue; // link inseguro: mantém só o texto
       attrHtml = ` href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer"`;
     } else if (tag === "img") {
-      const src = safeRichUrl(get("src"));
+      const rawSrc = decodeEntities(get("src")).trim();
+      const src = /^\/api\/media\?h=[a-f0-9]{64}$/.test(rawSrc)
+        ? rawSrc : safeRichUrl(rawSrc);
       if (!src) continue;
       const alt = escapeHtml(decodeEntities(get("alt")).slice(0, 200));
       attrHtml = ` src="${escapeHtml(src)}" alt="${alt}" loading="lazy"`;

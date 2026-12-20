@@ -2,6 +2,9 @@ import { z } from "zod";
 import { db, ensureSchema } from "./db.js";
 import { richTextPlain, sanitizeRichHtml } from "./richText.js";
 import {
+  fetchImageCopy, ImageCopyError, MEDIA_PATH_RE, mediaPath,
+} from "./media.js";
+import {
   disconnectOneDrive, downloadBackup, getBackupStatus, restoreBackup,
   runBackup, setBackupPassword, startOneDriveConnect,
 } from "./backup.js";
@@ -495,7 +498,7 @@ async function queryOne<T>(
   const rows = await query(sql, args, map);
   return rows[0] ?? null;
 }
-async function exec(sql: string, args: (string | number | null)[] = []) {
+async function exec(sql: string, args: (string | number | null | Uint8Array)[] = []) {
   return db().execute({ sql, args });
 }
 async function count(sql: string, args: (string | number | null)[] = []): Promise<number> {
@@ -2498,6 +2501,69 @@ async function trackEngagement(
   const column = action === "view" ? "views" : "clicks";
   await exec(`UPDATE ${table} SET ${column} = ? WHERE id = ?`, [total, itemId]);
   return total;
+}
+
+
+/** Guarda a cópia interna da imagem e devolve o caminho próprio
+    (/api/media?h=...). URL já interna é mantida como está. Se a
+    cópia falhar, devolve imageUrl null + aviso claro: o salvamento
+    NÃO quebra, mas a URL externa também não fica — membro nenhum
+    carrega imagem de fora. */
+async function localizeImage(
+  rawUrl: string | null,
+): Promise<{ imageUrl: string | null; warning: string | null }> {
+  if (!rawUrl) return { imageUrl: null, warning: null };
+  if (MEDIA_PATH_RE.test(rawUrl)) return { imageUrl: rawUrl, warning: null };
+  try {
+    const img = await fetchImageCopy(rawUrl);
+    await exec(
+      `INSERT INTO media (sha256, content_type, byte_size, bytes, source_url, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(sha256) DO NOTHING`,
+      [img.sha256, img.contentType, img.bytes.length, img.bytes,
+       img.finalUrl.slice(0, 500), Date.now()],
+    );
+    return { imageUrl: mediaPath(img.sha256), warning: null };
+  } catch (err) {
+    const reason = err instanceof ImageCopyError
+      ? err.message : "erro inesperado ao baixar a imagem.";
+    return {
+      imageUrl: null,
+      warning: `Salvo sem a imagem: não foi possível guardar uma cópia dela (${reason}) Confira o link e salve de novo para tentar outra vez.`,
+    };
+  }
+}
+
+/** Imagens externas no corpo do aviso viram cópias internas; as que
+    falharem são removidas do texto (com aviso), nunca ficam externas. */
+async function localizeBodyImages(
+  html: string,
+): Promise<{ html: string; warning: string | null }> {
+  const srcs = [...html.matchAll(/<img\b[^>]*\bsrc="([^"]+)"/gi)]
+    .map((m) => m[1] as string);
+  const external = [...new Set(srcs.filter((u) => !MEDIA_PATH_RE.test(u)))];
+  if (external.length === 0) return { html, warning: null };
+  let out = html;
+  const failed: string[] = [];
+  // No máximo 10 imagens por aviso são copiadas; excedente é removido.
+  for (const src of external.slice(0, 10)) {
+    const { imageUrl } = await localizeImage(src);
+    if (imageUrl) out = out.split(`src="${src}"`).join(`src="${imageUrl}"`);
+    else failed.push(src);
+  }
+  for (const src of [...failed, ...external.slice(10)]) {
+    out = out.replace(
+      new RegExp(`<img\\b[^>]*\\bsrc="${src.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"[^>]*>`, "gi"),
+      "",
+    );
+  }
+  const removed = failed.length + Math.max(0, external.length - 10);
+  return {
+    html: out,
+    warning: removed > 0
+      ? `${removed} imagem(ns) do texto não puderam ser copiadas e foram removidas do aviso.`
+      : null,
+  };
 }
 
 const REPORT_STATUSES = ["pendente", "em_analise", "resolvida", "rejeitada"] as const;
@@ -7087,8 +7153,16 @@ export const actions: Record<string, Handler> = {
     }),
     async (args, ctx) => {
       const admin = await requireAdmin(args.token);
-      const imageUrl = cleanUrl(args.imageUrl, "Imagem da notícia");
-      const body = sanitizeRichHtml(args.body);
+      const rawImage = (args.imageUrl ?? "").trim();
+      const externalImage = MEDIA_PATH_RE.test(rawImage)
+        ? rawImage : cleanUrl(args.imageUrl, "Imagem da notícia");
+      // Cópia interna: membro nunca carrega imagem de site externo.
+      const localized = await localizeImage(externalImage);
+      const imageUrl = localized.imageUrl;
+      const bodyLocalized = await localizeBodyImages(sanitizeRichHtml(args.body));
+      const body = bodyLocalized.html;
+      const imageWarning = [localized.warning, bodyLocalized.warning]
+        .filter(Boolean).join(" ") || null;
       if (!richTextPlain(body)) {
         throw new Error("Escreva o texto da notícia.");
       }
@@ -7137,7 +7211,7 @@ export const actions: Record<string, Handler> = {
       }
       await logAudit(admin, args.id ? "noticia_editada" : "noticia_criada",
         `${args.title}${args.published ? " (publicada)" : " (rascunho)"}`, ctx);
-      return { ok: true, id, notified };
+      return { ok: true, id, notified, imageWarning };
     },
   ),
 
@@ -7215,7 +7289,12 @@ export const actions: Record<string, Handler> = {
     }),
     async (args, ctx) => {
       const admin = await requireAdmin(args.token);
-      const imageUrl = cleanUrl(args.imageUrl, "Imagem do banner");
+      const rawImage = (args.imageUrl ?? "").trim();
+      const externalImage = MEDIA_PATH_RE.test(rawImage)
+        ? rawImage : cleanUrl(args.imageUrl, "Imagem do banner");
+      const localized = await localizeImage(externalImage);
+      const imageUrl = localized.imageUrl;
+      const imageWarning = localized.warning;
       const linkUrl = cleanUrl(args.linkUrl, "Link do banner", true);
       const description = args.description?.trim() ?? "";
       const now = Date.now();
@@ -7231,7 +7310,7 @@ export const actions: Record<string, Handler> = {
         );
         if (rows.length === 0) throw new Error("Banner não encontrado.");
         await logAudit(admin, "banner_editado", args.title, ctx);
-        return { ok: true, id: args.id };
+        return { ok: true, id: args.id, imageWarning };
       }
       const sort = args.sort
         ?? await count("SELECT count(*) AS n FROM banners");
@@ -7246,7 +7325,7 @@ export const actions: Record<string, Handler> = {
       );
       if (!created) throw new Error("Não foi possível salvar o banner.");
       await logAudit(admin, "banner_criado", args.title, ctx);
-      return { ok: true, id: created };
+      return { ok: true, id: created, imageWarning };
     },
   ),
 
@@ -7265,6 +7344,70 @@ export const actions: Record<string, Handler> = {
       if (rows.length === 0) throw new Error("Banner não encontrado.");
       await logAudit(admin, "banner_excluido", rows[0] ?? null, ctx);
       return { ok: true };
+    },
+  ),
+
+  /* Migração em lote: imagens externas antigas (avisos, banners e
+     corpo dos avisos) viram cópias internas. Idempotente — rodar de
+     novo só pega o que ainda estiver externo. */
+  /* Copia uma imagem externa agora (prévia do admin já usa a cópia
+     interna; ao salvar, o caminho interno é mantido). */
+  adminCopyImage: defineAction(
+    z.object({ token: tokenField, url: z.string().trim().min(1).max(500) }),
+    async (args) => {
+      await requireAdmin(args.token);
+      const raw = args.url.trim();
+      const external = MEDIA_PATH_RE.test(raw)
+        ? raw : cleanUrl(raw, "Imagem");
+      const loc = await localizeImage(external);
+      return { ok: true, imageUrl: loc.imageUrl, imageWarning: loc.warning };
+    },
+  ),
+
+  adminLocalizeImages: defineAction(
+    z.object({ token: tokenField }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      let copied = 0; let failed = 0;
+      const newsRows = await query(
+        "SELECT id, image_url, body FROM news ORDER BY id LIMIT 500", [],
+        (r) => ({ id: num(r.id), imageUrl: r.image_url ? String(r.image_url) : null, body: String(r.body) }),
+      );
+      for (const n of newsRows) {
+        let changed = false;
+        let imageUrl = n.imageUrl;
+        if (imageUrl && !MEDIA_PATH_RE.test(imageUrl)) {
+          const loc = await localizeImage(imageUrl);
+          if (loc.imageUrl) { imageUrl = loc.imageUrl; copied++; }
+          else { imageUrl = null; failed++; }
+          changed = true;
+        }
+        const bodyLoc = await localizeBodyImages(n.body);
+        if (bodyLoc.html !== n.body) changed = true;
+        if (bodyLoc.warning) failed++;
+        if (changed) {
+          await exec(
+            "UPDATE news SET image_url = ?, body = ?, updated_at = ? WHERE id = ?",
+            [imageUrl, bodyLoc.html, Date.now(), n.id],
+          );
+        }
+      }
+      const bannerRows = await query(
+        "SELECT id, image_url FROM banners ORDER BY id LIMIT 500", [],
+        (r) => ({ id: num(r.id), imageUrl: r.image_url ? String(r.image_url) : null }),
+      );
+      for (const b of bannerRows) {
+        if (!b.imageUrl || MEDIA_PATH_RE.test(b.imageUrl)) continue;
+        const loc = await localizeImage(b.imageUrl);
+        if (loc.imageUrl) copied++; else failed++;
+        await exec(
+          "UPDATE banners SET image_url = ?, updated_at = ? WHERE id = ?",
+          [loc.imageUrl, Date.now(), b.id],
+        );
+      }
+      await logAudit(admin, "imagens_copiadas",
+        `${copied} copiada(s), ${failed} falha(s)`, ctx);
+      return { ok: true, copied, failed };
     },
   ),
 
