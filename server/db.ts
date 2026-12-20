@@ -310,6 +310,20 @@ const SCHEMA_STATEMENTS = [
     created_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_ticket_messages_ticket ON ticket_messages(ticket_id, id)`,
+  // Categorias de ticket configuráveis pelo admin (schema v9): nome,
+  // descrição e prioridade base. A prioridade final do ticket é
+  // derivada (categoria x plano), nunca escolhida pelo usuário.
+  `CREATE TABLE IF NOT EXISTS ticket_categories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    slug TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    base_priority TEXT NOT NULL DEFAULT 'media',
+    active INTEGER NOT NULL DEFAULT 1,
+    sort INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
   // Planos (preços/recursos editáveis pelo admin, sem cobrança real),
   // cupons de desconto e licenças VIP resgatáveis pelo usuário.
   `CREATE TABLE IF NOT EXISTS plans (
@@ -386,6 +400,13 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   // (padrão privado) e bio curta. Sem dados financeiros no perfil.
   { table: "users", column: "profile_visibility", definition: "TEXT NOT NULL DEFAULT 'privado'" },
   { table: "users", column: "bio", definition: "TEXT" },
+  // Tickets/perfil/configurações (schema v9).
+  { table: "plans", column: "support_priority", definition: "TEXT NOT NULL DEFAULT 'baixa'" },
+  { table: "tickets", column: "category_id", definition: "INTEGER" },
+  { table: "tickets", column: "category_name", definition: "TEXT" },
+  { table: "tickets", column: "priority_source", definition: "TEXT" },
+  { table: "tickets", column: "resolution", definition: "TEXT" },
+  { table: "ticket_messages", column: "is_internal", definition: "INTEGER NOT NULL DEFAULT 0" },
 ];
 
 async function addMissingColumns() {
@@ -467,6 +488,52 @@ async function finishSchemaSetup() {
               WHERE (SELECT count(*) FROM plans) = 2`,
         args: [now, now],
       },
+      // Categorias padrão de ticket (uma vez; admin edita depois).
+      {
+        sql: `INSERT INTO ticket_categories
+                (slug, name, description, base_priority, active, sort, created_at, updated_at)
+              SELECT 'geral', 'Geral', 'Dúvidas gerais sobre o painel', 'media', 1, 0, ?, ?
+              WHERE NOT EXISTS (SELECT 1 FROM ticket_categories)`,
+        args: [now, now],
+      },
+      {
+        sql: `INSERT INTO ticket_categories
+                (slug, name, description, base_priority, active, sort, created_at, updated_at)
+              SELECT 'conta', 'Conta', 'Acesso, senha, nickname e perfil', 'media', 1, 1, ?, ?
+              WHERE (SELECT count(*) FROM ticket_categories) = 1`,
+        args: [now, now],
+      },
+      {
+        sql: `INSERT INTO ticket_categories
+                (slug, name, description, base_priority, active, sort, created_at, updated_at)
+              SELECT 'pagamento', 'Pagamento', 'Assinatura, plano, cupom e licença', 'alta', 1, 2, ?, ?
+              WHERE (SELECT count(*) FROM ticket_categories) = 2`,
+        args: [now, now],
+      },
+      {
+        sql: `INSERT INTO ticket_categories
+                (slug, name, description, base_priority, active, sort, created_at, updated_at)
+              SELECT 'tecnico', 'Técnico', 'Erro, tela quebrada ou algo que não funciona', 'alta', 1, 3, ?, ?
+              WHERE (SELECT count(*) FROM ticket_categories) = 3`,
+        args: [now, now],
+      },
+      {
+        sql: `INSERT INTO ticket_categories
+                (slug, name, description, base_priority, active, sort, created_at, updated_at)
+              SELECT 'sugestao', 'Sugestão', 'Ideia de melhoria para o painel', 'baixa', 1, 4, ?, ?
+              WHERE (SELECT count(*) FROM ticket_categories) = 4`,
+        args: [now, now],
+      },
+      {
+        sql: `INSERT INTO ticket_categories
+                (slug, name, description, base_priority, active, sort, created_at, updated_at)
+              SELECT 'outro', 'Outro', 'Qualquer outro assunto', 'media', 1, 5, ?, ?
+              WHERE (SELECT count(*) FROM ticket_categories) = 5`,
+        args: [now, now],
+      },
+      // Prioridade de suporte dos planos padrão já existentes.
+      "UPDATE plans SET support_priority = 'media' WHERE lower(name) = 'pro' AND support_priority = 'baixa'",
+      "UPDATE plans SET support_priority = 'alta' WHERE lower(name) = 'business' AND support_priority = 'baixa'",
       `INSERT INTO app_settings (key, value) VALUES ('${SCHEMA_MARKER}', '1')
        ON CONFLICT(key) DO UPDATE SET value = '1'`,
     ],
@@ -480,7 +547,7 @@ async function finishSchemaSetup() {
 // maior parte do atraso ao abrir o painel. Com o marcador, a instância
 // fria faz 1 consulta e segue. Ao mudar o schema, suba a versão do
 // marcador para a preparação completa rodar de novo uma vez.
-const SCHEMA_MARKER = "schema_ready_v8";
+const SCHEMA_MARKER = "schema_ready_v9";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {
