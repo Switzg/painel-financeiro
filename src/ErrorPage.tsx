@@ -1,17 +1,22 @@
 import { Component, type ReactNode } from "react";
 import { Compass, LayoutGrid, RefreshCw, TriangleAlert } from "lucide-react";
+import { LegalFooter } from "./LegalPages";
 
 /* Página de erro amigável (marinho + âmbar, mesmo refinamento do
    painel): falha de carregamento/API, erro inesperado de renderização
    (error boundary) e endereço desconhecido (404). Nunca mostra detalhe
    técnico — só mensagem em pt-BR, "Tentar de novo" e "Voltar ao painel". */
 
-/** O painel é uma página só: os únicos endereços válidos são a raiz
-    (e o index.html que a Vercel serve nela). Qualquer outro caminho
-    cai na tela de "página não encontrada" em vez de abrir em branco —
-    a API (/api) não passa por aqui, ela é atendida pela função. */
+/** O painel é uma página só: os endereços válidos são a raiz (e o
+    index.html que a Vercel serve nela) e as páginas públicas legais
+    (/privacidade e /cookies, com ou sem barra no fim). Qualquer
+    outro caminho cai na tela de "página não encontrada" em vez de
+    abrir em branco — a API (/api) não passa por aqui, ela é
+    atendida pela função. */
 export function isKnownPath(pathname: string): boolean {
-  return pathname === "" || pathname === "/" || pathname === "/index.html";
+  const path = pathname.replace(/\/+$/, "") || "/";
+  return path === "/" || path === "/index.html"
+    || path === "/privacidade" || path === "/cookies";
 }
 
 type ErrorKind = "carregamento" | "nao-encontrado" | "inesperado";
@@ -83,6 +88,7 @@ export function ErrorScreen({ kind, onRetry, onHome }: {
         <h1 className="mt-2 text-2xl font-black tracking-tight sm:text-3xl">{t.title}</h1>
         <p className="mx-auto mt-3 max-w-sm text-sm font-semibold leading-relaxed opacity-90">{t.message}</p>
         <ErrorActions onRetry={onRetry} onHome={onHome} />
+        <LegalFooter className="mt-8 border-white/15 text-white/75 [&_a]:text-amber-200" />
       </main>
     </div>
   );

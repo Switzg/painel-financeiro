@@ -97,6 +97,9 @@ export type UserOut = {
   verified: boolean; socialLinks: SocialLinks;
   followersCount: number; followingCount: number;
   memberSince: string;
+  legalAcceptedAt: string | null;
+  privacyPolicyVersion: string | null;
+  cookiesPolicyVersion: string | null;
 };
 export type MemberProfileOut = {
   name: string; username: string | null; bio: string | null;
@@ -522,7 +525,11 @@ export interface Actions {
     };
   };
   register: {
-    args: { name: string; username: string; email: string; password: string };
+    args: {
+      name: string; username: string; email: string; password: string;
+      acceptedLegal: true;
+      privacyPolicyVersion: string; cookiesPolicyVersion: string;
+    };
     result: { user: UserOut };
   };
   login: {

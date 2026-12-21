@@ -1,0 +1,408 @@
+import { useEffect, type ReactNode } from "react";
+import { ArrowLeft, Cookie, ShieldCheck, Wallet } from "lucide-react";
+import {
+  COOKIES_POLICY_VERSION,
+  LEGAL_CHANGELOG,
+  LEGAL_EFFECTIVE_DATE,
+  PRIVACY_POLICY_VERSION,
+} from "../server/legal";
+
+/* Páginas públicas de Privacidade e Cookies (LGPD): legíveis sem
+   login, inclusive em manutenção, porque são renderizadas na raiz
+   antes de qualquer chamada à API. No topo vai o resumo "O que
+   mudou" (data e versões) e abaixo o texto completo. As versões
+   vêm de server/legal.ts — a mesma fonte que o cadastro registra
+   no aceite, para a página nunca divergir do que foi aceito. */
+
+export type LegalPageKind = "privacidade" | "cookies";
+
+export function legalPageFromPath(pathname: string): LegalPageKind | null {
+  const path = pathname.replace(/\/+$/, "") || "/";
+  if (path === "/privacidade") return "privacidade";
+  if (path === "/cookies") return "cookies";
+  return null;
+}
+
+/** Rodapé visível com ou sem login (painel, entrada e páginas legais). */
+export function LegalFooter({ className = "" }: { className?: string }) {
+  return (
+    <footer className={`border-t border-[var(--border)] pt-4 text-center text-xs font-semibold text-[var(--dim)] ${className}`}>
+      <nav aria-label="Documentos legais" className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
+        <a href="/privacidade" className="inline-flex min-h-11 items-center gap-1.5 font-extrabold text-[var(--brand)] underline-offset-2 hover:underline">
+          <ShieldCheck size={14} aria-hidden /> Política de Privacidade
+        </a>
+        <a href="/cookies" className="inline-flex min-h-11 items-center gap-1.5 font-extrabold text-[var(--brand)] underline-offset-2 hover:underline">
+          <Cookie size={14} aria-hidden /> Política de Cookies
+        </a>
+      </nav>
+      <p className="mt-1">
+        Privacidade v{PRIVACY_POLICY_VERSION} · Cookies v{COOKIES_POLICY_VERSION} · vigentes desde {LEGAL_EFFECTIVE_DATE}
+      </p>
+    </footer>
+  );
+}
+
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="mt-7">
+      <h2 className="text-lg font-black tracking-tight">{title}</h2>
+      <div className="mt-2 space-y-3 text-sm leading-relaxed text-[var(--dim)] [&_strong]:text-[var(--text)]">
+        {children}
+      </div>
+    </section>
+  );
+}
+
+function Bullets({ items }: { items: ReactNode[] }) {
+  return (
+    <ul className="list-disc space-y-1.5 pl-5">
+      {items.map((item, i) => <li key={i}>{item}</li>)}
+    </ul>
+  );
+}
+
+function ChangeSummary() {
+  return (
+    <section aria-label="O que mudou" className="card mt-5 p-5">
+      <h2 className="text-base font-black tracking-tight">O que mudou</h2>
+      <div className="mt-3 space-y-4">
+        {LEGAL_CHANGELOG.map((change) => (
+          <div key={`${change.date}-${change.privacyVersion}-${change.cookiesVersion}`}>
+            <p className="text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
+              {change.date} · Privacidade v{change.privacyVersion} · Cookies v{change.cookiesVersion}
+            </p>
+            <ul className="mt-1.5 list-disc space-y-1 pl-5 text-sm leading-relaxed text-[var(--dim)]">
+              {change.summary.map((item) => <li key={item}>{item}</li>)}
+            </ul>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function PrivacyText() {
+  return (
+    <>
+      <Section title="1. Quem é o responsável pelos seus dados">
+        <p>
+          O <strong>controlador</strong> dos dados pessoais tratados neste site é o
+          <strong> administrador do Painel Financeiro</strong> (a pessoa que mantém o
+          site e libera os acessos). É ele quem decide por que e como os dados são
+          usados, nos limites descritos aqui, e quem responde pelos pedidos feitos
+          com base na Lei Geral de Proteção de Dados Pessoais (LGPD, Lei nº 13.709/2018).
+        </p>
+        <p>
+          <strong>Canal de contato:</strong> quem já tem conta pode falar com o
+          administrador pelo ticket de suporte dentro do próprio painel
+          (Mais ações → Suporte), informando que o assunto é privacidade/LGPD.
+          Quem ainda não tem conta deve usar o mesmo canal pelo qual recebeu o
+          convite ou a liberação de acesso ao site. O administrador é também o
+          canal de atendimento ao titular (encarregado), salvo se outra pessoa for
+          indicada nesta página.
+        </p>
+      </Section>
+
+      <Section title="2. O que o site coleta e por quê">
+        <p>
+          O Painel Financeiro só coleta o que é necessário para a conta funcionar,
+          para você organizar suas finanças e para manter o site seguro. Não há
+          venda de dados, publicidade direcionada nem rastreamento de navegação
+          para fins de marketing.
+        </p>
+        <Bullets items={[
+          <><strong>Conta e acesso:</strong> nome, nickname (@), e-mail, senha guardada apenas como hash (nunca em texto puro), papel na conta (usuário ou administrador), data de criação e o registro do aceite desta política e da de cookies (data e versões aceitas). Servem para criar e proteger a conta e para você entrar com e-mail ou @.</>,
+          <><strong>Segurança da conta (opcional):</strong> se você ativar, o segredo do 2FA (guardado só no servidor), códigos de recuperação guardados como hash e a chave pública da passkey (a chave privada nunca sai do seu aparelho). Servem para confirmar que é você ao entrar.</>,
+          <><strong>Seus dados financeiros, lançados por você:</strong> receitas e despesas (valor, data, descrição, categoria, forma de pagamento, cartão, parcelas, recorrência e situação pago/pendente), categorias, orçamentos, cartões cadastrados (nome, dias de fechamento/vencimento e limite), caixinhas (nome, tipo, valores, meta e vencimento), metas pessoais e o conteúdo de arquivos que você importar (planilha ou extrato). Servem para montar seu painel, relatórios, projeções e exportações. O site não acessa sua conta bancária nem movimenta dinheiro.</>,
+          <><strong>Perfil de membro (opcional):</strong> bio, links sociais e e-mail de contato que você informar, selo de verificado, quem você segue e quem segue você. O perfil nasce <strong>privado</strong>; só fica visível para outros membros se você mudar para público. Dados financeiros nunca fazem parte do perfil.</>,
+          <><strong>Suporte e comunidade:</strong> tickets e mensagens trocadas com o administrador, denúncias feitas ou recebidas, notificações e suas preferências de notificação, e o registro de quais avisos/banners cada conta já viu ou clicou (para contar visualizações uma vez por conta).</>,
+          <><strong>Plano e assinatura:</strong> plano atual, validade, situação da assinatura (gratuita, paga ou atrasada), cupons e licenças resgatados e pagamentos de assinatura registrados pelo administrador (valor, forma e observação). Não há cobrança automática nem coleta de dados de cartão de pagamento pelo site.</>,
+          <><strong>Registros de segurança:</strong> sessões ativas (rótulo aproximado do aparelho/navegador, último uso e um hash do endereço IP — o IP em texto puro não fica gravado nesses registros), eventos de login, tentativas de login/registro (para bloquear força bruta, a chave da tentativa pode conter o e-mail/@ ou IP usado) e o log de auditoria de ações relevantes (quem fez, o quê, quando e o hash do IP). Servem para proteger as contas e investigar abuso.</>,
+          <><strong>Conteúdo publicado pelo administrador:</strong> avisos, banners e imagens. Imagens informadas por link externo são copiadas para dentro do site (bytes da imagem e o endereço de origem ficam guardados), para os membros não carregarem imagem de fora.</>,
+          <><strong>Backup (somente administrador):</strong> se o administrador conectar o OneDrive, ficam guardados o nome da conta Microsoft conectada, o token de acesso protegido no servidor e o histórico dos backups. O arquivo de backup é criptografado e contém os dados financeiros do administrador (lançamentos, categorias, orçamentos, caixinhas e cartões) — não contém senhas, segredos de 2FA nem dados das outras contas.</>,
+        ]} />
+      </Section>
+
+      <Section title="3. Bases legais (LGPD)">
+        <Bullets items={[
+          <><strong>Execução do contrato e procedimentos preliminares</strong> (art. 7º, V): criar e manter a conta, guardar seus lançamentos e entregar as funções do painel que você pede ao usar o site.</>,
+          <><strong>Legítimo interesse</strong> (art. 7º, IX): segurança, prevenção a fraude e abuso (limites de tentativas, sessões, auditoria), estatísticas internas de uso em números agregados e melhoria do serviço, sempre com o mínimo de dados.</>,
+          <><strong>Consentimento</strong> (art. 7º, I): tornar o perfil público, receber os tipos de notificação que você deixar ligados e o aceite registrado no cadastro. Você pode mudar essas escolhas quando quiser; revogar o consentimento não apaga automaticamente o que é necessário para a conta existir.</>,
+          <><strong>Cumprimento de obrigação legal ou regulatória</strong> (art. 7º, II) e <strong>exercício regular de direitos</strong> (art. 7º, VI), quando aplicáveis: guardar o mínimo necessário para responder a uma ordem válida ou a uma disputa.</>,
+        ]} />
+      </Section>
+
+      <Section title="4. Quem mais trata os dados (operadores e terceiros)">
+        <p>
+          Para o site funcionar, alguns fornecedores tratam dados em nome do
+          administrador, só para as finalidades acima:
+        </p>
+        <Bullets items={[
+          <><strong>Vercel</strong> — hospedagem do site e das funções do servidor; como toda hospedagem, processa endereço IP e dados técnicos da requisição para entregar as páginas e manter registros operacionais e de segurança.</>,
+          <><strong>Turso (libSQL/SQLite)</strong> — banco de dados onde ficam contas, lançamentos e os demais registros descritos nesta política.</>,
+          <><strong>Microsoft OneDrive</strong> — somente se o administrador ativar o backup: recebe o arquivo de backup criptografado, na pasta própria do aplicativo, sem acesso ao restante do OneDrive dele.</>,
+          <><strong>Google Fonts</strong> — as fontes do site são carregadas do Google; ao abrir uma página, o navegador pede a fonte e o Google recebe dados técnicos dessa requisição (como IP e navegador). Nenhum dado da sua conta ou dos seus lançamentos é enviado ao Google.</>,
+          <><strong>Banco Central do Brasil</strong> — o servidor consulta índices públicos (CDI e IPCA) para estimar rendimentos; nenhum dado pessoal é enviado nessa consulta.</>,
+        ]} />
+        <p>
+          Links externos (por exemplo, links sociais de um perfil ou o destino de
+          um banner) levam a sites de terceiros, que têm as próprias políticas.
+          Alguns fornecedores podem processar dados fora do Brasil; nesses casos o
+          tratamento segue as regras de transferência internacional da LGPD
+          (arts. 33 a 36) e as garantias contratuais do fornecedor.
+        </p>
+      </Section>
+
+      <Section title="5. O que outros membros e visitantes veem">
+        <Bullets items={[
+          <>Cada conta enxerga <strong>somente os próprios dados financeiros</strong>. O administrador vê a lista de contas (nome, @, e-mail, plano, situação e quantidade de lançamentos), tickets, denúncias, estatísticas agregadas e o log de auditoria, para operar o site — ele não navega nos lançamentos financeiros das outras contas pelo painel.</>,
+          <>Perfil <strong>privado</strong> (padrão) não aparece para outros membros. Perfil <strong>público</strong> mostra nome, @, bio, links sociais, plano, selo e seguidores — nunca e-mail de login nem valores financeiros.</>,
+          <>A <strong>visão pública</strong> do painel nasce desligada. Se o administrador ligá-la, quem abrir o link sem login vê o painel dele em modo somente leitura (com a opção de mascarar os valores). Desligada, sem login ninguém vê dado algum.</>,
+          <>Avisos e banners publicados aparecem para os membros; conteúdo suspenso some para os membros sem ser excluído.</>,
+        ]} />
+      </Section>
+
+      <Section title="6. Por quanto tempo os dados ficam guardados">
+        <Bullets items={[
+          <><strong>Conta e dados financeiros:</strong> enquanto a conta existir. Você pode excluir lançamentos e, ao excluir a conta, os dados dela são apagados em cascata (veja a seção 8).</>,
+          <><strong>Sessões:</strong> expiram após 7 dias sem uso (renovam com o uso) e podem ser revogadas por você a qualquer momento.</>,
+          <><strong>Desafios temporários</strong> (código de login, passkey, conexão do OneDrive): minutos, e são apagados ao expirar ou serem usados.</>,
+          <><strong>Tentativas de login/registro:</strong> usadas nas janelas de bloqueio (15 minutos no login, 1 hora no registro) e limpas quando uma nova verificação da mesma chave acontece após 24 horas.</>,
+          <><strong>Log de auditoria:</strong> mantém apenas os registros mais recentes (cerca de 1.000); os antigos são apagados automaticamente.</>,
+          <><strong>Eventos de login, notificações, tickets, denúncias e registros de visualização:</strong> enquanto a conta existir, para histórico de segurança, suporte e contagem correta — e são apagados com a conta.</>,
+          <><strong>Backups no OneDrive:</strong> os 12 arquivos mais recentes são mantidos; os mais antigos são apagados na limpeza automática. Um backup antigo pode conter dados financeiros do administrador da época em que foi gerado, até sair da retenção.</>,
+          <><strong>Imagens copiadas:</strong> enquanto o aviso/banner que as usa existir.</>,
+        ]} />
+        <p>
+          Depois do prazo ou da exclusão, os dados são apagados ou anonimizados,
+          salvo o mínimo que precise ser mantido por obrigação legal ou para
+          exercício regular de direitos, pelo tempo necessário.
+        </p>
+      </Section>
+
+      <Section title="7. Seus direitos como titular">
+        <p>Nos termos do art. 18 da LGPD, você pode pedir, a qualquer momento:</p>
+        <Bullets items={[
+          "confirmação de que seus dados são tratados e acesso a eles;",
+          "correção de dados incompletos, inexatos ou desatualizados (muito disso você mesmo edita no painel);",
+          "anonimização, bloqueio ou eliminação de dados desnecessários, excessivos ou tratados em desconformidade com a LGPD;",
+          "portabilidade dos dados a outro fornecedor, observados os segredos comercial e industrial — a exportação dos lançamentos já está disponível no painel;",
+          "eliminação dos dados tratados com consentimento, quando aplicável;",
+          "informação sobre com quem os dados foram compartilhados;",
+          "informação sobre a possibilidade de não consentir e as consequências disso;",
+          "revogação do consentimento, quando o tratamento se basear nele.",
+        ]} />
+        <p>
+          Faça o pedido pelo canal da seção 1. Para proteger a conta, o
+          administrador pode confirmar sua identidade antes de atender. Você
+          também pode peticionar à Autoridade Nacional de Proteção de Dados
+          (ANPD) e aos órgãos de defesa do consumidor.
+        </p>
+      </Section>
+
+      <Section title="8. Excluir a conta e o que acontece depois">
+        <p>
+          Em Configurações da conta você pode <strong>excluir a própria conta</strong>,
+          confirmando com a senha. A exclusão apaga em cascata lançamentos,
+          categorias, orçamentos, caixinhas, cartões, sessões, códigos, passkeys,
+          notificações, metas, preferências, tickets, denúncias, seguidores e o
+          registro de aceite. Conteúdo compartilhado que precisa continuar
+          existindo perde o vínculo com você (por exemplo, um aviso publicado
+          fica sem autor) e o log de auditoria é anonimizado. O único
+          administrador não pode excluir a conta sem deixar outro administrador.
+        </p>
+        <p>
+          Arquivos que você mesmo exportou ou baixou, e backups antigos ainda
+          dentro da retenção descrita na seção 6, não são apagados retroativamente
+          pela exclusão da conta.
+        </p>
+      </Section>
+
+      <Section title="9. Segurança">
+        <p>
+          As medidas incluem: senha guardada só como hash forte; sessão em cookie
+          protegido (veja a Política de Cookies); proteção contra falsificação de
+          requisições; limites de tentativas de login e registro; 2FA e passkey
+          opcionais; lista de sessões com revogação; alerta de novo acesso; log de
+          auditoria; backup criptografado; e imagens externas copiadas para dentro
+          do site com verificações de segurança. Nenhum sistema é 100% seguro: se
+          houver incidente relevante com dados pessoais, o administrador adotará as
+          providências da LGPD, incluindo comunicação à ANPD e aos titulares
+          afetados quando exigido.
+        </p>
+        <p>
+          Você também ajuda: use senha única e longa, ative o 2FA ou a passkey,
+          guarde os códigos de recuperação fora do site e não compartilhe sua conta.
+        </p>
+      </Section>
+
+      <Section title="10. Crianças e adolescentes">
+        <p>
+          O site é voltado a pessoas capazes de administrar as próprias finanças.
+          Dados de crianças e adolescentes só devem ser tratados com o cuidado e,
+          quando exigido, o consentimento específico e em destaque de pelo menos
+          um dos pais ou responsável legal (art. 14 da LGPD). Se uma conta tiver
+          sido criada sem isso, o responsável pode pedir a exclusão pelo canal da
+          seção 1.
+        </p>
+      </Section>
+
+      <Section title="11. Mudanças nesta política">
+        <p>
+          Esta política é revisada sempre que o site passar a coletar, usar ou
+          compartilhar dados de um jeito novo — e conferida ao menos uma vez por
+          dia em que houver mudança no site, para acompanhar o que for inserido.
+          Cada alteração ganha nova versão e entra no resumo “O que mudou”, no topo
+          desta página, com a data. Mudanças relevantes serão avisadas no próprio
+          site (aviso aos membros ou notificação) e, quando a lei exigir novo
+          consentimento, ele será pedido antes de o novo tratamento valer para você.
+        </p>
+      </Section>
+    </>
+  );
+}
+
+function CookiesText() {
+  return (
+    <>
+      <Section title="1. O que são cookies e tecnologias parecidas">
+        <p>
+          Cookies são pequenos arquivos que o site guarda no seu navegador. Este
+          site também usa o <strong>armazenamento local</strong> do navegador
+          (localStorage) para duas preferências simples. Esta política lista tudo
+          o que é usado — se algo novo entrar, a lista e a versão são atualizadas
+          e a mudança aparece no resumo “O que mudou”, no topo desta página.
+        </p>
+      </Section>
+
+      <Section title="2. Cookies que o site usa (somente essenciais)">
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[34rem] border-collapse text-left text-sm">
+            <thead>
+              <tr className="border-b border-[var(--border)] text-[var(--text)]">
+                <th className="py-2 pr-3 font-black">Nome</th>
+                <th className="py-2 pr-3 font-black">Para quê</th>
+                <th className="py-2 pr-3 font-black">Duração</th>
+                <th className="py-2 font-black">Tipo</th>
+              </tr>
+            </thead>
+            <tbody className="[&_td]:border-b [&_td]:border-[var(--border)] [&_td]:py-2.5 [&_td]:pr-3 [&_td]:align-top">
+              <tr>
+                <td className="num font-bold text-[var(--text)]">pf_session</td>
+                <td>Manter você logado com segurança. É <strong>httpOnly</strong>: o código da página não consegue ler o token, o que protege contra roubo de sessão.</td>
+                <td>7 dias, renovado pelo uso</td>
+                <td>Essencial, próprio</td>
+              </tr>
+              <tr>
+                <td className="num font-bold text-[var(--text)]">pf_csrf</td>
+                <td>Proteger contra falsificação de requisições (CSRF): a página repete esse valor em um cabeçalho e o servidor confere se bate.</td>
+                <td>7 dias, renovado pelo uso</td>
+                <td>Essencial, próprio</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          Os dois são criados somente ao entrar ou criar a conta, valem só para
+          este site, usam <strong>SameSite=Lax</strong> e, em produção,
+          <strong> Secure</strong> (só via HTTPS). Ao sair da conta, eles são apagados.
+          Sem eles, não é possível manter o login — por isso são essenciais e não
+          dependem de consentimento para publicidade ou medição.
+        </p>
+      </Section>
+
+      <Section title="3. Armazenamento local (preferências no seu aparelho)">
+        <Bullets items={[
+          <><span className="num font-bold text-[var(--text)]">pf-hide-values</span> — lembra se você ligou o “olho de privacidade” que esconde os valores da tela.</>,
+          <><span className="num font-bold text-[var(--text)]">pf-alerts-dismissed</span> — lembra quais alertas do painel você já dispensou, para não mostrar de novo.</>,
+          <><span className="num font-bold text-[var(--text)]">painel-financeiro-token</span> — resíduo de versões antigas do site: se existir, é usado uma única vez para migrar sua sessão para o cookie protegido e depois é apagado do navegador.</>,
+        ]} />
+        <p>
+          Essas preferências ficam só no seu navegador/aparelho, não são enviadas
+          para terceiros e podem ser apagadas limpando os dados do site no navegador.
+        </p>
+      </Section>
+
+      <Section title="4. O que o site não usa">
+        <p>
+          <strong>Não há</strong> cookies de publicidade, remarketing, redes sociais,
+          medição de audiência (analytics) ou rastreamento entre sites instalados
+          por este site, e nenhum dado de navegação é vendido ou usado para montar
+          perfil de consumo. As estatísticas que o administrador vê são contagens
+          internas do próprio banco (contas, logins, lançamentos), sem ferramenta
+          externa de medição.
+        </p>
+        <p>
+          Atenção a dois pontos honestos: as <strong>fontes</strong> do site são
+          carregadas do Google Fonts, e essa requisição entrega dados técnicos
+          (como IP e navegador) ao Google, que pode usar cookies próprios conforme
+          a política dele; e <strong>links externos</strong> (perfil social, banner)
+          levam a sites que podem usar os cookies deles. Imagens de avisos e
+          banners, ao contrário, são copiadas para dentro do site justamente para
+          o seu navegador não falar com o site de origem.
+        </p>
+      </Section>
+
+      <Section title="5. Como controlar cookies e preferências">
+        <Bullets items={[
+          <>Sair da conta apaga os cookies de sessão deste site.</>,
+          <>Nas configurações do navegador você pode bloquear ou apagar cookies e dados de sites; bloquear os essenciais impede manter o login.</>,
+          <>Apagar os dados do site no navegador remove também as preferências locais (olho de privacidade e alertas dispensados voltam ao padrão).</>,
+          <>No aplicativo Android, os cookies são os do próprio app; limpar os dados do app ou desinstalá-lo os remove (seus dados financeiros ficam no servidor, não no aparelho).</>,
+        ]} />
+      </Section>
+
+      <Section title="6. Mudanças nesta política">
+        <p>
+          Se um cookie ou preferência nova for criada, ou algum deixar de ser
+          usado, esta página é atualizada com nova versão e a mudança entra no
+          resumo “O que mudou”, no topo. Se algum dia entrar cookie que não seja
+          essencial, ele só será ativado com o seu consentimento prévio, com opção
+          real de recusar sem perder o acesso ao essencial do site.
+        </p>
+      </Section>
+    </>
+  );
+}
+
+export function LegalPage({ kind }: { kind: LegalPageKind }) {
+  const isPrivacy = kind === "privacidade";
+  const title = isPrivacy ? "Política de Privacidade" : "Política de Cookies";
+  const version = isPrivacy ? PRIVACY_POLICY_VERSION : COOKIES_POLICY_VERSION;
+  const Icon = isPrivacy ? ShieldCheck : Cookie;
+  useEffect(() => {
+    document.title = `${title} · Painel Financeiro`;
+  }, [title]);
+  return (
+    <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
+      <main className="mx-auto w-full max-w-3xl px-4 py-8 sm:px-6 sm:py-12">
+        <a href="/" className="inline-flex min-h-11 items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-extrabold">
+          <ArrowLeft size={16} aria-hidden /> Voltar ao painel
+        </a>
+
+        <section className="hero-panel mt-5 overflow-hidden rounded-[calc(var(--radius)+8px)] px-6 py-7 shadow-lg">
+          <p className="inline-flex items-center gap-2 text-xs font-extrabold uppercase tracking-[0.16em] opacity-80">
+            <Wallet size={15} aria-hidden /> Painel Financeiro
+          </p>
+          <h1 className="mt-2 inline-flex items-center gap-2.5 text-3xl font-black leading-tight tracking-tight">
+            <Icon size={30} aria-hidden /> {title}
+          </h1>
+          <p className="mt-2 text-sm opacity-90">
+            Versão {version} · vigente desde {LEGAL_EFFECTIVE_DATE}.{" "}
+            {isPrivacy
+              ? "Como seus dados são coletados, usados, compartilhados e protegidos, conforme a LGPD."
+              : "Quais cookies e preferências o site usa — somente o essencial para funcionar."}
+          </p>
+        </section>
+
+        <ChangeSummary />
+
+        <article className="card mt-5 p-5 sm:p-7" aria-label={`${title} — texto completo`}>
+          {isPrivacy ? <PrivacyText /> : <CookiesText />}
+        </article>
+
+        <LegalFooter className="mt-8" />
+      </main>
+    </div>
+  );
+}

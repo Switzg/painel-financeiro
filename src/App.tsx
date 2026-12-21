@@ -18,6 +18,10 @@ import { api, type ApiResponse, type CaixinhaKind, type CaixinhaOut, type CardIn
 import { parseQuickEntry, type QuickEntryResult } from "./quickEntry";
 import qrcode from "qrcode-generator";
 import { ErrorCard, ErrorScreen, isKnownPath } from "./ErrorPage";
+import { LegalFooter, LegalPage, legalPageFromPath } from "./LegalPages";
+import {
+  COOKIES_POLICY_VERSION, PRIVACY_POLICY_VERSION,
+} from "../server/legal";
 import { richTextPlain, sanitizeRichHtml } from "../server/richText";
 
 // Limites dos campos, espelhando a validação do servidor (api/index.ts).
@@ -1084,6 +1088,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
           </>
         )}
         </div>
+        <LegalFooter className="mt-10" />
       </main>
 
       {/* Navegação inferior do celular: seções principais e botão
@@ -4315,6 +4320,7 @@ function AuthForm({ isFirstSetup, canRegister, onAuthed, intro }: {
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [acceptedLegal, setAcceptedLegal] = useState(false);
   const [error, setError] = useState("");
   // Segunda etapa do 2FA: desafio devolvido após e-mail+senha certos.
   const [challengeToken, setChallengeToken] = useState("");
@@ -4340,9 +4346,16 @@ function AuthForm({ isFirstSetup, canRegister, onAuthed, intro }: {
       if (mode === "register") {
         if (!name.trim()) throw new Error("Informe seu nome.");
         if (!username.trim()) throw new Error("Escolha um nickname (@).");
+        if (!acceptedLegal) {
+          throw new Error(
+            "Para criar a conta, aceite a Política de Privacidade e a Política de Cookies.");
+        }
         await api.register({
           name: name.trim(), username: username.trim(),
           email: email.trim(), password,
+          acceptedLegal: true,
+          privacyPolicyVersion: PRIVACY_POLICY_VERSION,
+          cookiesPolicyVersion: COOKIES_POLICY_VERSION,
         });
         return true;
       }
@@ -4392,6 +4405,10 @@ function AuthForm({ isFirstSetup, canRegister, onAuthed, intro }: {
     }
     if (mode === "register" && password.length < 10) {
       setError("A senha precisa de pelo menos 10 caracteres.");
+      return;
+    }
+    if (mode === "register" && !acceptedLegal) {
+      setError("Para criar a conta, aceite a Política de Privacidade e a Política de Cookies.");
       return;
     }
     setError("");
@@ -4512,6 +4529,29 @@ function AuthForm({ isFirstSetup, canRegister, onAuthed, intro }: {
           )}
           </>)}
 
+          {mode === "register" && !challengeToken && (
+            <label className="flex cursor-pointer items-start gap-3 rounded-xl bg-[var(--surface-alt)] px-4 py-3 text-sm font-semibold leading-relaxed">
+              <input type="checkbox" checked={acceptedLegal} required
+                onChange={(e) => setAcceptedLegal(e.target.checked)}
+                aria-label="Aceitar a Política de Privacidade e a Política de Cookies"
+                className="mt-0.5 h-5 w-5 shrink-0 accent-[#D97706]" />
+              <span>
+                Li e aceito a{" "}
+                <a href="/privacidade" target="_blank" rel="noopener noreferrer"
+                  className="font-extrabold text-[var(--brand)] underline underline-offset-2">
+                  Política de Privacidade
+                </a>{" "}
+                (v{PRIVACY_POLICY_VERSION}) e a{" "}
+                <a href="/cookies" target="_blank" rel="noopener noreferrer"
+                  className="font-extrabold text-[var(--brand)] underline underline-offset-2">
+                  Política de Cookies
+                </a>{" "}
+                (v{COOKIES_POLICY_VERSION}). O aceite, com data e versões, fica
+                registrado na minha conta.
+              </span>
+            </label>
+          )}
+
           {recovered && mode === "login" && !challengeToken && (
             <p role="status" className="rounded-lg bg-[var(--brand-soft)] px-3 py-2.5 text-sm font-bold text-[var(--brand)]">
               Senha redefinida. Entre com a nova senha.
@@ -4614,6 +4654,7 @@ function AuthScreen({ isFirstSetup, canRegister, onAuthed, maintenance = false, 
         <section className="card mt-4 p-5">
           <AuthForm isFirstSetup={isFirstSetup} canRegister={canRegister} onAuthed={onAuthed} />
         </section>
+        <LegalFooter className="mt-6" />
       </main>
     </div>
   );
@@ -12208,11 +12249,14 @@ export function App() {
   // mesma página para todo caminho fora de /api, então quem decide é o
   // cliente — mostra a página de erro 404 sem nem chamar a API.
   const unknownPath = !isKnownPath(window.location.pathname);
+  // Páginas legais públicas: legíveis sem login e sem chamar a API,
+  // inclusive com o site em manutenção ou registros fechados.
+  const legalPage = legalPageFromPath(window.location.pathname);
 
   const auth = useQuery({
     queryKey: ["auth", token],
     queryFn: () => api.getAuthState(token ? { token } : {}),
-    enabled: !unknownPath,
+    enabled: !unknownPath && !legalPage,
   });
 
   // Dashboard do mês atual em paralelo com a autenticação (antes ele só
@@ -12222,7 +12266,7 @@ export function App() {
   useQuery({
     queryKey: ["dashboard", token ? "auth" : "publico", initialMonth],
     queryFn: () => api.getDashboard(token ? { token, month: initialMonth } : { month: initialMonth }),
-    enabled: !unknownPath,
+    enabled: !unknownPath && !legalPage,
   });
 
   useEffect(() => {
@@ -12253,6 +12297,10 @@ export function App() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [auth.data?.user?.id]);
+
+  if (legalPage) {
+    return <LegalPage kind={legalPage} />;
+  }
 
   if (unknownPath) {
     return <ErrorScreen kind="nao-encontrado" />;
@@ -12309,6 +12357,7 @@ export function App() {
             className="mt-4 inline-flex items-center justify-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] py-3.5 text-sm font-black">
             <LogOut size={15} aria-hidden /> Sair
           </button>
+          <LegalFooter className="mt-6" />
         </main>
       </div>
     );
