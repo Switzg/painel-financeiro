@@ -1,6 +1,6 @@
 {
   "appId": "com.switzg.painelfinanceiro",
-  "appName": "Painel Financeiro",
+  "appName": "Meryw",
   "webDir": "www",
   "server": {
     "url": "https://painel-financeiro-ebon-five.vercel.app/",

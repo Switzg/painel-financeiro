@@ -1,0 +1,16 @@
+{
+	"appId": "com.switzg.painelfinanceiro",
+	"appName": "Meryw",
+	"webDir": "www",
+	"server": {
+		"url": "https://painel-financeiro-ebon-five.vercel.app/",
+		"cleartext": false,
+		"allowNavigation": [
+			"painel-financeiro-ebon-five.vercel.app"
+		]
+	},
+	"android": {
+		"allowMixedContent": false,
+		"backgroundColor": "#0b1f3a"
+	}
+}
