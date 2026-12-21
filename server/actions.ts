@@ -2459,7 +2459,8 @@ function newsOut(r: Record<string, unknown>) {
     summary: String(r.summary ?? ""), body: String(r.body),
     category: String(r.category ?? "geral"),
     imageUrl: r.image_url ? String(r.image_url) : null,
-    published: bool(r.published), featured: bool(r.featured),
+    published: bool(r.published), suspended: bool(r.suspended),
+    featured: bool(r.featured),
     views: num(r.views),
     authorId: numOrNull(r.author_id),
     authorName: r.author_name ? String(r.author_name) : null,
@@ -2474,7 +2475,7 @@ function bannerOut(r: Record<string, unknown>) {
     description: String(r.description ?? ""),
     imageUrl: r.image_url ? String(r.image_url) : null,
     linkUrl: r.link_url ? String(r.link_url) : null,
-    active: bool(r.active), sort: num(r.sort),
+    active: bool(r.active), suspended: bool(r.suspended), sort: num(r.sort),
     views: num(r.views), clicks: num(r.clicks),
     createdAt: new Date(num(r.created_at)).toISOString(),
     updatedAt: new Date(num(r.updated_at)).toISOString(),
@@ -7094,7 +7095,7 @@ export const actions: Record<string, Handler> = {
       const rows = await query(
         `SELECT n.*, u.name AS author_name FROM news n
          LEFT JOIN users u ON u.id = n.author_id
-         WHERE n.published = 1
+         WHERE n.published = 1 AND n.suspended = 0
          ORDER BY n.featured DESC, n.created_at DESC, n.id DESC LIMIT 100`,
         [], newsOut,
       );
@@ -7108,7 +7109,7 @@ export const actions: Record<string, Handler> = {
       const user = await requireUser(args.token);
       const rows = await query(
         `SELECT * FROM news
-         WHERE id = ? AND (published = 1 OR ? = 'admin')`,
+         WHERE id = ? AND ((published = 1 AND suspended = 0) OR ? = 'admin')`,
         [args.id, user.role], newsOut,
       );
       const item = rows[0];
@@ -7171,13 +7172,18 @@ export const actions: Record<string, Handler> = {
       const now = Date.now();
       let id: number;
       let wasPublished = false;
+      let isSuspended = false;
       if (args.id) {
         const existing = await queryOne(
-          "SELECT published FROM news WHERE id = ?", [args.id],
-          (r) => bool(r.published),
+          "SELECT published, suspended FROM news WHERE id = ?", [args.id],
+          (r) => ({ published: bool(r.published), suspended: bool(r.suspended) }),
         );
         if (existing === null) throw new Error("Notícia não encontrada.");
-        wasPublished = existing;
+        // Suspenso continua suspenso ao editar; só o menu Suspender/
+        // Reativar muda isso. "Publicado" para fins de aviso é o que
+        // o membro realmente via (publicado e não suspenso).
+        isSuspended = existing.suspended;
+        wasPublished = existing.published && !existing.suspended;
         await exec(
           `UPDATE news SET title = ?, summary = ?, body = ?, category = ?,
                   image_url = ?, published = ?, featured = ?, updated_at = ?
@@ -7202,7 +7208,7 @@ export const actions: Record<string, Handler> = {
       // Publicar (criar já publicada ou sair do rascunho) avisa quem
       // aceita notícias; editar uma já publicada não avisa de novo.
       let notified = 0;
-      if (args.published && !wasPublished) {
+      if (args.published && !isSuspended && !wasPublished) {
         notified = await notifyEveryoneExcept(admin.id, "news", {
           type: "news", title: "Nova notícia",
           message: summary || args.title,
@@ -7210,7 +7216,7 @@ export const actions: Record<string, Handler> = {
         });
       }
       await logAudit(admin, args.id ? "noticia_editada" : "noticia_criada",
-        `${args.title}${args.published ? " (publicada)" : " (rascunho)"}`, ctx);
+        `${args.title}${isSuspended ? " (suspensa)" : args.published ? " (publicada)" : " (rascunho)"}`, ctx);
       return { ok: true, id, notified, imageWarning };
     },
   ),
@@ -7233,6 +7239,30 @@ export const actions: Record<string, Handler> = {
     },
   ),
 
+  /* Suspender/reativar aviso sem excluir: suspenso some da lista e
+     da leitura dos membros (admin continua vendo na lista do admin),
+     mantendo publicado/destaque para voltar como estava. */
+  adminNewsSetSuspended: defineAction(
+    z.object({
+      token: tokenField, id: z.number().int().positive(),
+      suspended: z.boolean(),
+    }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      const rows = await query(
+        `UPDATE news SET suspended = ?, updated_at = ?
+         WHERE id = ? RETURNING title`,
+        [args.suspended ? 1 : 0, Date.now(), args.id],
+        (r) => String(r.title),
+      );
+      if (rows.length === 0) throw new Error("Notícia não encontrada.");
+      await logAudit(admin,
+        args.suspended ? "noticia_suspensa" : "noticia_reativada",
+        rows[0] ?? null, ctx);
+      return { ok: true, suspended: args.suspended };
+    },
+  ),
+
   /* ---------- Banners ---------- */
 
   bannersList: defineAction(
@@ -7240,7 +7270,7 @@ export const actions: Record<string, Handler> = {
     async (args) => {
       await requireUser(args.token);
       const rows = await query(
-        "SELECT * FROM banners WHERE active = 1 ORDER BY sort ASC, id ASC LIMIT 50",
+        "SELECT * FROM banners WHERE active = 1 AND suspended = 0 ORDER BY sort ASC, id ASC LIMIT 50",
         [], bannerOut,
       );
       return { banners: rows };
@@ -7255,7 +7285,7 @@ export const actions: Record<string, Handler> = {
     async (args) => {
       const user = await requireUser(args.token);
       const rows = await query(
-        "SELECT id FROM banners WHERE id = ? AND active = 1",
+        "SELECT id FROM banners WHERE id = ? AND active = 1 AND suspended = 0",
         [args.id], (r) => num(r.id),
       );
       if (rows.length === 0) throw new Error("Banner não encontrado.");
@@ -7344,6 +7374,29 @@ export const actions: Record<string, Handler> = {
       if (rows.length === 0) throw new Error("Banner não encontrado.");
       await logAudit(admin, "banner_excluido", rows[0] ?? null, ctx);
       return { ok: true };
+    },
+  ),
+
+  /* Suspender/reativar banner sem excluir: suspenso sai da faixa do
+     painel e não conta view/clique, mantendo ativo/ordem. */
+  adminBannerSetSuspended: defineAction(
+    z.object({
+      token: tokenField, id: z.number().int().positive(),
+      suspended: z.boolean(),
+    }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      const rows = await query(
+        `UPDATE banners SET suspended = ?, updated_at = ?
+         WHERE id = ? RETURNING title`,
+        [args.suspended ? 1 : 0, Date.now(), args.id],
+        (r) => String(r.title),
+      );
+      if (rows.length === 0) throw new Error("Banner não encontrado.");
+      await logAudit(admin,
+        args.suspended ? "banner_suspenso" : "banner_reativado",
+        rows[0] ?? null, ctx);
+      return { ok: true, suspended: args.suspended };
     },
   ),
 

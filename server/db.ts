@@ -325,6 +325,7 @@ const SCHEMA_STATEMENTS = [
     description TEXT NOT NULL DEFAULT '',
     base_priority TEXT NOT NULL DEFAULT 'media',
     active INTEGER NOT NULL DEFAULT 1,
+    suspended INTEGER NOT NULL DEFAULT 0,
     sort INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
@@ -389,6 +390,7 @@ const SCHEMA_STATEMENTS = [
     category TEXT NOT NULL DEFAULT 'geral',
     image_url TEXT,
     published INTEGER NOT NULL DEFAULT 0,
+    suspended INTEGER NOT NULL DEFAULT 0,
     featured INTEGER NOT NULL DEFAULT 0,
     views INTEGER NOT NULL DEFAULT 0,
     author_id INTEGER REFERENCES users(id),
@@ -533,6 +535,10 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   // Selo de verificado + links sociais do perfil (schema v10).
   { table: "users", column: "verified", definition: "INTEGER NOT NULL DEFAULT 0" },
   { table: "users", column: "social_links", definition: "TEXT" },
+  // Suspensão de conteúdo (schema v13): aviso publicado/banner ativo
+  // pode ficar suspenso (inativo, some para os membros sem excluir).
+  { table: "news", column: "suspended", definition: "INTEGER NOT NULL DEFAULT 0" },
+  { table: "banners", column: "suspended", definition: "INTEGER NOT NULL DEFAULT 0" },
 ];
 
 async function addMissingColumns() {
@@ -678,7 +684,7 @@ async function finishSchemaSetup() {
 // maior parte do atraso ao abrir o painel. Com o marcador, a instância
 // fria faz 1 consulta e segue. Ao mudar o schema, suba a versão do
 // marcador para a preparação completa rodar de novo uma vez.
-const SCHEMA_MARKER = "schema_ready_v12";
+const SCHEMA_MARKER = "schema_ready_v13";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {
