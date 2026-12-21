@@ -353,7 +353,7 @@ type AdminSection = "visao" | "usuarios" | "financeiro" | "comercio" | "tickets"
    tela só). Seção sem subs continua botão direto. */
 type AdminSubItem = { value: string; label: string; hint: string; Icon: typeof Gauge };
 type AdminMenuItem = {
-  value: AdminSection; label: string; Icon: typeof Gauge; subs?: AdminSubItem[];
+  value: AdminSection; label: string; shortLabel?: string; Icon: typeof Gauge; subs?: AdminSubItem[];
 };
 const ADMIN_SECTIONS: AdminMenuItem[] = [
   { value: "visao", Icon: Gauge, label: "Visão geral", subs: [
@@ -365,7 +365,7 @@ const ADMIN_SECTIONS: AdminMenuItem[] = [
     { value: "assinaturas", label: "Assinaturas", hint: "Paga, atrasada ou gratuita", Icon: Crown },
     { value: "pagamentos", label: "Pagamentos", hint: "Histórico de pagamentos registrados", Icon: CreditCard },
   ] },
-  { value: "comercio", Icon: Crown, label: "Planos e licenças", subs: [
+  { value: "comercio", Icon: Crown, label: "Planos e licenças", shortLabel: "Planos", subs: [
     { value: "planos", label: "Planos", hint: "Preços, recursos e prioridade", Icon: Crown },
     { value: "cupons", label: "Cupons", hint: "Descontos e validade", Icon: Tag },
     { value: "licencas", label: "Licenças VIP", hint: "Gerar, buscar e revogar chaves", Icon: KeyRound },
@@ -374,7 +374,7 @@ const ADMIN_SECTIONS: AdminMenuItem[] = [
     { value: "fila", label: "Fila de tickets", hint: "Assumir, responder e fechar", Icon: Ticket },
     { value: "categorias", label: "Categorias", hint: "Categorias e prioridade base", Icon: ListOrdered },
   ] },
-  { value: "conteudo", Icon: Newspaper, label: "Avisos e banners", subs: [
+  { value: "conteudo", Icon: Newspaper, label: "Avisos e banners", shortLabel: "Avisos", subs: [
     { value: "avisos", label: "Avisos", hint: "Novidades para os membros", Icon: Newspaper },
     { value: "banners", label: "Banners", hint: "Faixa no topo do painel", Icon: ImageIcon },
   ] },
@@ -383,7 +383,7 @@ const ADMIN_SECTIONS: AdminMenuItem[] = [
   /* Configurações do SITE (não da conta: senha, 2FA, sessões e
      passkey ficam em Configurações da conta, para todos, sem
      duplicar aqui). */
-  { value: "configuracoes", Icon: SlidersHorizontal, label: "Configurações do site", subs: [
+  { value: "configuracoes", Icon: SlidersHorizontal, label: "Configurações do site", shortLabel: "Configurações", subs: [
     { value: "geral", label: "Geral", hint: "Nome, descrição, mensagens e limites", Icon: SlidersHorizontal },
     { value: "registros", label: "Registros e acessos", hint: "Novos registros e limite de contas", Icon: UserPlus },
     { value: "manutencao", label: "Modo manutenção", hint: "Bloqueia todos, menos o admin", Icon: Wrench },
@@ -394,15 +394,20 @@ const ADMIN_SECTIONS: AdminMenuItem[] = [
 const adminDefaultSub = (section: AdminSection): string =>
   ADMIN_SECTIONS.find((i) => i.value === section)?.subs?.[0]?.value ?? "";
 
-/* Item do menu admin: com subs, abre dropdown próprio (portal no
-   body, ancorado ao botão, navy/âmbar) para escolher a tela; sem
-   subs, navega direto. No celular a lista é limitada à largura da
-   tela e o menu rola na horizontal sem cortar o dropdown. */
+/* Item do menu admin: só o ícone, para nenhuma seção ficar
+   escondida/cortada (ex.: "Configurações do site" no fim da fila).
+   O nome aparece expandido no item selecionado e como tooltip
+   suave ao passar o mouse/focar nos demais. Com subs, o clique
+   abre dropdown próprio (portal no body, ancorado ao botão,
+   navy/âmbar) para escolher a tela; sem subs, navega direto. No
+   celular os ícones dividem a largura (todos cabem) e o
+   selecionado ganha espaço extra para mostrar o nome. */
 function AdminMenuButton({ item, section, sub, onSection }: {
   item: AdminMenuItem; section: AdminSection; sub: string;
   onSection: (s: AdminSection, sub?: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [tip, setTip] = useState<{ top: number; left: number } | null>(null);
   const [pos, setPos] = useState<{ top?: number; bottom?: number; left: number; width: number; maxHeight: number } | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -410,7 +415,27 @@ function AdminMenuButton({ item, section, sub, onSection }: {
   const listId = useId();
   const active = section === item.value;
   const close = () => setOpen(false);
+  const showTip = () => {
+    if (active || open) return;
+    const rect = buttonRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const estWidth = item.label.length * 7.5 + 28;
+    setTip({ top: rect.bottom + 8,
+      left: Math.min(Math.max(rect.left + rect.width / 2 - estWidth / 2, 8),
+        Math.max(8, window.innerWidth - estWidth - 8)) });
+  };
+  const hideTip = () => setTip(null);
+  useEffect(() => {
+    if (!tip) return;
+    window.addEventListener("resize", hideTip);
+    window.addEventListener("scroll", hideTip, true);
+    return () => {
+      window.removeEventListener("resize", hideTip);
+      window.removeEventListener("scroll", hideTip, true);
+    };
+  }, [tip]);
   const toggle = () => {
+    hideTip();
     if (!item.subs) { onSection(item.value); return; }
     if (open) { close(); return; }
     const rect = buttonRef.current?.getBoundingClientRect();
@@ -441,23 +466,42 @@ function AdminMenuButton({ item, section, sub, onSection }: {
   }, [open]);
   const { Icon } = item;
   const currentSub = active ? item.subs?.find((x) => x.value === sub) : undefined;
+  const expanded = active || open;
   return (
-    <div ref={rootRef} className="relative shrink-0">
+    <div ref={rootRef}
+      className={`relative min-w-0 transition-[flex-grow] duration-300 ease-out ${expanded ? "flex-[4] sm:flex-none" : "flex-1 sm:flex-none"}`}>
       <button ref={buttonRef} type="button" onClick={toggle} aria-pressed={active}
         aria-haspopup={item.subs ? "menu" : undefined}
         aria-expanded={item.subs ? open : undefined}
         aria-controls={item.subs ? listId : undefined}
-        title={currentSub ? `${item.label} · ${currentSub.label}` : item.label}
-        className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-2 ${active ? "border-transparent bg-[var(--accent)] text-[var(--on-accent)]" : "border-[var(--border)] bg-[var(--surface)] text-[var(--dim)] hover:border-[var(--brand)] hover:text-[var(--text)]"}`}>
-        <Icon size={16} aria-hidden /> {item.label}
-        {currentSub && (
-          <span className="font-extrabold opacity-80">· {currentSub.label}</span>
-        )}
-        {item.subs && (
+        aria-label={currentSub ? `${item.label} · ${currentSub.label}` : item.label}
+        onPointerEnter={(e) => { if (e.pointerType === "mouse") showTip(); }}
+        onPointerLeave={hideTip}
+        onFocus={showTip} onBlur={hideTip}
+        className={`relative flex h-11 w-full items-center justify-center rounded-full border px-1 text-[13px] transition-[background-color,border-color,color,padding] duration-300 sm:text-sm ${expanded ? "sm:w-auto sm:px-3.5" : "sm:w-11 sm:px-0"} ${active ? "border-transparent bg-[var(--accent)] text-[var(--on-accent)]" : "border-[var(--border)] bg-[var(--surface)] text-[var(--dim)] hover:border-[var(--brand)] hover:text-[var(--text)]"}`}>
+        <Icon size={18} aria-hidden className="h-4 w-4 shrink-0 sm:h-[18px] sm:w-[18px]" />
+        <span aria-hidden
+          className={`overflow-hidden text-ellipsis whitespace-nowrap transition-[max-width,opacity,margin] duration-300 ease-out ${expanded ? "ml-1.5 max-w-[11rem] opacity-100 sm:max-w-[16rem]" : "ml-0 max-w-0 opacity-0"}`}>
+          <span className="sm:hidden">{item.shortLabel ?? item.label}</span>
+          <span className="hidden sm:inline">{item.label}</span>
+          {currentSub && (
+            <span className="hidden font-extrabold opacity-80 sm:inline"> · {currentSub.label}</span>
+          )}
+        </span>
+        {item.subs && expanded && (
           <ChevronDown size={14} aria-hidden
-            className={`transition-transform duration-200 ${open ? "rotate-180" : ""}`} />
+            className={`ml-1 hidden shrink-0 transition-transform duration-200 sm:block ${open ? "rotate-180" : ""}`} />
+        )}
+        {item.subs && !expanded && (
+          <span aria-hidden className="absolute bottom-1 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full bg-current opacity-50" />
         )}
       </button>
+      {tip && !expanded && createPortal(
+        <div role="tooltip"
+          className="dropdown-pop pointer-events-none fixed z-[70] whitespace-nowrap rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-extrabold text-[var(--text)] shadow-2xl shadow-black/25"
+          style={{ top: tip.top, left: tip.left }}>
+          {item.label}
+        </div>, document.body)}
       {open && pos && item.subs && createPortal(
         <div ref={listRef} id={listId} role="menu" aria-label={`Subitens de ${item.label}`}
           className="dropdown-pop fixed z-[70] overflow-y-auto overscroll-contain rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-2xl shadow-black/25"
@@ -509,7 +553,7 @@ function AdminHeader({ section, sub, onSection, onExit, userName, bell }: {
           </button>
         </div>
         <nav aria-label="Seções da administração"
-          className="mt-3 flex gap-1 overflow-x-auto pb-3 text-sm font-bold [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          className="mt-3 flex gap-0.5 pb-3 text-sm font-bold sm:flex-wrap sm:gap-1.5">
           {ADMIN_SECTIONS.map((item) => (
             <AdminMenuButton key={item.value} item={item}
               section={section} sub={sub} onSection={onSection} />
