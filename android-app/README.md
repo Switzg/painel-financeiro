@@ -1,4 +1,4 @@
-# Painel Financeiro — app Android (APK)
+# Meryw — app Android (APK)
 
 APK instalável **fora da Play Store**, sem conta de desenvolvedor e sem custo.
 É uma casca leve (Capacitor) que abre o site publicado
@@ -19,11 +19,11 @@ login, 2FA, passkey e dados do site.
 
 ## Instalar no celular
 
-1. Baixe o `painel-financeiro.apk` (release do GitHub ou arquivo recebido).
+1. Baixe o `meryw.apk` (release do GitHub ou arquivo recebido).
 2. Abra o arquivo no Android.
 3. Quando o sistema pedir, permita **instalar aplicativos desta fonte**
    (é o aviso normal para APK fora da Play Store).
-4. Confirme a instalação e abra o **Painel Financeiro**.
+4. Confirme a instalação e abra o **Meryw**.
 5. Faça login normalmente. Se já usava o site no navegador do celular, é um
    login novo dentro do app (o cookie de sessão é do app).
 
@@ -35,13 +35,22 @@ continuam no servidor, nada se perde.
 - **Precisa de internet:** o conteúdo vem do site; sem conexão, o app mostra
   uma tela de aviso com botão para tentar de novo. Não há modo offline com os
   dados (o site também não guarda os lançamentos no aparelho).
-- **Assinatura de depuração:** o APK é assinado com a chave de depuração
-  gerada na compilação (padrão para instalação manual). O Android pode mostrar
-  avisos do Play Protect; é esperado fora da Play Store. Como cada compilação
-  no Actions gera uma chave nova, instalar um APK novo por cima pode exigir
-  desinstalar o anterior antes (os dados ficam no servidor, então é só entrar
-  de novo). Para atualizações por cima sem desinstalar, seria preciso uma
-  chave de assinatura própria guardada como segredo do repositório.
+- **Assinatura estável:** o APK é assinado com uma chave própria guardada
+  nos secrets do GitHub Actions (`MERYW_KEYSTORE_BASE64`,
+  `MERYW_KEYSTORE_PASSWORD`, `MERYW_KEY_ALIAS`, `MERYW_KEY_PASSWORD`) —
+  nunca no repositório. O `versionCode` é o número da execução do workflow
+  (o mesmo da release `apk-N`) e o `versionName` é `1.N`, então cada APK
+  novo instala por cima do anterior. O Android pode mostrar avisos do
+  Play Protect; é esperado fora da Play Store. Exceção única: quem tinha
+  um APK antigo, assinado com chave de depuração descartável (anterior à
+  assinatura estável), precisa desinstalar esse uma vez antes de instalar
+  o primeiro APK novo — os dados ficam no servidor, é só entrar de novo.
+  Sem os secrets configurados, o workflow falha de propósito em vez de
+  gerar um APK com chave descartável.
+- **Verificar atualização:** dentro do app (e no site), em *Mais ações →
+  Verificar atualização do app*, dá para consultar manualmente a última
+  release e baixar o APK novo quando houver. A consulta só acontece ao
+  tocar no botão.
 - **Passkey:** é amarrada ao domínio do site; dentro do app, o login com
   passkey depende do suporte da WebView do aparelho. Senha + 2FA funcionam
   sempre.
