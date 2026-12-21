@@ -382,14 +382,9 @@ const ADMIN_SECTIONS: AdminMenuItem[] = [
   { value: "console", Icon: Terminal, label: "Console" },
   /* Configurações do SITE (não da conta: senha, 2FA, sessões e
      passkey ficam em Configurações da conta, para todos, sem
-     duplicar aqui). */
-  { value: "configuracoes", Icon: SlidersHorizontal, label: "Configurações do site", shortLabel: "Configurações", subs: [
-    { value: "geral", label: "Geral", hint: "Nome, descrição, mensagens e limites", Icon: SlidersHorizontal },
-    { value: "registros", label: "Registros e acessos", hint: "Novos registros e limite de contas", Icon: UserPlus },
-    { value: "manutencao", label: "Modo manutenção", hint: "Bloqueia todos, menos o admin", Icon: Wrench },
-    { value: "visao-publica", label: "Visão pública", hint: "Visitante sem login e máscara", Icon: Eye },
-    { value: "backup", label: "Backup", hint: "Backup automático no OneDrive", Icon: Cloud },
-  ] },
+     duplicar aqui). Botão direto, sem dropdown: página única com
+     Geral, Registros, Manutenção, Visão pública e Backup juntos. */
+  { value: "configuracoes", Icon: SlidersHorizontal, label: "Configurações do site", shortLabel: "Configurações" },
 ];
 const adminDefaultSub = (section: AdminSection): string =>
   ADMIN_SECTIONS.find((i) => i.value === section)?.subs?.[0]?.value ?? "";
@@ -724,7 +719,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
     removeUrlParam("onedrive");
     if (param === "conectado") {
       showNotice("OneDrive conectado. Defina a senha de backup para ativar.");
-      if (user?.role === "admin") { goAdmin("configuracoes", "backup"); setView("admin"); }
+      if (user?.role === "admin") { goAdmin("configuracoes"); setView("admin"); }
     } else {
       showNotice("Não foi possível conectar o OneDrive. Tente de novo no painel admin.");
     }
@@ -11962,7 +11957,7 @@ function AdminPanel({ section, sub, onSub, showNotice, initialTicketId = null }:
 
   return (
     <div className="space-y-6">
-      {section === "configuracoes" && sub === "registros" && (
+      {section === "configuracoes" && (
       <section aria-label="Registros e acessos" className="card min-w-0 p-4 sm:p-5">
         <div className="flex items-center gap-2">
           <ShieldCheck size={18} className="text-[var(--brand)]" />
@@ -12008,7 +12003,7 @@ function AdminPanel({ section, sub, onSub, showNotice, initialTicketId = null }:
       </section>
       )}
 
-      {section === "configuracoes" && sub === "manutencao" && (
+      {section === "configuracoes" && (
       <section aria-label="Modo manutenção" className="card min-w-0 p-4 sm:p-5">
         <div className="flex items-center gap-2">
           <Wrench size={18} className="text-[var(--brand)]" />
@@ -12017,7 +12012,7 @@ function AdminPanel({ section, sub, onSub, showNotice, initialTicketId = null }:
         <p className="mt-1 text-sm text-[var(--dim)]">
           Ligue durante ajustes: só você (admin) continua usando o painel;
           os demais veem a tela de manutenção com a mensagem configurada
-          em Configurações do site → Geral.
+          na seção Geral desta mesma página.
         </p>
         <label className="mt-4 flex w-full max-w-full cursor-pointer items-center gap-3 rounded-xl bg-[var(--surface-alt)] px-4 py-3">
           <input type="checkbox" checked={data.maintenanceEnabled}
@@ -12039,7 +12034,7 @@ function AdminPanel({ section, sub, onSub, showNotice, initialTicketId = null }:
       </section>
       )}
 
-      {section === "configuracoes" && sub === "geral" && (
+      {section === "configuracoes" && (
         <SiteSettingsSection site={data.site} showNotice={showNotice} />
       )}
 
@@ -12112,7 +12107,7 @@ function AdminPanel({ section, sub, onSub, showNotice, initialTicketId = null }:
       </section>
       )}
 
-      {section === "configuracoes" && sub === "visao-publica" && (
+      {section === "configuracoes" && (
       <section aria-label="Visão pública" className="card min-w-0 p-4 sm:p-5">
         <div className="flex items-center gap-2">
           <Eye size={18} className="text-[var(--brand)]" />
@@ -12154,7 +12149,7 @@ function AdminPanel({ section, sub, onSub, showNotice, initialTicketId = null }:
       </section>
       )}
 
-      {section === "configuracoes" && sub === "backup" && (
+      {section === "configuracoes" && (
         <BackupSection showNotice={showNotice} />
       )}
 
