@@ -12,7 +12,7 @@ import {
   runBackup, setBackupPassword, startOneDriveConnect,
 } from "./backup.js";
 
-// Ações do Painel Financeiro (mesma semântica da versão original):
+// Ações do Meryw (antes Painel Financeiro) (mesma semântica da versão original):
 // - primeira conta registrada vira admin e assume lançamentos sem dono;
 // - limite padrão de 01 conta, registros fechados, admin libera;
 // - visualização pública somente leitura: sem login, getDashboard devolve
@@ -759,7 +759,7 @@ type SiteSettings = {
   supportNotice: string; maxOpenTickets: number;
 };
 const SITE_DEFAULTS: SiteSettings = {
-  siteName: "Painel Financeiro",
+  siteName: "Meryw",
   siteDescription: "Suas finanças, só suas.",
   maintenanceMessage: "Estamos fazendo ajustes no painel. Seus dados estão guardados — tente de novo daqui a pouco.",
   supportNotice: "Fale com o administrador por ticket: dúvida, problema ou sugestão.",
@@ -3021,10 +3021,10 @@ export const actions: Record<string, Handler> = {
         "UPDATE users SET totp_pending_secret = ?, totp_pending_expires_at = ? WHERE id = ?",
         [secret, expiresAt, user.id],
       );
-      const label = encodeURIComponent(`Painel Financeiro:${user.email}`);
+      const label = encodeURIComponent(`Meryw:${user.email}`);
       const otpauthUrl =
         `otpauth://totp/${label}?secret=${secret}` +
-        `&issuer=${encodeURIComponent("Painel Financeiro")}` +
+        `&issuer=${encodeURIComponent("Meryw")}` +
         `&algorithm=SHA1&digits=6&period=${TOTP_PERIOD_S}`;
       return { secret: groupSecret(secret), otpauthUrl, expiresAt: new Date(expiresAt).toISOString() };
     },
