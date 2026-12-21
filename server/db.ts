@@ -674,6 +674,9 @@ async function finishSchemaSetup() {
         args: [now, now],
       },
       // Prioridade de suporte dos planos padrão já existentes.
+      // Rebranding 2026-12-21: Painel Financeiro virou Meryw. Só o
+      // nome padrão antigo é trocado; nome personalizado pelo admin fica.
+      "UPDATE app_settings SET value = 'Meryw' WHERE key = 'site_name' AND trim(value) = 'Painel Financeiro'",
       "UPDATE plans SET support_priority = 'media' WHERE lower(name) = 'pro' AND support_priority = 'baixa'",
       "UPDATE plans SET support_priority = 'alta' WHERE lower(name) = 'business' AND support_priority = 'baixa'",
       // Contadores antigos contavam cada recarregamento; a partir da
@@ -694,7 +697,7 @@ async function finishSchemaSetup() {
 // maior parte do atraso ao abrir o painel. Com o marcador, a instância
 // fria faz 1 consulta e segue. Ao mudar o schema, suba a versão do
 // marcador para a preparação completa rodar de novo uma vez.
-const SCHEMA_MARKER = "schema_ready_v14";
+const SCHEMA_MARKER = "schema_ready_v15";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {
