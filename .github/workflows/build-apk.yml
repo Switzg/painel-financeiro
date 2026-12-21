@@ -5,6 +5,20 @@ name: Compilar APK Android
 # workflow só precisa rodar quando a casca muda (android-app/) — as
 # atualizações do site chegam ao celular sem APK novo.
 # Gratuito: usa os minutos do GitHub Actions do repositório público.
+#
+# Assinatura estável (obrigatória): sem ela, cada build gerava uma
+# chave debug nova e o Android recusava instalar por cima
+# ("App não instalado"). Secrets necessários no repositório
+# (Settings → Secrets and variables → Actions):
+#   MERYW_KEYSTORE_BASE64    keystore (.jks/.keystore) em base64
+#   MERYW_KEYSTORE_PASSWORD  senha do keystore
+#   MERYW_KEY_ALIAS          alias da chave
+#   MERYW_KEY_PASSWORD       senha da chave
+# O keystore nunca vai para o repositório; ele é decodificado num
+# arquivo temporário do runner e apagado ao fim da execução.
+# ATENÇÃO: a primeira instalação com a chave nova ainda exige
+# desinstalar o APK antigo (assinado com chave debug descartável);
+# daí em diante, cada APK novo instala por cima do anterior.
 
 on:
   workflow_dispatch:
@@ -23,6 +37,13 @@ jobs:
     defaults:
       run:
         working-directory: android-app
+    env:
+      # versionCode sempre crescente (= número da execução, o mesmo do
+      # nome da release apk-N) e versionName correspondente, para o
+      # Android aceitar a atualização por cima e o app poder comparar
+      # a versão instalada com a última release.
+      MERYW_VERSION_CODE: ${{ github.run_number }}
+      MERYW_VERSION_NAME: 1.${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
 
@@ -40,17 +61,36 @@ jobs:
       # O runner ubuntu-latest já traz o Android SDK instalado;
       # o setup-android falhava ao procurar o pacote 'tools'.
 
+      - name: Preparar a chave de assinatura estável
+        env:
+          MERYW_KEYSTORE_BASE64: ${{ secrets.MERYW_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$MERYW_KEYSTORE_BASE64" ]; then
+            echo "::error::Secret MERYW_KEYSTORE_BASE64 ausente. Configure MERYW_KEYSTORE_BASE64, MERYW_KEYSTORE_PASSWORD, MERYW_KEY_ALIAS e MERYW_KEY_PASSWORD nos secrets do repositório; sem a chave estável o APK novo não instala por cima do anterior."
+            exit 1
+          fi
+          printf '%s' "$MERYW_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/meryw-release.keystore"
+          echo "MERYW_KEYSTORE_PATH=$RUNNER_TEMP/meryw-release.keystore" >> "$GITHUB_ENV"
+
       - name: Instalar dependências e sincronizar o Capacitor
         run: |
           npm ci
           npx cap sync android
 
-      - name: Compilar APK (assinado com a chave de depuração, instalável manualmente)
+      - name: Compilar APK (release, assinado com a chave estável)
         working-directory: android-app/android
-        run: bash gradlew assembleDebug --stacktrace
+        env:
+          MERYW_KEYSTORE_PASSWORD: ${{ secrets.MERYW_KEYSTORE_PASSWORD }}
+          MERYW_KEY_ALIAS: ${{ secrets.MERYW_KEY_ALIAS }}
+          MERYW_KEY_PASSWORD: ${{ secrets.MERYW_KEY_PASSWORD }}
+        run: bash gradlew assembleRelease --stacktrace
 
       - name: Renomear o APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk meryw.apk
+        run: cp android/app/build/outputs/apk/release/app-release.apk meryw.apk
+
+      - name: Apagar o keystore temporário
+        if: always()
+        run: rm -f "$RUNNER_TEMP/meryw-release.keystore"
 
       - name: Publicar o APK como artifact da execução
         uses: actions/upload-artifact@v4
@@ -66,4 +106,4 @@ jobs:
         run: |
           gh release create "apk-${{ github.run_number }}" meryw.apk \
             --title "Meryw — APK ${{ github.run_number }}" \
-            --notes "APK instalável fora da Play Store. O app carrega o site publicado, então as atualizações do painel chegam sem reinstalar. Instalação: baixe o arquivo, abra no Android e permita instalar desta fonte quando o sistema pedir."
+            --notes "APK instalável fora da Play Store (versão 1.${{ github.run_number }}). O app carrega o site publicado, então as atualizações do painel chegam sem reinstalar. Instalação: baixe o arquivo, abra no Android e permita instalar desta fonte quando o sistema pedir. Se o Android recusar instalar por cima de uma versão muito antiga (anterior à assinatura estável), desinstale o app antigo uma única vez e instale este — os dados ficam no servidor."
