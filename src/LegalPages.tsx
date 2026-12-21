@@ -1,5 +1,6 @@
 import { useEffect, type ReactNode } from "react";
-import { ArrowLeft, Cookie, ShieldCheck, Wallet } from "lucide-react";
+import { ArrowLeft, Cookie, ShieldCheck } from "lucide-react";
+import { BrandLogo, BrandName } from "./Brand";
 import {
   COOKIES_POLICY_VERSION,
   LEGAL_CHANGELOG,
@@ -27,12 +28,15 @@ export function legalPageFromPath(pathname: string): LegalPageKind | null {
 export function LegalFooter({ className = "" }: { className?: string }) {
   return (
     <footer className={`border-t border-[var(--border)] pt-4 text-center text-xs font-semibold text-[var(--dim)] ${className}`}>
-      <nav aria-label="Documentos legais" className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
-        <a href="/privacidade" className="inline-flex min-h-11 items-center gap-1.5 font-extrabold text-[var(--brand)] underline-offset-2 hover:underline">
-          <ShieldCheck size={14} aria-hidden /> Política de Privacidade
+      <p className="mb-2 flex items-center justify-center gap-2 text-sm font-black text-[var(--text)]">
+        <BrandLogo size={24} /> Meryw
+      </p>
+      <nav aria-label="Documentos legais" className="mx-auto flex w-full max-w-full flex-col items-stretch justify-center gap-2 px-2 min-[480px]:flex-row min-[480px]:flex-wrap min-[480px]:items-center min-[480px]:gap-x-4">
+        <a href="/privacidade" className="mx-auto inline-flex min-h-11 w-full max-w-[20rem] min-w-0 items-center justify-center gap-1.5 px-3 text-center font-extrabold leading-tight text-[var(--brand)] underline-offset-2 hover:underline min-[480px]:w-auto">
+          <ShieldCheck size={14} aria-hidden className="shrink-0" /> <span className="min-w-0">Política de Privacidade</span>
         </a>
-        <a href="/cookies" className="inline-flex min-h-11 items-center gap-1.5 font-extrabold text-[var(--brand)] underline-offset-2 hover:underline">
-          <Cookie size={14} aria-hidden /> Política de Cookies
+        <a href="/cookies" className="mx-auto inline-flex min-h-11 w-full max-w-[20rem] min-w-0 items-center justify-center gap-1.5 px-3 text-center font-extrabold leading-tight text-[var(--brand)] underline-offset-2 hover:underline min-[480px]:w-auto">
+          <Cookie size={14} aria-hidden className="shrink-0" /> <span className="min-w-0">Política de Cookies</span>
         </a>
       </nav>
       <p className="mt-1">
@@ -87,7 +91,7 @@ function PrivacyText() {
       <Section title="1. Quem é o responsável pelos seus dados">
         <p>
           O <strong>controlador</strong> dos dados pessoais tratados neste site é o
-          <strong> administrador do Painel Financeiro</strong> (a pessoa que mantém o
+          <strong> administrador do Meryw</strong> (a pessoa que mantém o
           site e libera os acessos). É ele quem decide por que e como os dados são
           usados, nos limites descritos aqui, e quem responde pelos pedidos feitos
           com base na Lei Geral de Proteção de Dados Pessoais (LGPD, Lei nº 13.709/2018).
@@ -105,7 +109,7 @@ function PrivacyText() {
 
       <Section title="2. O que o site coleta e por quê">
         <p>
-          O Painel Financeiro só coleta o que é necessário para a conta funcionar,
+          O Meryw só coleta o que é necessário para a conta funcionar,
           para você organizar suas finanças e para manter o site seguro. Não há
           venda de dados, publicidade direcionada nem rastreamento de navegação
           para fins de marketing.
@@ -371,7 +375,7 @@ export function LegalPage({ kind }: { kind: LegalPageKind }) {
   const version = isPrivacy ? PRIVACY_POLICY_VERSION : COOKIES_POLICY_VERSION;
   const Icon = isPrivacy ? ShieldCheck : Cookie;
   useEffect(() => {
-    document.title = `${title} · Painel Financeiro`;
+    document.title = `${title} · Meryw`;
   }, [title]);
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
@@ -381,9 +385,7 @@ export function LegalPage({ kind }: { kind: LegalPageKind }) {
         </a>
 
         <section className="hero-panel mt-5 overflow-hidden rounded-[calc(var(--radius)+8px)] px-6 py-7 shadow-lg">
-          <p className="inline-flex items-center gap-2 text-xs font-extrabold uppercase tracking-[0.16em] opacity-80">
-            <Wallet size={15} aria-hidden /> Painel Financeiro
-          </p>
+          <BrandName size={44} />
           <h1 className="mt-2 inline-flex items-center gap-2.5 text-3xl font-black leading-tight tracking-tight">
             <Icon size={30} aria-hidden /> {title}
           </h1>
