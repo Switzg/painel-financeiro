@@ -354,12 +354,12 @@ type AdminSection = "visao" | "usuarios" | "financeiro" | "comercio" | "tickets"
 type AdminSubItem = { value: string; label: string; hint: string; Icon: typeof Gauge };
 type AdminMenuItem = {
   value: AdminSection; label: string; shortLabel?: string; Icon: typeof Gauge; subs?: AdminSubItem[];
+  /* Nome sempre visível e botão direto, sem dropdown (Visão geral,
+     como era antes, a pedido do Gustavo). */
+  alwaysLabel?: boolean;
 };
 const ADMIN_SECTIONS: AdminMenuItem[] = [
-  { value: "visao", Icon: Gauge, label: "Visão geral", subs: [
-    { value: "comunicado", label: "Comunicado", hint: "Mensagem para todos os membros", Icon: Megaphone },
-    { value: "estatisticas", label: "Estatísticas", hint: "Uso do painel e atividade", Icon: BarChart3 },
-  ] },
+  { value: "visao", Icon: Gauge, label: "Visão geral", alwaysLabel: true },
   { value: "usuarios", Icon: Users, label: "Usuários" },
   { value: "financeiro", Icon: Wallet, label: "Financeiro", subs: [
     { value: "assinaturas", label: "Assinaturas", hint: "Paga, atrasada ou gratuita", Icon: Crown },
@@ -416,7 +416,7 @@ function AdminMenuButton({ item, section, sub, onSection }: {
   const active = section === item.value;
   const close = () => setOpen(false);
   const showTip = () => {
-    if (active || open) return;
+    if (active || open || item.alwaysLabel) return;
     const rect = buttonRef.current?.getBoundingClientRect();
     if (!rect) return;
     const estWidth = item.label.length * 7.5 + 28;
@@ -466,10 +466,10 @@ function AdminMenuButton({ item, section, sub, onSection }: {
   }, [open]);
   const { Icon } = item;
   const currentSub = active ? item.subs?.find((x) => x.value === sub) : undefined;
-  const expanded = active || open;
+  const expanded = active || open || !!item.alwaysLabel;
   return (
     <div ref={rootRef}
-      className={`relative min-w-0 transition-[flex-grow] duration-300 ease-out ${expanded ? "flex-[4] sm:flex-none" : "flex-1 sm:flex-none"}`}>
+      className={`relative min-w-0 transition-[flex-grow] duration-300 ease-out ${item.alwaysLabel ? "flex-[4.5] sm:flex-none" : expanded ? "flex-[3.5] sm:flex-none" : "flex-1 sm:flex-none"}`}>
       <button ref={buttonRef} type="button" onClick={toggle} aria-pressed={active}
         aria-haspopup={item.subs ? "menu" : undefined}
         aria-expanded={item.subs ? open : undefined}
@@ -11969,11 +11969,12 @@ function AdminPanel({ section, sub, onSub, showNotice, initialTicketId = null }:
         <SiteSettingsSection site={data.site} showNotice={showNotice} />
       )}
 
-      {section === "visao" && sub === "comunicado" && (
-        <AdminBroadcastSection showNotice={showNotice} />
+      {section === "visao" && (
+        <>
+          <AdminBroadcastSection showNotice={showNotice} />
+          <StatsSection />
+        </>
       )}
-
-      {section === "visao" && sub === "estatisticas" && <StatsSection />}
 
       {section === "usuarios" && (
       <section aria-label="Usuários" className="card min-w-0 p-4 sm:p-5">
