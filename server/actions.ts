@@ -2,6 +2,9 @@ import { z } from "zod";
 import { db, ensureSchema } from "./db.js";
 import { richTextPlain, sanitizeRichHtml } from "./richText.js";
 import {
+  COOKIES_POLICY_VERSION, PRIVACY_POLICY_VERSION,
+} from "./legal.js";
+import {
   fetchImageCopy, ImageCopyError, MEDIA_PATH_RE, mediaPath,
 } from "./media.js";
 import {
@@ -166,6 +169,9 @@ type UserRow = {
   totpLastCounter: number | null; totpEnabledAt: number | null;
   profileVisibility: "publico" | "privado"; bio: string | null;
   verified: boolean; socialLinks: SocialLinks;
+  legalAcceptedAt: number | null;
+  privacyPolicyVersion: string | null;
+  cookiesPolicyVersion: string | null;
 };
 type CatRow = {
   id: number; userId: number | null; type: "receita" | "despesa"; name: string;
@@ -213,6 +219,11 @@ function toUserRow(r: Record<string, unknown>): UserRow {
     bio: r.bio ? String(r.bio) : null,
     verified: bool(r.verified),
     socialLinks: parseSocialLinks(r.social_links),
+    legalAcceptedAt: numOrNull(r.legal_accepted_at),
+    privacyPolicyVersion: r.privacy_policy_version
+      ? String(r.privacy_policy_version) : null,
+    cookiesPolicyVersion: r.cookies_policy_version
+      ? String(r.cookies_policy_version) : null,
   };
 }
 function toCatRow(r: Record<string, unknown>): CatRow {
@@ -1245,6 +1256,10 @@ async function toUserOut(u: UserRow) {
     followersCount: counts.followersCount,
     followingCount: counts.followingCount,
     memberSince: new Date(u.createdAt).toISOString(),
+    legalAcceptedAt: u.legalAcceptedAt
+      ? new Date(u.legalAcceptedAt).toISOString() : null,
+    privacyPolicyVersion: u.privacyPolicyVersion,
+    cookiesPolicyVersion: u.cookiesPolicyVersion,
   };
 }
 
@@ -2736,8 +2751,22 @@ export const actions: Record<string, Handler> = {
       email: emailField,
       username: z.string().trim().min(1, "Escolha um nickname (@).").max(32),
       password: newPasswordField,
+      // Aceite explícito dos documentos legais vigentes: sem marcar
+      // a caixa (ou com versão desatualizada) o cadastro é recusado
+      // aqui no servidor, não só na tela.
+      acceptedLegal: z.literal(true, {
+        error: "Para criar a conta, aceite a Política de Privacidade e a Política de Cookies.",
+      }),
+      privacyPolicyVersion: z.string().max(20),
+      cookiesPolicyVersion: z.string().max(20),
     }),
     async (args, ctx) => {
+      if (args.privacyPolicyVersion !== PRIVACY_POLICY_VERSION
+        || args.cookiesPolicyVersion !== COOKIES_POLICY_VERSION) {
+        throw new Error(
+          "A Política de Privacidade ou a de Cookies foi atualizada. "
+          + "Recarregue a página, leia a versão vigente e aceite para continuar.");
+      }
       const username = normalizeUsername(args.username);
       const nickError = usernameError(username);
       if (nickError) throw new Error(nickError);
@@ -2769,17 +2798,22 @@ export const actions: Record<string, Handler> = {
       // INSERT, então dois registros simultâneos não viram dois admins
       // nem furam o limite de contas.
       let inserted: UserRow | null;
+      const now = Date.now();
       try {
         inserted = await queryOne(
-          `INSERT INTO users (name, username, email, password_hash, role, suspended, created_at)
+          `INSERT INTO users
+             (name, username, email, password_hash, role, suspended,
+              legal_accepted_at, privacy_policy_version,
+              cookies_policy_version, created_at)
            SELECT ?, ?, ?, ?,
                   CASE WHEN (SELECT count(*) FROM users) = 0 THEN 'admin' ELSE 'user' END,
-                  0, ?
+                  0, ?, ?, ?, ?
            WHERE (SELECT count(*) FROM users) = 0
               OR (? = 1 AND (SELECT count(*) FROM users) < ?)
            RETURNING *`,
           [args.name.trim(), username, args.email, await hashPassword(args.password),
-            Date.now(), config.registrationOpen ? 1 : 0, config.maxUsers],
+            now, PRIVACY_POLICY_VERSION, COOKIES_POLICY_VERSION,
+            now, config.registrationOpen ? 1 : 0, config.maxUsers],
           toUserRow,
         );
       } catch (err) {
@@ -2801,7 +2835,9 @@ export const actions: Record<string, Handler> = {
       }
       await ensureDefaults(inserted.id);
       const { token, sessionId } = await createSession(inserted.id, ctx);
-      await logAudit(inserted, "registro", inserted.role, ctx);
+      await logAudit(inserted, "registro",
+        `${inserted.role}; aceite privacidade v${PRIVACY_POLICY_VERSION}`
+        + ` e cookies v${COOKIES_POLICY_VERSION}`, ctx);
       await recordLogin(inserted, sessionId, "registro", ctx);
       return { token, user: await toUserOut(inserted) };
     },

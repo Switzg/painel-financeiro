@@ -57,6 +57,12 @@ const SCHEMA_STATEMENTS = [
     bio TEXT,
     verified INTEGER NOT NULL DEFAULT 0,
     social_links TEXT,
+    -- Aceite dos documentos legais no cadastro (schema v14): data e
+    -- versões aceitas. NULL em contas anteriores a esta versão e em
+    -- contas criadas pelo admin (sem aceite registrado).
+    legal_accepted_at INTEGER,
+    privacy_policy_version TEXT,
+    cookies_policy_version TEXT,
     created_at INTEGER NOT NULL
   )`,
   `CREATE TABLE IF NOT EXISTS sessions (
@@ -539,6 +545,10 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   // pode ficar suspenso (inativo, some para os membros sem excluir).
   { table: "news", column: "suspended", definition: "INTEGER NOT NULL DEFAULT 0" },
   { table: "banners", column: "suspended", definition: "INTEGER NOT NULL DEFAULT 0" },
+  // Aceite da Política de Privacidade e da de Cookies (schema v14).
+  { table: "users", column: "legal_accepted_at", definition: "INTEGER" },
+  { table: "users", column: "privacy_policy_version", definition: "TEXT" },
+  { table: "users", column: "cookies_policy_version", definition: "TEXT" },
 ];
 
 async function addMissingColumns() {
@@ -684,7 +694,7 @@ async function finishSchemaSetup() {
 // maior parte do atraso ao abrir o painel. Com o marcador, a instância
 // fria faz 1 consulta e segue. Ao mudar o schema, suba a versão do
 // marcador para a preparação completa rodar de novo uma vez.
-const SCHEMA_MARKER = "schema_ready_v13";
+const SCHEMA_MARKER = "schema_ready_v14";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {
