@@ -8,7 +8,7 @@ import {
   LayoutGrid, ShieldCheck, SlidersHorizontal, Target, Trash2, TrendingDown, TrendingUp,
   Upload, UserPlus, Users, Wallet, X,
   ArrowLeft, AtSign, BadgeCheck, BarChart3, Crown, ExternalLink, Flag, Image as ImageIcon,
-  Megaphone, MessageSquare, MoreHorizontal, Newspaper, Pause, Play, Send, Star, Tag, Terminal, Ticket, Wrench,
+  Megaphone, MessageSquare, MoreHorizontal, Newspaper, Pause, Play, RefreshCw, Send, Star, Tag, Terminal, Ticket, Wrench,
   AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, Code2,
   Italic, Link2, List, ListOrdered, Quote, RemoveFormatting, Strikethrough, Underline,
   Undo2, Redo2, Highlighter, IndentDecrease, IndentIncrease, SeparatorHorizontal,
@@ -19,6 +19,7 @@ import { parseQuickEntry, type QuickEntryResult } from "./quickEntry";
 import qrcode from "qrcode-generator";
 import { ErrorCard, ErrorScreen, isKnownPath } from "./ErrorPage";
 import { LegalFooter, LegalPage, legalPageFromPath } from "./LegalPages";
+import { BrandLogo, BrandName } from "./Brand";
 import {
   COOKIES_POLICY_VERSION, PRIVACY_POLICY_VERSION,
 } from "../server/legal";
@@ -536,13 +537,11 @@ function AdminHeader({ section, sub, onSection, onExit, userName, bell }: {
     <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg)]/92 backdrop-blur pt-safe">
       <div className="mx-auto max-w-[88rem] px-3 pt-3 sm:px-6">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-[var(--accent)] text-[var(--on-accent)]">
-            <ShieldCheck size={20} aria-hidden />
-          </span>
+          <BrandLogo size={44} />
           <div className="min-w-0 flex-1">
             <p className="truncate text-base font-black leading-tight tracking-tight sm:text-lg">Painel admin</p>
             <p className="truncate text-[11px] font-semibold text-[var(--dim)]">
-              {userName ? `${userName} · administração do Painel Financeiro` : "Administração do Painel Financeiro"}
+              {userName ? `${userName} · administração do Meryw` : "Administração do Meryw"}
             </p>
           </div>
           {bell}
@@ -564,7 +563,7 @@ function AdminHeader({ section, sub, onSection, onExit, userName, bell }: {
 }
 
 function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean }) {
-  const { token, user, logout, requireLogin } = useAuth();
+  const { token, user, logout, requireLogin, site } = useAuth();
   usePrivacy(); // re-renderiza a árvore quando o olho alterna (fmt lê a flag)
   const readOnly = !user;
   // ?view=admin já foi limpo da URL na raiz; a intenção vem por prop e
@@ -815,7 +814,8 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
       ) : (
       <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg)]/92 backdrop-blur pt-safe">
         <div className="mx-auto flex max-w-[88rem] flex-wrap items-center gap-2 px-3 py-3 sm:px-6">
-          <div className="flex w-full items-center justify-center gap-1 sm:w-auto sm:justify-start" aria-label="Navegação de mês">
+          <BrandName size={40} name={site?.siteName ?? "Meryw"} className="shrink-0" />
+          <div className="flex min-w-0 flex-1 items-center justify-center gap-1 sm:flex-none sm:justify-start" aria-label="Navegação de mês">
             <button type="button" aria-label="Mês anterior" onClick={() => changeMonth(shiftMonth(month, -1))}
               className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface)]">
               <ChevronLeft size={18} />
@@ -2887,6 +2887,74 @@ function CategoriesPanel({ categories, onChanged, showNotice }: {
    visíveis (Novo lançamento, abas e Entrar); o resto vive aqui, agrupado.
    Permissões iguais às de antes — visitante que tenta escrever cai no
    login pelas mesmas funções openImport/openBulkDelete/openExport. */
+
+/* Verificação manual de atualização do app Android: consulta a última
+   release do GitHub (apk-N, versionCode = N) e compara com a versão
+   instalada via plugin App do Capacitor, quando rodando dentro do
+   APK. Fora do app (navegador), só informa a versão mais recente.
+   A consulta só acontece ao tocar — nada é enviado automaticamente;
+   o GitHub vê apenas o IP da requisição, como em qualquer acesso. */
+type AppUpdateState =
+  | { kind: "idle" }
+  | { kind: "checking" }
+  | { kind: "error"; message: string }
+  | { kind: "done"; latest: number; downloadUrl: string | null; installed: number | null; installedName: string | null };
+
+function AppUpdateItem({ itemClass, hintClass }: { itemClass: string; hintClass: string }) {
+  const [state, setState] = useState<AppUpdateState>({ kind: "idle" });
+  const check = async () => {
+    setState({ kind: "checking" });
+    try {
+      let installed: number | null = null;
+      let installedName: string | null = null;
+      const cap = (window as unknown as { Capacitor?: { Plugins?: { App?: { getInfo?: () => Promise<{ version?: string; build?: string }> } } } }).Capacitor;
+      if (cap?.Plugins?.App?.getInfo) {
+        try {
+          const info = await cap.Plugins.App.getInfo();
+          const build = Number.parseInt(info.build ?? "", 10);
+          if (Number.isFinite(build)) installed = build;
+          installedName = info.version ?? null;
+        } catch { /* fora do app ou plugin ausente: segue sem versão instalada */ }
+      }
+      const res = await fetch("https://api.github.com/repos/Switzg/painel-financeiro/releases/latest", {
+        headers: { Accept: "application/vnd.github+json" },
+      });
+      if (!res.ok) throw new Error(`GitHub respondeu ${res.status}`);
+      const rel = (await res.json()) as { tag_name?: string; assets?: Array<{ name?: string; browser_download_url?: string }> };
+      const m = /^apk-(\d+)$/.exec(rel.tag_name ?? "");
+      if (!m) throw new Error("Release sem número de versão reconhecível");
+      const asset = rel.assets?.find((a) => a.name === "meryw.apk") ?? rel.assets?.find((a) => a.name?.endsWith(".apk"));
+      setState({ kind: "done", latest: Number(m[1]), downloadUrl: asset?.browser_download_url ?? null, installed, installedName });
+    } catch (e) {
+      setState({ kind: "error", message: e instanceof Error ? e.message : "Falha ao consultar o GitHub" });
+    }
+  };
+  const hint = state.kind === "checking" ? "Consultando a última versão…"
+    : state.kind === "error" ? `Não consegui verificar agora (${state.message}). Toque para tentar de novo.`
+    : state.kind === "done"
+      ? state.installed === null
+        ? `Versão mais recente do app: 1.${state.latest} (APK ${state.latest}). Você está no navegador; baixe o APK para instalar/atualizar.`
+        : state.latest > state.installed
+          ? `Tem atualização: você está na 1.${state.installed} e a mais recente é a 1.${state.latest}. Baixe e instale por cima — seus dados ficam no servidor.`
+          : `Você já está na versão mais recente do app (1.${state.installed}).`
+      : "Compara a versão instalada com a última publicada e oferece o download";
+  return (
+    <div className="space-y-2">
+      <button type="button" onClick={check} disabled={state.kind === "checking"} className={itemClass}>
+        <RefreshCw size={18} className={`shrink-0 text-[var(--brand)] ${state.kind === "checking" ? "animate-spin" : ""}`} />
+        <span>Verificar atualização do app<span className={hintClass}>{hint}</span></span>
+      </button>
+      {state.kind === "done" && state.downloadUrl && (state.installed === null || state.latest > state.installed) && (
+        <a href={state.downloadUrl} target="_blank" rel="noopener noreferrer"
+          className="flex min-h-12 w-full items-center gap-3 rounded-2xl bg-[var(--brand)] px-4 py-3 text-left text-sm font-extrabold text-black">
+          <Download size={18} className="shrink-0" />
+          <span>Baixar o Meryw 1.{state.latest} (APK)<span className="block text-xs font-semibold opacity-80">Abre o download; depois é só abrir o arquivo e confirmar a instalação</span></span>
+        </a>
+      )}
+    </div>
+  );
+}
+
 function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onImport, onStatement, onBulkDelete, onExport, onAdmin, onTickets, onPlan, onProfile, onAccount, onNews, onAchievements, onLogout }: {
   user: AuthUser; view: string; onClose: () => void;
   onNavigate: (v: "resumo" | "ano") => void;
@@ -2984,15 +3052,19 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
                   </span>
                 </button>
               )}
+              <AppUpdateItem itemClass={item} hintClass={hint} />
               <button type="button" onClick={onLogout} className={item}>
                 <LogOut size={18} className="shrink-0 text-[var(--brand)]" />
                 <span>Sair<span className={hint}>Encerra a sessão neste aparelho</span></span>
               </button>
             </>
           ) : (
-            <p className="rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-sm font-semibold text-[var(--dim)] sm:col-span-2">
-              Você não está logado. Importar, exportar e excluir pedem login — é só tocar numa ação acima.
-            </p>
+            <>
+              <p className="rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-sm font-semibold text-[var(--dim)] sm:col-span-2">
+                Você não está logado. Importar, exportar e excluir pedem login — é só tocar numa ação acima.
+              </p>
+              <AppUpdateItem itemClass={item} hintClass={hint} />
+            </>
           )}
         </div>
       </div>
@@ -3461,7 +3533,7 @@ function exportTotals(rows: ExportRow[]) {
 function buildCsv(rows: ExportRow[], periodLabel: string) {
   const t = exportTotals(rows);
   const lines = [
-    `Painel Financeiro — Finanças pessoais — ${periodLabel}`,
+    `Meryw — Finanças pessoais — ${periodLabel}`,
     "",
     "Data;Tipo;Categoria;Descrição;Status;Parcela;Recorrente;Forma de pagamento;Cartão;Valor (R$)",
     ...rows.map((r) => [
@@ -3505,7 +3577,7 @@ function buildExcelXml(rows: ExportRow[], periodLabel: string) {
 <Worksheet ss:Name="Finanças pessoais">
 <Table>
   <Column ss:Width="90"/><Column ss:Width="80"/><Column ss:Width="160"/><Column ss:Width="260"/><Column ss:Width="100"/><Column ss:Width="70"/><Column ss:Width="90"/><Column ss:Width="150"/><Column ss:Width="160"/><Column ss:Width="120"/>
-  <Row>${cell(`Painel Financeiro — Finanças pessoais — ${periodLabel}`, "title")}</Row>
+  <Row>${cell(`Meryw — Finanças pessoais — ${periodLabel}`, "title")}</Row>
   <Row/>
   <Row>${cell("Data", "head")}${cell("Tipo", "head")}${cell("Categoria", "head")}${cell("Descrição", "head")}${cell("Status", "head")}${cell("Parcela", "head")}${cell("Recorrente", "head")}${cell("Forma de pagamento", "head")}${cell("Cartão", "head")}${cell("Valor (R$)", "head")}</Row>
   ${body}
@@ -4631,9 +4703,7 @@ function AuthScreen({ isFirstSetup, canRegister, onAuthed, maintenance = false, 
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
       <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col justify-center px-4 py-10">
         <section className="hero-panel overflow-hidden rounded-[calc(var(--radius)+8px)] px-6 py-7 shadow-lg">
-          <p className="inline-flex items-center gap-2 text-xs font-extrabold uppercase tracking-[0.16em] opacity-80">
-            <Wallet size={15} /> {site?.siteName ?? "Painel Financeiro"}
-          </p>
+          <BrandName size={52} name={site?.siteName ?? "Meryw"} />
           <h1 className="mt-2 text-3xl font-black leading-tight tracking-tight">
             {site?.siteDescription || "Suas finanças, só suas."}
           </h1>
@@ -5107,7 +5177,7 @@ function ReportDialog({ month, onClose }: { month: string; onClose: () => void }
         <>
           <article id="print-report" className="print-report mt-5">
             <header>
-              <h3>Painel Financeiro — {periodLabel}</h3>
+              <h3>Meryw — {periodLabel}</h3>
               <p className="print-dim">
                 Finanças de {dash.data.ownerName} · gerado em {dateLabel(todayStr())}
               </p>
@@ -6128,7 +6198,7 @@ function TwoFactorSection({ showNotice }: { showNotice?: (m: string) => void }) 
     if (!recoveryCodes) return;
     const today = new Date().toLocaleDateString("pt-BR");
     const content = [
-      "Painel Financeiro — códigos de recuperação da verificação em duas etapas (2FA)",
+      "Meryw — códigos de recuperação da verificação em duas etapas (2FA)",
       `Gerados em ${today}.`,
       "",
       "Guarde este arquivo em local seguro (gerenciador de senhas, papel guardado).",
@@ -6504,7 +6574,7 @@ function SecuritySection({ showNotice }: { showNotice?: (m: string) => void }) {
       const cred = await navigator.credentials.create({
         publicKey: {
           challenge: b64urlToBytes(opts.challenge).buffer as ArrayBuffer,
-          rp: { id: opts.rpId, name: "Painel Financeiro" },
+          rp: { id: opts.rpId, name: "Meryw" },
           user: {
             id: b64urlToBytes(opts.userId).buffer as ArrayBuffer,
             name: opts.userName,
@@ -6562,7 +6632,7 @@ function SecuritySection({ showNotice }: { showNotice?: (m: string) => void }) {
   const downloadRecovery = () => {
     if (!recoveryCodes) return;
     const content = [
-      "Painel Financeiro — códigos de recuperação da conta (esqueci a senha)",
+      "Meryw — códigos de recuperação da conta (esqueci a senha)",
       `Gerados em ${new Date().toLocaleDateString("pt-BR")}.`,
       "",
       "Guarde em local seguro. Quem tiver um código pode redefinir a",
@@ -12343,9 +12413,7 @@ export function App() {
       <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
         <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col justify-center px-4 py-10">
           <section className="hero-panel overflow-hidden rounded-[calc(var(--radius)+8px)] px-6 py-7 shadow-lg">
-            <p className="inline-flex items-center gap-2 text-xs font-extrabold uppercase tracking-[0.16em] opacity-80">
-              <Wrench size={15} aria-hidden /> {site.siteName}
-            </p>
+            <BrandName size={52} name={site.siteName} />
             <h1 className="mt-2 text-3xl font-black leading-tight tracking-tight">
               Em manutenção.
             </h1>
