@@ -8,7 +8,7 @@ import {
   LayoutGrid, ShieldCheck, SlidersHorizontal, Target, Trash2, TrendingDown, TrendingUp,
   Upload, UserPlus, Users, Wallet, X,
   ArrowLeft, AtSign, BadgeCheck, BarChart3, Crown, ExternalLink, Flag, Image as ImageIcon,
-  Megaphone, MessageSquare, Newspaper, Pause, Play, Send, Star, Tag, Terminal, Ticket, Wrench,
+  Megaphone, MessageSquare, MoreHorizontal, Newspaper, Pause, Play, Send, Star, Tag, Terminal, Ticket, Wrench,
   AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, Code2,
   Italic, Link2, List, ListOrdered, Quote, RemoveFormatting, Strikethrough, Underline,
   Undo2, Redo2, Highlighter, IndentDecrease, IndentIncrease, SeparatorHorizontal,
@@ -155,7 +155,7 @@ export function Dropdown({ ariaLabel, value, options, onChange, className = "", 
       window.removeEventListener("resize", close);
       window.removeEventListener("scroll", onScroll, true);
     };
-  }, [open ]);
+  }, [open]);
 
   useEffect(() => {
     if (open) listRef.current?.children[active]?.scrollIntoView({ block: "nearest" });
@@ -347,21 +347,146 @@ function PanelSkeleton({ label }: { label: string }) {
 /* Menu próprio da administração: na view admin, o cabeçalho e as abas
    do site somem e entra esta navegação de seções, com volta clara ao
    site. Cada seção mostra só o seu bloco (menos poluição). */
-type AdminSection = "visao" | "usuarios" | "financeiro" | "comercio" | "tickets" | "conteudo" | "denuncias" | "console" | "seguranca";
-const ADMIN_SECTIONS = [
-  ["visao", Gauge, "Visão geral"],
-  ["usuarios", Users, "Usuários"],
-  ["financeiro", Wallet, "Financeiro"],
-  ["comercio", Crown, "Planos e licenças"],
-  ["tickets", Ticket, "Tickets"],
-  ["conteudo", Newspaper, "Avisos e banners"],
-  ["denuncias", Flag, "Denúncias"],
-  ["console", Terminal, "Console"],
-  ["seguranca", ShieldCheck, "Segurança"],
-] as const;
+type AdminSection = "visao" | "usuarios" | "financeiro" | "comercio" | "tickets" | "conteudo" | "denuncias" | "console" | "configuracoes";
+/* Seções com subconteúdos ganham dropdown próprio no menu: cada
+   subitem é uma tela separada (nada de empilhar 3 conteúdos numa
+   tela só). Seção sem subs continua botão direto. */
+type AdminSubItem = { value: string; label: string; hint: string; Icon: typeof Gauge };
+type AdminMenuItem = {
+  value: AdminSection; label: string; Icon: typeof Gauge; subs?: AdminSubItem[];
+};
+const ADMIN_SECTIONS: AdminMenuItem[] = [
+  { value: "visao", Icon: Gauge, label: "Visão geral", subs: [
+    { value: "comunicado", label: "Comunicado", hint: "Mensagem para todos os membros", Icon: Megaphone },
+    { value: "estatisticas", label: "Estatísticas", hint: "Uso do painel e atividade", Icon: BarChart3 },
+  ] },
+  { value: "usuarios", Icon: Users, label: "Usuários" },
+  { value: "financeiro", Icon: Wallet, label: "Financeiro", subs: [
+    { value: "assinaturas", label: "Assinaturas", hint: "Paga, atrasada ou gratuita", Icon: Crown },
+    { value: "pagamentos", label: "Pagamentos", hint: "Histórico de pagamentos registrados", Icon: CreditCard },
+  ] },
+  { value: "comercio", Icon: Crown, label: "Planos e licenças", subs: [
+    { value: "planos", label: "Planos", hint: "Preços, recursos e prioridade", Icon: Crown },
+    { value: "cupons", label: "Cupons", hint: "Descontos e validade", Icon: Tag },
+    { value: "licencas", label: "Licenças VIP", hint: "Gerar, buscar e revogar chaves", Icon: KeyRound },
+  ] },
+  { value: "tickets", Icon: Ticket, label: "Tickets", subs: [
+    { value: "fila", label: "Fila de tickets", hint: "Assumir, responder e fechar", Icon: Ticket },
+    { value: "categorias", label: "Categorias", hint: "Categorias e prioridade base", Icon: ListOrdered },
+  ] },
+  { value: "conteudo", Icon: Newspaper, label: "Avisos e banners", subs: [
+    { value: "avisos", label: "Avisos", hint: "Novidades para os membros", Icon: Newspaper },
+    { value: "banners", label: "Banners", hint: "Faixa no topo do painel", Icon: ImageIcon },
+  ] },
+  { value: "denuncias", Icon: Flag, label: "Denúncias" },
+  { value: "console", Icon: Terminal, label: "Console" },
+  /* Configurações do SITE (não da conta: senha, 2FA, sessões e
+     passkey ficam em Configurações da conta, para todos, sem
+     duplicar aqui). */
+  { value: "configuracoes", Icon: SlidersHorizontal, label: "Configurações do site", subs: [
+    { value: "geral", label: "Geral", hint: "Nome, descrição, mensagens e limites", Icon: SlidersHorizontal },
+    { value: "registros", label: "Registros e acessos", hint: "Novos registros e limite de contas", Icon: UserPlus },
+    { value: "manutencao", label: "Modo manutenção", hint: "Bloqueia todos, menos o admin", Icon: Wrench },
+    { value: "visao-publica", label: "Visão pública", hint: "Visitante sem login e máscara", Icon: Eye },
+    { value: "backup", label: "Backup", hint: "Backup automático no OneDrive", Icon: Cloud },
+  ] },
+];
+const adminDefaultSub = (section: AdminSection): string =>
+  ADMIN_SECTIONS.find((i) => i.value === section)?.subs?.[0]?.value ?? "";
 
-function AdminHeader({ section, onSection, onExit, userName, bell }: {
-  section: AdminSection; onSection: (s: AdminSection) => void;
+/* Item do menu admin: com subs, abre dropdown próprio (portal no
+   body, ancorado ao botão, navy/âmbar) para escolher a tela; sem
+   subs, navega direto. No celular a lista é limitada à largura da
+   tela e o menu rola na horizontal sem cortar o dropdown. */
+function AdminMenuButton({ item, section, sub, onSection }: {
+  item: AdminMenuItem; section: AdminSection; sub: string;
+  onSection: (s: AdminSection, sub?: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ top?: number; bottom?: number; left: number; width: number; maxHeight: number } | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const listId = useId();
+  const active = section === item.value;
+  const close = () => setOpen(false);
+  const toggle = () => {
+    if (!item.subs) { onSection(item.value); return; }
+    if (open) { close(); return; }
+    const rect = buttonRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const base = dropdownPosition(rect, window.innerWidth, window.innerHeight);
+    const width = Math.min(Math.max(base.width, 264), window.innerWidth - 16);
+    setPos({ ...base, width,
+      left: Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - width - 8)) });
+    setOpen(true);
+  };
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (e: PointerEvent) => {
+      if (!rootRef.current?.contains(e.target as Node) && !listRef.current?.contains(e.target as Node)) close();
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
+    const onScroll = (e: Event) => { if (!listRef.current?.contains(e.target as Node)) close(); };
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [open]);
+  const { Icon } = item;
+  const currentSub = active ? item.subs?.find((x) => x.value === sub) : undefined;
+  return (
+    <div ref={rootRef} className="relative shrink-0">
+      <button ref={buttonRef} type="button" onClick={toggle} aria-pressed={active}
+        aria-haspopup={item.subs ? "menu" : undefined}
+        aria-expanded={item.subs ? open : undefined}
+        aria-controls={item.subs ? listId : undefined}
+        title={currentSub ? `${item.label} · ${currentSub.label}` : item.label}
+        className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-2 ${active ? "border-transparent bg-[var(--accent)] text-[var(--on-accent)]" : "border-[var(--border)] bg-[var(--surface)] text-[var(--dim)] hover:border-[var(--brand)] hover:text-[var(--text)]"}`}>
+        <Icon size={16} aria-hidden /> {item.label}
+        {currentSub && (
+          <span className="font-extrabold opacity-80">· {currentSub.label}</span>
+        )}
+        {item.subs && (
+          <ChevronDown size={14} aria-hidden
+            className={`transition-transform duration-200 ${open ? "rotate-180" : ""}`} />
+        )}
+      </button>
+      {open && pos && item.subs && createPortal(
+        <div ref={listRef} id={listId} role="menu" aria-label={`Subitens de ${item.label}`}
+          className="dropdown-pop fixed z-[70] overflow-y-auto overscroll-contain rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-2xl shadow-black/25"
+          style={{ top: pos.top, bottom: pos.bottom, left: pos.left, width: pos.width, maxHeight: pos.maxHeight }}>
+          {item.subs.map(({ value, label, hint, Icon: SubIcon }) => {
+            const current = active && sub === value;
+            return (
+              <button key={value} type="button" role="menuitem" aria-current={current || undefined}
+                onClick={() => { close(); onSection(item.value, value); }}
+                className={`flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-[var(--brand-soft)] ${current ? "bg-[var(--brand-soft)]" : ""}`}>
+                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[var(--amber-soft)] text-[var(--amber)]">
+                  <SubIcon size={16} aria-hidden />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-extrabold text-[var(--text)]">{label}</span>
+                  <span className="block text-xs font-semibold text-[var(--dim)]">{hint}</span>
+                </span>
+                {current && <Check size={16} className="shrink-0 text-[var(--brand)]" aria-hidden />}
+              </button>
+            );
+          })}
+        </div>, document.body)}
+    </div>
+  );
+}
+
+function AdminHeader({ section, sub, onSection, onExit, userName, bell }: {
+  section: AdminSection; sub: string;
+  onSection: (s: AdminSection, sub?: string) => void;
   onExit: () => void; userName?: string; bell?: ReactNode;
 }) {
   return (
@@ -385,11 +510,9 @@ function AdminHeader({ section, onSection, onExit, userName, bell }: {
         </div>
         <nav aria-label="Seções da administração"
           className="mt-3 flex gap-1 overflow-x-auto pb-3 text-sm font-bold [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          {ADMIN_SECTIONS.map(([v, Icon, label]) => (
-            <button key={v} type="button" onClick={() => onSection(v)} aria-pressed={section === v}
-              className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-2 ${section === v ? "border-transparent bg-[var(--accent)] text-[var(--on-accent)]" : "border-[var(--border)] bg-[var(--surface)] text-[var(--dim)] hover:border-[var(--brand)] hover:text-[var(--text)]"}`}>
-              <Icon size={16} aria-hidden /> {label}
-            </button>
+          {ADMIN_SECTIONS.map((item) => (
+            <AdminMenuButton key={item.value} item={item}
+              section={section} sub={sub} onSection={onSection} />
           ))}
         </nav>
       </div>
@@ -407,6 +530,14 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
   const [view, setView] = useState<"painel" | "lancamentos" | "resumo" | "caixinhas" | "ano" | "admin">(
     () => adminViewRequested && user?.role === "admin" ? "admin" : "painel");
   const [adminSection, setAdminSection] = useState<AdminSection>("visao");
+  // Subitem escolhido por seção (dropdown do menu admin): cada
+  // subitem é uma tela própria e a escolha fica lembrada na seção.
+  const [adminSubs, setAdminSubs] = useState<Partial<Record<AdminSection, string>>>({});
+  const adminSub = adminSubs[adminSection] ?? adminDefaultSub(adminSection);
+  const goAdmin = (section: AdminSection, sub?: string) => {
+    setAdminSection(section);
+    if (sub) setAdminSubs((prev) => ({ ...prev, [section]: sub }));
+  };
   const isAdminView = view === "admin" && user?.role === "admin";
   const queryClient = useQueryClient();
   const [month, setMonth] = useState(currentMonth());
@@ -445,7 +576,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
      tela anterior dentro do site, e só sai na tela inicial sem nada aberto.
      Fechar pelo X/botão consome a entrada (history.back), sem reabrir depois. */
   const navSnapshot = {
-    view, adminSection, formOpen, deleting, exportOpen, importOpen,
+    view, adminSection, adminSubs, formOpen, deleting, exportOpen, importOpen,
     statementOpen, bulkDeleteOpen, quickOpen, reportOpen, actionsOpen,
     ticketsOpen, planOpen, profileOpen, accountOpen, newsOpen, achievementsOpen,
   };
@@ -489,6 +620,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
       else { stack.length = 0; stack.push(target); navIndexRef.current = 0; }
       applyingHistoryRef.current = true;
       setView(target.view); setAdminSection(target.adminSection);
+      setAdminSubs(target.adminSubs ?? {});
       setFormOpen(target.formOpen); setDeleting(target.deleting);
       setExportOpen(target.exportOpen); setImportOpen(target.importOpen);
       setStatementOpen(target.statementOpen); setBulkDeleteOpen(target.bulkDeleteOpen);
@@ -548,7 +680,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
     removeUrlParam("onedrive");
     if (param === "conectado") {
       showNotice("OneDrive conectado. Defina a senha de backup para ativar.");
-      if (user?.role === "admin") setView("admin");
+      if (user?.role === "admin") { goAdmin("configuracoes", "backup"); setView("admin"); }
     } else {
       showNotice("Não foi possível conectar o OneDrive. Tente de novo no painel admin.");
     }
@@ -630,11 +762,11 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
       
       {isAdminView ? (
-        <AdminHeader section={adminSection} onSection={setAdminSection}
+        <AdminHeader section={adminSection} sub={adminSub} onSection={goAdmin}
           onExit={() => setView("painel")} userName={user?.name}
           bell={user ? (
             <NotificationsBell showNotice={showNotice}
-              onOpenTicket={(id) => { setAdminTicketId(id ?? null); setAdminSection("tickets"); }}
+              onOpenTicket={(id) => { setAdminTicketId(id ?? null); goAdmin("tickets", "fila"); }}
               onOpenNews={(id) => { setNewsInitialId(id); setNewsOpen(true); }} />
           ) : undefined} />
       ) : (
@@ -716,10 +848,12 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
           ))}
         </nav>
         )}
-        <div key={isAdminView ? `admin-${adminSection}` : view} className="view-enter">
+        <div key={isAdminView ? `admin-${adminSection}-${adminSub}` : view} className="view-enter">
         {user && <LoginAlertBanner showNotice={showNotice} />}
         {user && !isAdminView && view === "painel" && <BannersStrip />}
-        {isAdminView && <AdminPanel section={adminSection} showNotice={showNotice} initialTicketId={adminTicketId} />}
+        {isAdminView && <AdminPanel section={adminSection} sub={adminSub}
+          onSub={(sub) => goAdmin(adminSection, sub)}
+          showNotice={showNotice} initialTicketId={adminTicketId} />}
         {view === "caixinhas" && <CaixinhasPage showNotice={showNotice} />}
         {view === "ano" && <YearReviewPage onPickMonth={(m) => { changeMonth(m); setView("painel"); }} />}
         {(view === "painel" || view === "lancamentos" || view === "resumo") && dash.isPending && <PanelSkeleton label="Carregando seu painel" />}
@@ -6570,6 +6704,13 @@ const AUDIT_LABELS: Record<string, string> = {
   ticket_categoria_editada: "Categoria de ticket editada",
   ticket_categoria_excluida: "Categoria de ticket excluída",
   config_site: "Configurações do site",
+  noticia_criada: "Aviso criado", noticia_editada: "Aviso editado",
+  noticia_excluida: "Aviso excluído", noticia_suspensa: "Aviso suspenso",
+  noticia_reativada: "Aviso reativado",
+  banner_criado: "Banner criado", banner_editado: "Banner editado",
+  banner_excluido: "Banner excluído", banner_suspenso: "Banner suspenso",
+  banner_reativado: "Banner reativado",
+  comunicado_enviado: "Comunicado enviado",
 };
 const auditLabel = (action: string) => AUDIT_LABELS[action] ?? action;
 
@@ -6980,7 +7121,7 @@ function UsernameEditor({ user, showNotice }: {
 }
 
 /* Planos, cupons e licenças VIP (admin). */
-function CommerceSections({ showNotice }: { showNotice: (m: string) => void }) {
+function CommerceSections({ showNotice, sub }: { showNotice: (m: string) => void; sub: string }) {
   const { token } = useAuth();
   const queryClient = useQueryClient();
   const [error, setError] = useState("");
@@ -7122,6 +7263,7 @@ function CommerceSections({ showNotice }: { showNotice: (m: string) => void }) {
         <p role="alert" className="rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>
       )}
 
+      {sub === "planos" && (
       <section aria-label="Preços dos planos" className="card min-w-0 p-4 sm:p-5">
         <div className="flex items-center gap-2">
           <Crown size={18} className="text-[var(--brand)]" />
@@ -7228,7 +7370,9 @@ function CommerceSections({ showNotice }: { showNotice: (m: string) => void }) {
           </div>
         </form>
       </section>
+      )}
 
+      {sub === "cupons" && (
       <section aria-label="Gestão de cupons" className="card min-w-0 p-4 sm:p-5">
         <div className="flex items-center gap-2">
           <Tag size={18} className="text-[var(--brand)]" />
@@ -7344,7 +7488,9 @@ function CommerceSections({ showNotice }: { showNotice: (m: string) => void }) {
           </div>
         </form>
       </section>
+      )}
 
+      {sub === "licencas" && (
       <section aria-label="Licenças VIP" className="card min-w-0 p-4 sm:p-5">
         <div className="flex flex-wrap items-center gap-2">
           <KeyRound size={18} className="text-[var(--brand)]" />
@@ -7465,6 +7611,7 @@ function CommerceSections({ showNotice }: { showNotice: (m: string) => void }) {
           )}
         </ul>
       </section>
+      )}
     </>
   );
 }
@@ -7763,7 +7910,7 @@ function TicketListItem({ t, showOwner, onOpen }: {
   );
 }
 
-function AdminTicketsSection({ showNotice, initialTicketId = null }: { showNotice: (m: string) => void; initialTicketId?: number | null }) {
+function AdminTicketsSection({ showNotice, initialTicketId = null, sub }: { showNotice: (m: string) => void; initialTicketId?: number | null; sub: string }) {
   const { token } = useAuth();
   const queryClient = useQueryClient();
   const [filter, setFilter] = useState<
@@ -7827,6 +7974,7 @@ function AdminTicketsSection({ showNotice, initialTicketId = null }: { showNotic
 
   return (
     <div className="space-y-6">
+    {sub === "fila" && (
     <section aria-label="Tickets de suporte" className="card min-w-0 p-4 sm:p-5">
       <div className="flex items-center gap-2">
         <Ticket size={18} className="text-[var(--brand)]" />
@@ -7892,7 +8040,9 @@ function AdminTicketsSection({ showNotice, initialTicketId = null }: { showNotic
         </ul>
       )}
     </section>
+    )}
 
+    {sub === "categorias" && (
     <section aria-label="Categorias de ticket" className="card min-w-0 p-4 sm:p-5">
       <h2 className="text-lg font-black tracking-tight">Categorias de ticket</h2>
       <p className="mt-1 text-sm text-[var(--dim)]">
@@ -7988,6 +8138,7 @@ function AdminTicketsSection({ showNotice, initialTicketId = null }: { showNotic
         </p>
       )}
     </section>
+    )}
     </div>
   );
 }
@@ -8760,13 +8911,13 @@ type NotificationOut = {
 type NewsOut = {
   id: number; title: string; summary: string; body: string;
   category: string; imageUrl: string | null;
-  published: boolean; featured: boolean; views: number;
+  published: boolean; suspended: boolean; featured: boolean; views: number;
   createdAt: string; updatedAt: string;
 };
 type BannerOut = {
   id: number; title: string; description: string;
   imageUrl: string | null; linkUrl: string | null;
-  active: boolean; sort: number; views: number; clicks: number;
+  active: boolean; suspended: boolean; sort: number; views: number; clicks: number;
 };
 type ReportOut = {
   id: number;
@@ -8819,6 +8970,8 @@ type ExtraApi = {
     category: string; imageUrl: string | null; published: boolean; featured: boolean;
   }) => Promise<{ ok: boolean; id?: number; imageWarning?: string | null }>;
   adminNewsDelete: (a: { token: string; id: number }) => Promise<{ ok: boolean }>;
+  adminNewsSetSuspended: (a: { token: string; id: number; suspended: boolean }) =>
+    Promise<{ ok: boolean; suspended: boolean }>;
   bannersList: (a: { token: string }) => Promise<{ banners: BannerOut[] }>;
   bannerTrack: (a: { token: string; id: number; kind: "view" | "click" }) =>
     Promise<{ ok: boolean }>;
@@ -8828,6 +8981,8 @@ type ExtraApi = {
     imageUrl: string | null; linkUrl: string | null; active: boolean; sort: number;
   }) => Promise<{ ok: boolean; id?: number; imageWarning?: string | null }>;
   adminBannerDelete: (a: { token: string; id: number }) => Promise<{ ok: boolean }>;
+  adminBannerSetSuspended: (a: { token: string; id: number; suspended: boolean }) =>
+    Promise<{ ok: boolean; suspended: boolean }>;
   adminCopyImage: (a: { token: string; url: string }) =>
     Promise<{ ok: boolean; imageUrl: string | null; imageWarning?: string | null }>;
   adminLocalizeImages: (a: { token: string }) =>
@@ -10486,18 +10641,127 @@ function NewContentDropdown({ onChoose }: { onChoose: (kind: "aviso" | "banner")
   );
 }
 
-function AdminContentSections({ showNotice }: { showNotice: (m: string) => void }) {
+/* Menu de ações de cada aviso/banner (dropdown próprio, portal no
+   body como os demais): Editar, Suspender/Reativar e Excluir.
+   Suspenso = inativo sem excluir: some para os membros e volta
+   como estava ao reativar. Excluir só arma a confirmação na linha. */
+function ContentItemMenu({ label, suspended, busy, onEdit, onToggleSuspended, onDelete }: {
+  label: string; suspended: boolean; busy: boolean;
+  onEdit: () => void; onToggleSuspended: () => void; onDelete: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ top?: number; bottom?: number; left: number; width: number; maxHeight: number } | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const listId = useId();
+  const close = () => setOpen(false);
+  const toggle = () => {
+    if (open) { close(); return; }
+    const rect = buttonRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const base = dropdownPosition(rect, window.innerWidth, window.innerHeight);
+    // Alinha a lista à direita do botão (ele fica no canto da linha).
+    const width = Math.max(base.width, 248);
+    setPos({ ...base, width, left: Math.min(Math.max(8, rect.right - width), Math.max(8, window.innerWidth - width - 8)) });
+    setOpen(true);
+  };
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (e: PointerEvent) => {
+      if (!rootRef.current?.contains(e.target as Node) && !listRef.current?.contains(e.target as Node)) close();
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
+    const onScroll = (e: Event) => { if (!listRef.current?.contains(e.target as Node)) close(); };
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [open ]);
+  const itemCls = "flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-[var(--brand-soft)] disabled:cursor-wait disabled:opacity-60";
+  const iconCls = "grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[var(--amber-soft)] text-[var(--amber)]";
+  return (
+    <div ref={rootRef} className="relative shrink-0">
+      <button ref={buttonRef} type="button" aria-haspopup="menu" aria-expanded={open}
+        aria-controls={listId} aria-label={`Ações de ${label}`} onClick={toggle}
+        className={X_GHOST}>
+        <MoreHorizontal size={15} aria-hidden /> Ações
+        <ChevronDown size={14} aria-hidden
+          className={`transition-transform duration-200 ${open ? "rotate-180" : ""}`} />
+      </button>
+      {open && pos && createPortal(
+        <div ref={listRef} id={listId} role="menu" aria-label={`Ações de ${label}`}
+          className="dropdown-pop fixed z-[70] overflow-y-auto overscroll-contain rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-2xl shadow-black/25"
+          style={{ top: pos.top, bottom: pos.bottom, left: pos.left, width: pos.width, maxHeight: pos.maxHeight }}>
+          <button type="button" role="menuitem" className={itemCls}
+            onClick={() => { close(); onEdit(); }}>
+            <span className={iconCls}><Pencil size={16} aria-hidden /></span>
+            <span className="min-w-0">
+              <span className="block text-sm font-extrabold text-[var(--text)]">Editar</span>
+              <span className="block text-xs font-semibold text-[var(--dim)]">Alterar o conteúdo</span>
+            </span>
+          </button>
+          <button type="button" role="menuitem" disabled={busy} className={itemCls}
+            onClick={() => { close(); onToggleSuspended(); }}>
+            <span className={iconCls}>
+              {suspended ? <Play size={16} aria-hidden /> : <Pause size={16} aria-hidden />}
+            </span>
+            <span className="min-w-0">
+              <span className="block text-sm font-extrabold text-[var(--text)]">
+                {busy ? "Aplicando…" : suspended ? "Reativar" : "Suspender"}
+              </span>
+              <span className="block text-xs font-semibold text-[var(--dim)]">
+                {suspended
+                  ? "Volta a aparecer para os membros"
+                  : "Inativo: some para os membros, sem excluir"}
+              </span>
+            </span>
+          </button>
+          <div className="mx-2 my-1.5 border-t border-[var(--border)]" aria-hidden />
+          <button type="button" role="menuitem" className={itemCls}
+            onClick={() => { close(); onDelete(); }}>
+            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[var(--surface-alt)] text-[var(--expense)]">
+              <Trash2 size={16} aria-hidden />
+            </span>
+            <span className="min-w-0">
+              <span className="block text-sm font-extrabold text-[var(--expense)]">Excluir</span>
+              <span className="block text-xs font-semibold text-[var(--dim)]">Apagar de vez (pede confirmação)</span>
+            </span>
+          </button>
+        </div>, document.body)}
+    </div>
+  );
+}
+
+function AdminContentSections({ showNotice, sub, onSub }: {
+  showNotice: (m: string) => void; sub: string; onSub: (sub: string) => void;
+}) {
   const [createRequest, setCreateRequest] = useState<{ kind: "aviso" | "banner"; nonce: number } | null>(null);
   return (
     <>
       <div className="flex flex-wrap items-center gap-3 px-1">
         <h2 className="text-base font-black tracking-tight">Conteúdo para os membros</h2>
         <div className="ml-auto">
-          <NewContentDropdown onChoose={(kind) => setCreateRequest({ kind, nonce: Date.now() })} />
+          <NewContentDropdown onChoose={(kind) => {
+            // Criar banner estando em Avisos (e vice-versa) troca a
+            // tela para a do item criado, já com o formulário aberto.
+            onSub(kind === "aviso" ? "avisos" : "banners");
+            setCreateRequest({ kind, nonce: Date.now() });
+          }} />
         </div>
       </div>
-      <AdminNewsSection showNotice={showNotice} createRequest={createRequest} />
-      <AdminBannersSection showNotice={showNotice} createRequest={createRequest} />
+      {sub === "avisos" && (
+        <AdminNewsSection showNotice={showNotice} createRequest={createRequest} />
+      )}
+      {sub === "banners" && (
+        <AdminBannersSection showNotice={showNotice} createRequest={createRequest} />
+      )}
     </>
   );
 }
@@ -10568,6 +10832,18 @@ function AdminNewsSection({ showNotice, createRequest }: { showNotice: (m: strin
     },
     onError: (e) => setError(errText(e, "Não foi possível salvar o aviso.")),
   });
+  const toggleSuspended = useMutation({
+    mutationFn: (n: NewsOut) => apiX.adminNewsSetSuspended({
+      token, id: n.id, suspended: !n.suspended,
+    }),
+    onSuccess: (r) => {
+      setError(""); refresh();
+      showNotice(r.suspended
+        ? "Aviso suspenso — não aparece mais para os membros."
+        : "Aviso reativado — voltou para os membros.");
+    },
+    onError: (e) => setError(errText(e, "Não foi possível suspender/reativar o aviso.")),
+  });
   const remove = useMutation({
     mutationFn: (id: number) => apiX.adminNewsDelete({ token, id }),
     onSuccess: () => {
@@ -10589,14 +10865,22 @@ function AdminNewsSection({ showNotice, createRequest }: { showNotice: (m: strin
       </div>
       <p className="mt-1 text-sm text-[var(--dim)]">
         Avisos publicados aparecem em Mais ações → Avisos para todos os membros.
-        Destaque fixa no topo da lista. Imagens por link são copiadas para
-        dentro do site ao salvar — os membros nunca carregam imagem de fora.
+        Destaque fixa no topo da lista. No menu Ações de cada aviso dá para
+        suspender (inativo, some para os membros sem excluir) e reativar.
+        Imagens por link são copiadas para dentro do site ao salvar — os
+        membros nunca carregam imagem de fora.
       </p>
       {error && <p role="alert" className="mt-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
       {formOpen && (
         <form className="mt-4 rounded-2xl bg-[var(--surface-alt)] p-4"
           onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
           <p className="text-sm font-black">{editing ? `Editar aviso: ${editing.title}` : "Novo aviso"}</p>
+          {editing?.suspended && (
+            <p className="mt-2 rounded-lg bg-[var(--amber-soft)] px-3 py-2 text-xs font-bold text-[var(--warn)]">
+              Este aviso está suspenso (inativo para os membros). Salvar não
+              reativa — use Ações → Reativar na lista quando quiser voltar.
+            </p>
+          )}
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
             <label className={`${X_LABEL} sm:col-span-2`}>Título
               <input value={title} maxLength={160} onChange={(e) => setTitle(e.target.value)}
@@ -10682,11 +10966,11 @@ function AdminNewsSection({ showNotice, createRequest }: { showNotice: (m: strin
                   <Newspaper size={18} aria-hidden />
                 </span>
               )} />
-            <div className="min-w-0 flex-1 pr-1 sm:pr-2">
+            <div className={`min-w-0 flex-1 pr-1 sm:pr-2 ${n.suspended ? "opacity-70" : ""}`}>
               <p className="flex flex-wrap items-center gap-1.5 text-sm font-black">
                 <span className="break-words">{n.title}</span>
-                <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${n.published ? "bg-[var(--brand-soft)] text-[var(--brand)]" : "bg-[var(--surface-alt)] text-[var(--dim)]"}`}>
-                  {n.published ? "publicado" : "rascunho"}
+                <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${n.suspended ? "bg-[var(--amber-soft)] text-[var(--warn)]" : n.published ? "bg-[var(--brand-soft)] text-[var(--brand)]" : "bg-[var(--surface-alt)] text-[var(--dim)]"}`}>
+                  {n.suspended ? "suspenso" : n.published ? "publicado" : "rascunho"}
                 </span>
                 {n.featured && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-[var(--amber-soft)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--warn)]">
@@ -10700,9 +10984,6 @@ function AdminNewsSection({ showNotice, createRequest }: { showNotice: (m: strin
               </p>
             </div>
             <div className="ml-auto flex shrink-0 flex-wrap gap-2.5 pl-1 sm:pl-2">
-              <button type="button" className={X_GHOST} onClick={() => startEdit(n)}>
-                <Pencil size={13} aria-hidden /> Editar
-              </button>
               {confirmDeleteId === n.id ? (
                 <>
                   <button type="button" disabled={remove.isPending}
@@ -10714,10 +10995,11 @@ function AdminNewsSection({ showNotice, createRequest }: { showNotice: (m: strin
                     onClick={() => setConfirmDeleteId(null)}>Cancelar</button>
                 </>
               ) : (
-                <button type="button" className={`${X_GHOST} text-[var(--expense)]`}
-                  onClick={() => setConfirmDeleteId(n.id)}>
-                  <Trash2 size={13} aria-hidden /> Excluir
-                </button>
+                <ContentItemMenu label={n.title} suspended={n.suspended}
+                  busy={toggleSuspended.isPending && toggleSuspended.variables?.id === n.id}
+                  onEdit={() => startEdit(n)}
+                  onToggleSuspended={() => toggleSuspended.mutate(n)}
+                  onDelete={() => setConfirmDeleteId(n.id)} />
               )}
             </div>
           </li>
@@ -10782,6 +11064,18 @@ function AdminBannersSection({ showNotice, createRequest }: { showNotice: (m: st
     },
     onError: (e) => setError(errText(e, "Não foi possível salvar o banner.")),
   });
+  const toggleSuspended = useMutation({
+    mutationFn: (b: BannerOut) => apiX.adminBannerSetSuspended({
+      token, id: b.id, suspended: !b.suspended,
+    }),
+    onSuccess: (r) => {
+      setError(""); refresh();
+      showNotice(r.suspended
+        ? "Banner suspenso — saiu da faixa do painel."
+        : "Banner reativado — voltou para a faixa do painel.");
+    },
+    onError: (e) => setError(errText(e, "Não foi possível suspender/reativar o banner.")),
+  });
   const remove = useMutation({
     mutationFn: (id: number) => apiX.adminBannerDelete({ token, id }),
     onSuccess: () => {
@@ -10799,13 +11093,21 @@ function AdminBannersSection({ showNotice, createRequest }: { showNotice: (m: st
       <p className="mt-1 text-sm text-[var(--dim)]">
         Banners ativos aparecem em faixa/carrossel no topo do painel.
         Menor ordem aparece primeiro. Visualizações e cliques são contados.
-        A imagem por link é copiada para dentro do site ao salvar.
+        No menu Ações de cada banner dá para suspender (inativo, sai da
+        faixa sem excluir) e reativar. A imagem por link é copiada para
+        dentro do site ao salvar.
       </p>
       {error && <p role="alert" className="mt-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
       {formOpen && (
         <form className="mt-4 rounded-2xl bg-[var(--surface-alt)] p-4"
           onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
           <p className="text-sm font-black">{editing ? `Editar banner: ${editing.title}` : "Novo banner"}</p>
+          {editing?.suspended && (
+            <p className="mt-2 rounded-lg bg-[var(--amber-soft)] px-3 py-2 text-xs font-bold text-[var(--warn)]">
+              Este banner está suspenso (fora da faixa do painel). Salvar não
+              reativa — use Ações → Reativar na lista quando quiser voltar.
+            </p>
+          )}
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
             <label className={`${X_LABEL} sm:col-span-2`}>Título
               <input value={title} maxLength={160} onChange={(e) => setTitle(e.target.value)}
@@ -10876,11 +11178,11 @@ function AdminBannersSection({ showNotice, createRequest }: { showNotice: (m: st
                   <ImageIcon size={18} aria-hidden />
                 </span>
               )} />
-            <div className="min-w-0 flex-1 pr-1 sm:pr-2">
+            <div className={`min-w-0 flex-1 pr-1 sm:pr-2 ${b.suspended ? "opacity-70" : ""}`}>
               <p className="flex flex-wrap items-center gap-1.5 text-sm font-black">
                 <span className="break-words">{b.title}</span>
-                <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${b.active ? "bg-[var(--brand-soft)] text-[var(--brand)]" : "bg-[var(--surface-alt)] text-[var(--dim)]"}`}>
-                  {b.active ? "ativo" : "inativo"}
+                <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${b.suspended ? "bg-[var(--amber-soft)] text-[var(--warn)]" : b.active ? "bg-[var(--brand-soft)] text-[var(--brand)]" : "bg-[var(--surface-alt)] text-[var(--dim)]"}`}>
+                  {b.suspended ? "suspenso" : b.active ? "ativo" : "inativo"}
                 </span>
               </p>
               <p className="num break-all text-xs font-semibold leading-relaxed text-[var(--dim)]">
@@ -10889,9 +11191,6 @@ function AdminBannersSection({ showNotice, createRequest }: { showNotice: (m: st
               </p>
             </div>
             <div className="ml-auto flex shrink-0 flex-wrap gap-2.5 pl-1 sm:pl-2">
-              <button type="button" className={X_GHOST} onClick={() => startEdit(b)}>
-                <Pencil size={13} aria-hidden /> Editar
-              </button>
               {confirmDeleteId === b.id ? (
                 <>
                   <button type="button" disabled={remove.isPending}
@@ -10903,10 +11202,11 @@ function AdminBannersSection({ showNotice, createRequest }: { showNotice: (m: st
                     onClick={() => setConfirmDeleteId(null)}>Cancelar</button>
                 </>
               ) : (
-                <button type="button" className={`${X_GHOST} text-[var(--expense)]`}
-                  onClick={() => setConfirmDeleteId(b.id)}>
-                  <Trash2 size={13} aria-hidden /> Excluir
-                </button>
+                <ContentItemMenu label={b.title} suspended={b.suspended}
+                  busy={toggleSuspended.isPending && toggleSuspended.variables?.id === b.id}
+                  onEdit={() => startEdit(b)}
+                  onToggleSuspended={() => toggleSuspended.mutate(b)}
+                  onDelete={() => setConfirmDeleteId(b.id)} />
               )}
             </div>
           </li>
@@ -11455,7 +11755,7 @@ function AdminUserActions({ user: u, showNotice }: {
   );
 }
 
-function AdminPanel({ section, showNotice, initialTicketId = null }: { section: AdminSection; showNotice: (m: string) => void; initialTicketId?: number | null }) {
+function AdminPanel({ section, sub, onSub, showNotice, initialTicketId = null }: { section: AdminSection; sub: string; onSub: (sub: string) => void; showNotice: (m: string) => void; initialTicketId?: number | null }) {
   const { token, user } = useAuth();
   const queryClient = useQueryClient();
   const [error, setError] = useState("");
@@ -11544,7 +11844,7 @@ function AdminPanel({ section, showNotice, initialTicketId = null }: { section: 
 
   return (
     <div className="space-y-6">
-      {section === "visao" && (<>
+      {section === "configuracoes" && sub === "registros" && (
       <section aria-label="Registros e acessos" className="card min-w-0 p-4 sm:p-5">
         <div className="flex items-center gap-2">
           <ShieldCheck size={18} className="text-[var(--brand)]" />
@@ -11587,6 +11887,20 @@ function AdminPanel({ section, showNotice, initialTicketId = null }: { section: 
             Atenção: o limite atual ({maxUsers}) já foi atingido — aumente o limite para liberar um novo registro.
           </p>
         )}
+      </section>
+      )}
+
+      {section === "configuracoes" && sub === "manutencao" && (
+      <section aria-label="Modo manutenção" className="card min-w-0 p-4 sm:p-5">
+        <div className="flex items-center gap-2">
+          <Wrench size={18} className="text-[var(--brand)]" />
+          <h2 className="text-lg font-black tracking-tight">Modo manutenção</h2>
+        </div>
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          Ligue durante ajustes: só você (admin) continua usando o painel;
+          os demais veem a tela de manutenção com a mensagem configurada
+          em Configurações do site → Geral.
+        </p>
         <label className="mt-4 flex w-full max-w-full cursor-pointer items-center gap-3 rounded-xl bg-[var(--surface-alt)] px-4 py-3">
           <input type="checkbox" checked={data.maintenanceEnabled}
             disabled={setMaintenance.isPending}
@@ -11605,13 +11919,17 @@ function AdminPanel({ section, showNotice, initialTicketId = null }: { section: 
           </span>
         </label>
       </section>
+      )}
 
-      <SiteSettingsSection site={data.site} showNotice={showNotice} />
+      {section === "configuracoes" && sub === "geral" && (
+        <SiteSettingsSection site={data.site} showNotice={showNotice} />
+      )}
 
-      <AdminBroadcastSection showNotice={showNotice} />
+      {section === "visao" && sub === "comunicado" && (
+        <AdminBroadcastSection showNotice={showNotice} />
+      )}
 
-      <StatsSection />
-      </>)}
+      {section === "visao" && sub === "estatisticas" && <StatsSection />}
 
       {section === "usuarios" && (
       <section aria-label="Usuários" className="card min-w-0 p-4 sm:p-5">
@@ -11675,7 +11993,7 @@ function AdminPanel({ section, showNotice, initialTicketId = null }: { section: 
       </section>
       )}
 
-      {section === "seguranca" && (<>
+      {section === "configuracoes" && sub === "visao-publica" && (
       <section aria-label="Visão pública" className="card min-w-0 p-4 sm:p-5">
         <div className="flex items-center gap-2">
           <Eye size={18} className="text-[var(--brand)]" />
@@ -11715,24 +12033,23 @@ function AdminPanel({ section, showNotice, initialTicketId = null }: { section: 
           </span>
         </label>
       </section>
+      )}
 
-      <TwoFactorSection showNotice={showNotice} />
+      {section === "configuracoes" && sub === "backup" && (
+        <BackupSection showNotice={showNotice} />
+      )}
 
-      <SecuritySection showNotice={showNotice} />
-
-      <BackupSection showNotice={showNotice} />
-      </>)}
-
-      {section === "financeiro" && (<>
+      {section === "financeiro" && sub === "assinaturas" && (
         <SubscriptionsSection users={data.users} showNotice={showNotice} />
-        <AdminPaymentsSection />
-      </>)}
+      )}
 
-      {section === "comercio" && <CommerceSections showNotice={showNotice} />}
+      {section === "financeiro" && sub === "pagamentos" && <AdminPaymentsSection />}
 
-      {section === "tickets" && <AdminTicketsSection showNotice={showNotice} initialTicketId={initialTicketId} />}
+      {section === "comercio" && <CommerceSections showNotice={showNotice} sub={sub} />}
 
-      {section === "conteudo" && <AdminContentSections showNotice={showNotice} />}
+      {section === "tickets" && <AdminTicketsSection showNotice={showNotice} initialTicketId={initialTicketId} sub={sub} />}
+
+      {section === "conteudo" && <AdminContentSections showNotice={showNotice} sub={sub} onSub={onSub} />}
 
       {section === "denuncias" && <AdminReportsSection showNotice={showNotice} />}
 

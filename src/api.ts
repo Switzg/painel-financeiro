@@ -38,7 +38,7 @@ export type NotificationOut = {
 export type NewsOut = {
   id: number; title: string; summary: string; body: string;
   category: string; imageUrl: string | null;
-  published: boolean; featured: boolean; views: number;
+  published: boolean; suspended: boolean; featured: boolean; views: number;
   authorId: number | null; authorName: string | null;
   createdAt: string; updatedAt: string;
 };
@@ -46,7 +46,7 @@ export type NewsOut = {
 export type BannerOut = {
   id: number; title: string; description: string;
   imageUrl: string | null; linkUrl: string | null;
-  active: boolean; sort: number; views: number; clicks: number;
+  active: boolean; suspended: boolean; sort: number; views: number; clicks: number;
   createdAt: string; updatedAt: string;
 };
 
@@ -1120,6 +1120,10 @@ export interface Actions {
     args: { token: string; id: number };
     result: { ok: boolean };
   };
+  adminNewsSetSuspended: {
+    args: { token: string; id: number; suspended: boolean };
+    result: { ok: boolean; suspended: boolean };
+  };
   bannersList: {
     args: { token: string };
     result: { banners: BannerOut[] };
@@ -1143,6 +1147,10 @@ export interface Actions {
   adminBannerDelete: {
     args: { token: string; id: number };
     result: { ok: boolean };
+  };
+  adminBannerSetSuspended: {
+    args: { token: string; id: number; suspended: boolean };
+    result: { ok: boolean; suspended: boolean };
   };
   adminCopyImage: {
     args: { token: string; url: string };
