@@ -300,6 +300,10 @@ nav[aria-label="Navegação principal"] button { overflow-wrap: normal; word-bre
 .rich-body code { font-family: var(--font-mono, monospace); font-size: 0.85em; }
 .rich-body a { color: var(--brand); font-weight: 800; text-decoration: underline; text-underline-offset: 2px; }
 .rich-body img { max-width: 100%; height: auto; border-radius: 1rem; margin: 0.5rem 0; }
-.rich-body hr { border: none; border-top: 1px solid var(--border); margin: 1rem 0; }
+.rich-body hr { border: none; border-top: 1px solid var(--border); margin: 1.25rem 0; }
+.rich-body mark { background: #facc15; color: #0b1f3a; border-radius: 0.2rem; padding: 0 0.15em; }
+.rich-body :not(pre) > code { background: var(--surface-alt); border: 1px solid var(--border); border-radius: 0.35rem; padding: 0.05em 0.35em; }
+.rich-body sub, .rich-body sup { font-size: 0.72em; }
 .rich-editor:empty::before { content: attr(data-placeholder); color: var(--dim); pointer-events: none; }
 .rich-editor:focus { outline: none; }
+.rich-editor::selection, .rich-editor *::selection { background: color-mix(in srgb, var(--brand) 45%, transparent); }

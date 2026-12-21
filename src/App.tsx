@@ -9,8 +9,10 @@ import {
   Upload, UserPlus, Users, Wallet, X,
   ArrowLeft, AtSign, BadgeCheck, BarChart3, Crown, ExternalLink, Flag, Image as ImageIcon,
   Megaphone, MessageSquare, Newspaper, Pause, Play, Send, Star, Tag, Terminal, Ticket, Wrench,
-  AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, Code2, Heading1, Heading2, Heading3,
+  AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, Code2,
   Italic, Link2, List, ListOrdered, Quote, RemoveFormatting, Strikethrough, Underline,
+  Undo2, Redo2, Highlighter, IndentDecrease, IndentIncrease, SeparatorHorizontal,
+  Subscript, Superscript,
 } from "lucide-react";
 import { api, type ApiResponse, type CaixinhaKind, type CaixinhaOut, type CardInvoiceOut, type ImportEntry, type PaymentMethod, type SubscriptionStatus, type SiteSettingsOut, type TicketOut, type TicketPriority, type YearReviewOut } from "./api";
 import { parseQuickEntry, type QuickEntryResult } from "./quickEntry";
@@ -8973,24 +8975,66 @@ function useExternalImageCopy(
   }, [imageUrl, token]);
 }
 
-const RICH_COLORS = [
-  "#f5b921", "#e8a317", "#ffffff", "#cbd5e1", "#94a3b8", "#f87171",
-  "#fb923c", "#facc15", "#4ade80", "#2dd4bf", "#38bdf8", "#818cf8",
-  "#e879f9", "#0b1f3a",
+/* Paleta profissional do editor: neutros + tons fechados que combinam
+   com o marinho/âmbar do painel (nada de cores berrantes). */
+const RICH_TEXT_COLORS = [
+  "#f8fafc", "#e2e8f0", "#cbd5e1", "#94a3b8", "#64748b", "#334155", "#0b1f3a", "#000000",
+  "#f5b921", "#d97706", "#b45309", "#92400e", "#fbbf24", "#fde68a", "#fef3c7", "#fffbeb",
+  "#fca5a5", "#f87171", "#dc2626", "#991b1b", "#fdba74", "#fb923c", "#ea580c", "#9a3412",
+  "#86efac", "#4ade80", "#16a34a", "#166534", "#5eead4", "#2dd4bf", "#0d9488", "#115e59",
+  "#93c5fd", "#60a5fa", "#2563eb", "#1e40af", "#c4b5fd", "#a78bfa", "#7c3aed", "#5b21b6",
+  "#f9a8d4", "#f472b6", "#db2777", "#9d174d", "#d6d3d1", "#a8a29e", "#78716c", "#44403c",
+];
+const RICH_HIGHLIGHT_COLORS = [
+  "#fef08a", "#fde68a", "#fed7aa", "#fecaca", "#fbcfe8", "#e9d5ff", "#bfdbfe", "#a7f3d0",
+  "#facc15", "#f59e0b", "#fb923c", "#f87171", "#f472b6", "#a78bfa", "#60a5fa", "#34d399",
+  "#713f12", "#78350f", "#7c2d12", "#7f1d1d", "#831843", "#4c1d95", "#1e3a8a", "#064e3b",
+];
+const RICH_FONTS = [
+  { label: "Padrão do painel", value: "" },
+  { label: "Serifada clássica", value: "Georgia, 'Times New Roman', serif" },
+  { label: "Sans-serif limpa", value: "Verdana, Tahoma, sans-serif" },
+  { label: "Monoespaçada", value: "ui-monospace, 'Courier New', monospace" },
+];
+const RICH_SIZES = [
+  { label: "Pequeno", value: "2", hint: "13 px" },
+  { label: "Normal", value: "3", hint: "16 px" },
+  { label: "Grande", value: "5", hint: "24 px" },
+  { label: "Enorme", value: "6", hint: "32 px" },
+];
+const RICH_BLOCKS = [
+  { label: "Parágrafo", value: "p", className: "text-sm font-semibold" },
+  { label: "Título grande", value: "h1", className: "text-xl font-black tracking-tight" },
+  { label: "Título médio", value: "h2", className: "text-lg font-black tracking-tight" },
+  { label: "Título pequeno", value: "h3", className: "text-base font-black" },
+  { label: "Citação", value: "blockquote", className: "text-sm italic text-[var(--dim)]" },
+  { label: "Bloco de código", value: "pre", className: "font-mono text-xs" },
 ];
 
-/* Editor rico do Texto completo (estilo Quill do veja.zip, próprio):
-   barra de ferramentas + área editável + prévia ao vivo ao lado.
-   O HTML sai sanitizado no servidor ao salvar. */
+type RichPanel = "block" | "font" | "size" | "color" | "highlight" | "link" | "image" | null;
+
+/* Editor rico do Texto completo: barra agrupada com divisórias e
+   tooltips, desfazer/refazer, estilo/fonte/tamanho, cor do texto e
+   marca-texto em popover com grade de amostras + hex, listas,
+   alinhamento, citação, código, linha divisória, link/imagem e
+   contagem de palavras. O HTML sai sanitizado no servidor ao salvar;
+   o sanitizador aceita tudo que esta barra gera. */
 function RichTextEditor({ value, onChange }: {
   value: string; onChange: (html: string) => void;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
-  const [linkOpen, setLinkOpen] = useState(false);
-  const [linkUrl, setLinkUrl] = useState("");
-  const [imageOpen, setImageOpen] = useState(false);
-  const [imageUrl, setImageUrl] = useState("");
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const savedRange = useRef<Range | null>(null);
   const lastEmitted = useRef<string>("");
+  const [panel, setPanel] = useState<RichPanel>(null);
+  const [linkUrl, setLinkUrl] = useState("");
+  const [imageUrl, setImageUrl] = useState("");
+  const [hex, setHex] = useState("");
+  const [textColor, setTextColor] = useState("#f5b921");
+  const [highlight, setHighlight] = useState("#facc15");
+  const [active, setActive] = useState<Record<string, boolean>>({});
+  const { token } = useAuth();
+
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -9000,87 +9044,292 @@ function RichTextEditor({ value, onChange }: {
       lastEmitted.current = incoming;
     }
   }, [value]);
+
   const emit = () => {
     const html = ref.current?.innerHTML ?? "";
     lastEmitted.current = sanitizeRichHtml(html);
     onChange(html);
   };
+
+  /* Guarda a seleção do editor (para aplicar cor/link depois de o
+     foco ir para o campo hex/URL do popover) e marca os botões
+     ativos conforme o cursor. */
+  const refreshActive = () => {
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || !ref.current?.contains(sel.anchorNode)) return;
+    savedRange.current = sel.getRangeAt(0).cloneRange();
+    const next: Record<string, boolean> = {};
+    for (const cmd of ["bold", "italic", "underline", "strikeThrough",
+      "insertUnorderedList", "insertOrderedList", "justifyLeft",
+      "justifyCenter", "justifyRight", "justifyFull", "subscript", "superscript"]) {
+      try { next[cmd] = document.queryCommandState(cmd); } catch { next[cmd] = false; }
+    }
+    setActive(next);
+  };
+  useEffect(() => {
+    document.addEventListener("selectionchange", refreshActive);
+    return () => document.removeEventListener("selectionchange", refreshActive);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /* Fecha popover ao clicar fora do editor ou apertar Esc. */
+  useEffect(() => {
+    if (!panel) return;
+    const onDown = (e: MouseEvent) => {
+      if (!rootRef.current?.contains(e.target as Node)) setPanel(null);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setPanel(null); };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [panel]);
+
   const exec = (command: string, arg?: string) => {
-    ref.current?.focus();
+    const el = ref.current;
+    if (!el) return;
+    el.focus();
+    const sel = window.getSelection();
+    if (sel && savedRange.current && el.contains(savedRange.current.startContainer)) {
+      sel.removeAllRanges();
+      sel.addRange(savedRange.current);
+    }
+    try { document.execCommand("styleWithCSS", false, "true"); } catch { /* navegador antigo */ }
     document.execCommand(command, false, arg);
     emit();
+    refreshActive();
   };
+
+  const togglePanel = (next: RichPanel) => {
+    refreshActive();
+    setHex("");
+    setPanel((cur) => (cur === next ? null : next));
+  };
+
+  const applyColor = (kind: "color" | "highlight", color: string) => {
+    if (kind === "color") {
+      setTextColor(color);
+      exec("foreColor", color);
+    } else {
+      setHighlight(color);
+      exec("hiliteColor", color);
+      /* Alguns navegadores só aceitam backColor para o fundo. */
+      if (!sanitizeRichHtml(ref.current?.innerHTML ?? "").includes("background-color")) {
+        exec("backColor", color);
+      }
+    }
+    setPanel(null);
+  };
+  const applyHex = (kind: "color" | "highlight") => {
+    const v = hex.trim().replace(/^#?/, "#");
+    if (/^#[0-9a-fA-F]{6}$/.test(v) || /^#[0-9a-fA-F]{3}$/.test(v)) applyColor(kind, v.toLowerCase());
+  };
+
   const insertLink = () => {
     const url = safeHttpUrl(linkUrl);
     if (url) exec("createLink", url);
-    setLinkOpen(false); setLinkUrl("");
+    setPanel(null); setLinkUrl("");
   };
-  const { token } = useAuth();
   const insertImage = () => {
     const url = safeHttpUrl(imageUrl);
-    setImageOpen(false); setImageUrl("");
+    setPanel(null); setImageUrl("");
     if (!url) return;
-    // Copia para dentro do site antes de inserir; se falhar, não
-    // insere imagem externa no texto.
+    /* Copia para dentro do site antes de inserir; se falhar, não
+       insere imagem externa no texto. */
     apiX.adminCopyImage({ token, url })
       .then((r) => { if (r.imageUrl) exec("insertImage", r.imageUrl); })
       .catch(() => { /* sem cópia, sem imagem externa no aviso */ });
   };
-  const btn = "grid h-9 w-9 shrink-0 place-items-center rounded-lg text-[var(--dim)] hover:bg-[var(--surface)] hover:text-[var(--text)]";
-  const tools: { label: string; icon: ReactNode; run: () => void }[] = [
-    { label: "Título grande", icon: <Heading1 size={16} aria-hidden />, run: () => exec("formatBlock", "h1") },
-    { label: "Título médio", icon: <Heading2 size={16} aria-hidden />, run: () => exec("formatBlock", "h2") },
-    { label: "Título pequeno", icon: <Heading3 size={16} aria-hidden />, run: () => exec("formatBlock", "h3") },
-    { label: "Parágrafo", icon: <span className="text-xs font-black" aria-hidden>P</span>, run: () => exec("formatBlock", "p") },
-    { label: "Negrito", icon: <Bold size={16} aria-hidden />, run: () => exec("bold") },
-    { label: "Itálico", icon: <Italic size={16} aria-hidden />, run: () => exec("italic") },
-    { label: "Sublinhado", icon: <Underline size={16} aria-hidden />, run: () => exec("underline") },
-    { label: "Riscado", icon: <Strikethrough size={16} aria-hidden />, run: () => exec("strikeThrough") },
-    { label: "Lista com marcadores", icon: <List size={16} aria-hidden />, run: () => exec("insertUnorderedList") },
-    { label: "Lista numerada", icon: <ListOrdered size={16} aria-hidden />, run: () => exec("insertOrderedList") },
-    { label: "Citação", icon: <Quote size={16} aria-hidden />, run: () => exec("formatBlock", "blockquote") },
-    { label: "Código", icon: <Code2 size={16} aria-hidden />, run: () => exec("formatBlock", "pre") },
-    { label: "Alinhar à esquerda", icon: <AlignLeft size={16} aria-hidden />, run: () => exec("justifyLeft") },
-    { label: "Centralizar", icon: <AlignCenter size={16} aria-hidden />, run: () => exec("justifyCenter") },
-    { label: "Alinhar à direita", icon: <AlignRight size={16} aria-hidden />, run: () => exec("justifyRight") },
-    { label: "Justificar", icon: <AlignJustify size={16} aria-hidden />, run: () => exec("justifyFull") },
-    { label: "Inserir link", icon: <Link2 size={16} aria-hidden />, run: () => { setImageOpen(false); setLinkOpen((v) => !v); } },
-    { label: "Inserir imagem", icon: <ImageIcon size={16} aria-hidden />, run: () => { setLinkOpen(false); setImageOpen((v) => !v); } },
-    { label: "Limpar formatação", icon: <RemoveFormatting size={16} aria-hidden />, run: () => exec("removeFormat") },
-  ];
-  return (
-    <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg)]">
-      <div className="flex flex-wrap items-center gap-0.5 border-b border-[var(--border)] bg-[var(--surface-alt)] px-2 py-1.5"
-        role="toolbar" aria-label="Formatação do texto">
-        {tools.map((t) => (
-          <button key={t.label} type="button" title={t.label} aria-label={t.label}
-            className={btn}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={t.run}>{t.icon}</button>
-        ))}
-        <span className="mx-1 h-6 w-px bg-[var(--border)]" aria-hidden />
-        <span className="flex flex-wrap items-center gap-1" aria-label="Cor do texto">
-          {RICH_COLORS.map((c) => (
-            <button key={c} type="button" title={`Cor ${c}`} aria-label={`Cor do texto ${c}`}
-              className="h-5 w-5 shrink-0 rounded-full border border-black/30"
+
+  const plain = richTextPlain(value);
+  const words = plain ? plain.split(/\s+/).filter(Boolean).length : 0;
+
+  const btn = (on = false) =>
+    `grid h-8 w-8 shrink-0 place-items-center rounded-md transition-colors ${
+      on ? "bg-[var(--brand-soft)] text-[var(--brand)]"
+        : "text-[var(--dim)] hover:bg-[var(--surface)] hover:text-[var(--text)]"}`;
+  const divider = <span className="mx-1 h-5 w-px shrink-0 bg-[var(--border)]" aria-hidden />;
+  const Tool = ({ label, icon, run, on = false }: {
+    label: string; icon: ReactNode; run: () => void; on?: boolean;
+  }) => (
+    <button type="button" title={label} aria-label={label} aria-pressed={on}
+      className={btn(on)}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={run}>{icon}</button>
+  );
+  const MenuButton = ({ label, panel: p, children, width = "w-28" }: {
+    label: string; panel: RichPanel; children: ReactNode; width?: string;
+  }) => (
+    <button type="button" title={label} aria-label={label} aria-haspopup="menu"
+      aria-expanded={panel === p}
+      className={`flex h-8 ${width} shrink-0 items-center justify-between gap-1 rounded-md px-2 text-xs font-bold transition-colors ${
+        panel === p ? "bg-[var(--brand-soft)] text-[var(--brand)]"
+          : "text-[var(--dim)] hover:bg-[var(--surface)] hover:text-[var(--text)]"}`}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={() => togglePanel(p)}>
+      <span className="truncate">{children}</span>
+      <ChevronDown size={13} aria-hidden className="shrink-0" />
+    </button>
+  );
+  const popover = "absolute left-2 top-full z-30 mt-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-2 shadow-2xl shadow-black/50";
+  const menuItem = "flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--surface-alt)]";
+
+  const colorPopover = (kind: "color" | "highlight") => (
+    <div className={popover} role="dialog"
+      aria-label={kind === "color" ? "Cor do texto" : "Cor do marca-texto"}>
+      <p className="px-1 pb-1.5 text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">
+        {kind === "color" ? "Cor do texto" : "Marca-texto"}
+      </p>
+      <div className="grid grid-cols-8 gap-1">
+        {(kind === "color" ? RICH_TEXT_COLORS : RICH_HIGHLIGHT_COLORS).map((c) => {
+          const selected = (kind === "color" ? textColor : highlight) === c;
+          return (
+            <button key={c} type="button" title={c} aria-label={`Aplicar ${c}`}
+              className={`h-5 w-5 rounded-[5px] border border-black/40 transition-transform hover:scale-110 ${
+                selected ? "ring-2 ring-[var(--brand)] ring-offset-1 ring-offset-[var(--surface)]" : ""}`}
               style={{ backgroundColor: c }}
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => exec("foreColor", c)} />
-          ))}
-        </span>
+              onClick={() => applyColor(kind, c)} />
+          );
+        })}
       </div>
-      {linkOpen && (
+      <div className="mt-2 flex items-center gap-1.5 border-t border-[var(--border)] pt-2">
+        <span className="h-5 w-5 shrink-0 rounded-[5px] border border-black/40"
+          style={{ backgroundColor: /^#[0-9a-fA-F]{3,6}$/.test(hex.trim().replace(/^#?/, "#")) ? hex.trim().replace(/^#?/, "#") : "transparent" }}
+          aria-hidden />
+        <input value={hex} onChange={(e) => setHex(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); applyHex(kind); } }}
+          placeholder="#RRGGBB" aria-label="Cor personalizada em hexadecimal"
+          className="h-8 w-24 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 font-mono text-xs font-bold text-[var(--text)] outline-none focus:border-[var(--brand)]" />
+        <button type="button"
+          className="h-8 rounded-md bg-[var(--brand)] px-2.5 text-xs font-extrabold text-[#0b1f3a] hover:brightness-110"
+          onClick={() => applyHex(kind)}>Aplicar</button>
+        <button type="button" title="Remover cor"
+          className="ml-auto h-8 rounded-md px-2 text-xs font-bold text-[var(--dim)] hover:bg-[var(--surface-alt)] hover:text-[var(--text)]"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => { exec("removeFormat"); setPanel(null); }}>
+          Automático
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div ref={rootRef}
+      className="relative overflow-visible rounded-xl border border-[var(--border)] bg-[var(--bg)] transition-colors focus-within:border-[var(--brand)]">
+      <div className="relative flex flex-wrap items-center gap-0.5 rounded-t-xl border-b border-[var(--border)] bg-[var(--surface-alt)] px-2 py-1.5"
+        role="toolbar" aria-label="Formatação do texto">
+        <Tool label="Desfazer (Ctrl+Z)" icon={<Undo2 size={15} aria-hidden />} run={() => exec("undo")} />
+        <Tool label="Refazer (Ctrl+Y)" icon={<Redo2 size={15} aria-hidden />} run={() => exec("redo")} />
+        {divider}
+        <MenuButton label="Estilo do parágrafo" panel="block" width="w-[7.5rem]">Estilo</MenuButton>
+        <MenuButton label="Fonte" panel="font" width="w-24">Fonte</MenuButton>
+        <MenuButton label="Tamanho da fonte" panel="size" width="w-[5.5rem]">Tamanho</MenuButton>
+        {divider}
+        <Tool label="Negrito (Ctrl+B)" icon={<Bold size={15} aria-hidden />} on={active.bold} run={() => exec("bold")} />
+        <Tool label="Itálico (Ctrl+I)" icon={<Italic size={15} aria-hidden />} on={active.italic} run={() => exec("italic")} />
+        <Tool label="Sublinhado (Ctrl+U)" icon={<Underline size={15} aria-hidden />} on={active.underline} run={() => exec("underline")} />
+        <Tool label="Riscado" icon={<Strikethrough size={15} aria-hidden />} on={active.strikeThrough} run={() => exec("strikeThrough")} />
+        <Tool label="Subscrito" icon={<Subscript size={15} aria-hidden />} on={active.subscript} run={() => exec("subscript")} />
+        <Tool label="Sobrescrito" icon={<Superscript size={15} aria-hidden />} on={active.superscript} run={() => exec("superscript")} />
+        {divider}
+        <button type="button" title="Cor do texto" aria-label="Cor do texto"
+          aria-haspopup="dialog" aria-expanded={panel === "color"}
+          className={btn(panel === "color")}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => togglePanel("color")}>
+          <span className="flex flex-col items-center leading-none" aria-hidden>
+            <span className="text-[13px] font-black">A</span>
+            <span className="mt-0.5 h-[3px] w-4 rounded-full" style={{ backgroundColor: textColor }} />
+          </span>
+        </button>
+        <button type="button" title="Marca-texto" aria-label="Marca-texto"
+          aria-haspopup="dialog" aria-expanded={panel === "highlight"}
+          className={btn(panel === "highlight")}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => togglePanel("highlight")}>
+          <span className="flex flex-col items-center leading-none" aria-hidden>
+            <Highlighter size={14} />
+            <span className="mt-0.5 h-[3px] w-4 rounded-full" style={{ backgroundColor: highlight }} />
+          </span>
+        </button>
+        {divider}
+        <Tool label="Lista com marcadores" icon={<List size={15} aria-hidden />} on={active.insertUnorderedList} run={() => exec("insertUnorderedList")} />
+        <Tool label="Lista numerada" icon={<ListOrdered size={15} aria-hidden />} on={active.insertOrderedList} run={() => exec("insertOrderedList")} />
+        <Tool label="Diminuir recuo" icon={<IndentDecrease size={15} aria-hidden />} run={() => exec("outdent")} />
+        <Tool label="Aumentar recuo" icon={<IndentIncrease size={15} aria-hidden />} run={() => exec("indent")} />
+        {divider}
+        <Tool label="Alinhar à esquerda" icon={<AlignLeft size={15} aria-hidden />} on={active.justifyLeft} run={() => exec("justifyLeft")} />
+        <Tool label="Centralizar" icon={<AlignCenter size={15} aria-hidden />} on={active.justifyCenter} run={() => exec("justifyCenter")} />
+        <Tool label="Alinhar à direita" icon={<AlignRight size={15} aria-hidden />} on={active.justifyRight} run={() => exec("justifyRight")} />
+        <Tool label="Justificar" icon={<AlignJustify size={15} aria-hidden />} on={active.justifyFull} run={() => exec("justifyFull")} />
+        {divider}
+        <Tool label="Citação" icon={<Quote size={15} aria-hidden />} run={() => exec("formatBlock", "blockquote")} />
+        <Tool label="Bloco de código" icon={<Code2 size={15} aria-hidden />} run={() => exec("formatBlock", "pre")} />
+        <Tool label="Linha divisória" icon={<SeparatorHorizontal size={15} aria-hidden />} run={() => exec("insertHorizontalRule")} />
+        <Tool label="Inserir link" icon={<Link2 size={15} aria-hidden />} on={panel === "link"} run={() => togglePanel("link")} />
+        <Tool label="Inserir imagem" icon={<ImageIcon size={15} aria-hidden />} on={panel === "image"} run={() => togglePanel("image")} />
+        {divider}
+        <Tool label="Limpar formatação" icon={<RemoveFormatting size={15} aria-hidden />} run={() => exec("removeFormat")} />
+
+        {panel === "block" && (
+          <div className={`${popover} w-56`} role="menu" aria-label="Estilo do parágrafo">
+            {RICH_BLOCKS.map((b) => (
+              <button key={b.value} type="button" role="menuitem" className={menuItem}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => { exec("formatBlock", b.value); setPanel(null); }}>
+                <span className={b.className}>{b.label}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        {panel === "font" && (
+          <div className={`${popover} w-56`} role="menu" aria-label="Fonte">
+            {RICH_FONTS.map((f) => (
+              <button key={f.label} type="button" role="menuitem" className={menuItem}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  if (f.value) exec("fontName", f.value);
+                  else exec("removeFormat");
+                  setPanel(null);
+                }}>
+                <span className="text-sm font-semibold"
+                  style={f.value ? { fontFamily: f.value } : undefined}>{f.label}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        {panel === "size" && (
+          <div className={`${popover} w-44`} role="menu" aria-label="Tamanho da fonte">
+            {RICH_SIZES.map((s) => (
+              <button key={s.value} type="button" role="menuitem" className={menuItem}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => { exec("fontSize", s.value); setPanel(null); }}>
+                <span className="text-sm font-semibold">{s.label}</span>
+                <span className="text-[11px] font-bold text-[var(--dim)]">{s.hint}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        {panel === "color" && colorPopover("color")}
+        {panel === "highlight" && colorPopover("highlight")}
+      </div>
+      {panel === "link" && (
         <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] px-3 py-2">
           <input value={linkUrl} onChange={(e) => setLinkUrl(e.target.value)}
-            placeholder="https://…" inputMode="url" aria-label="Endereço do link"
+            onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); insertLink(); } }}
+            placeholder="https://…" inputMode="url" aria-label="Endereço do link" autoFocus
             className={`${X_INPUT} mt-0 min-w-0 flex-1`} />
           <button type="button" className={X_PRIMARY} onClick={insertLink}>Inserir link</button>
         </div>
       )}
-      {imageOpen && (
+      {panel === "image" && (
         <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] px-3 py-2">
           <input value={imageUrl} onChange={(e) => setImageUrl(e.target.value)}
-            placeholder="https://…/imagem.jpg" inputMode="url" aria-label="Endereço da imagem"
+            onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); insertImage(); } }}
+            placeholder="https://…/imagem.jpg" inputMode="url" aria-label="Endereço da imagem" autoFocus
             className={`${X_INPUT} mt-0 min-w-0 flex-1`} />
           <button type="button" className={X_PRIMARY} onClick={insertImage}>Inserir imagem</button>
         </div>
@@ -9088,10 +9337,12 @@ function RichTextEditor({ value, onChange }: {
       <div ref={ref} contentEditable suppressContentEditableWarning
         role="textbox" aria-multiline="true" aria-label="Texto completo do aviso"
         data-placeholder="Escreva o conteúdo do aviso aqui…"
-        onInput={emit} onBlur={emit}
+        onInput={emit} onBlur={emit} onKeyUp={refreshActive} onMouseUp={refreshActive}
         className="rich-body rich-editor min-h-56 px-4 py-3 text-sm font-semibold" />
-      <p className="border-t border-[var(--border)] px-3 py-1.5 text-[11px] font-semibold text-[var(--dim)]">
-        {richTextPlain(value).length} caracteres · a prévia ao lado mostra como o membro vê
+      <p className="flex flex-wrap gap-x-2 rounded-b-xl border-t border-[var(--border)] px-3 py-1.5 text-[11px] font-semibold text-[var(--dim)]">
+        <span>{words} {words === 1 ? "palavra" : "palavras"} · {plain.length} caracteres</span>
+        <span aria-hidden>·</span>
+        <span>a prévia ao lado mostra como o membro vê</span>
       </p>
     </div>
   );
