@@ -10,7 +10,7 @@ name: Compilar APK Android
 # chave debug nova e o Android recusava instalar por cima
 # ("App não instalado"). Secrets necessários no repositório
 # (Settings → Secrets and variables → Actions):
-#   MERYW_KEYSTORE_BASE64    keystore (.jks/.keystore) em base64
+#   MERYW_KEYSTORE_BASE64    keystore PKCS12 (openssl, alias 'meryw') em base64
 #   MERYW_KEYSTORE_PASSWORD  senha do keystore
 #   MERYW_KEY_ALIAS          alias da chave
 #   MERYW_KEY_PASSWORD       senha da chave
@@ -92,8 +92,12 @@ jobs:
             exit 1
           fi
           # Conferir senha do keystore e alias já aqui, com erro claro,
-          # em vez de falhar no meio do Gradle.
-          if ! keytool -list -keystore "$RUNNER_TEMP/meryw-release.keystore" \
+          # em vez de falhar no meio do Gradle. O keystore é PKCS12
+          # (gerado via openssl): sem -storetype PKCS12 o keytool
+          # assume JKS pela extensão e a validação falha mesmo com
+          # senha e alias corretos.
+          if ! keytool -list -storetype PKCS12 \
+                -keystore "$RUNNER_TEMP/meryw-release.keystore" \
                 -storepass "$MERYW_KEYSTORE_PASSWORD" \
                 -alias "$MERYW_KEY_ALIAS" > /dev/null 2>&1; then
             echo "::error::Não foi possível abrir o keystore com MERYW_KEYSTORE_PASSWORD / MERYW_KEY_ALIAS. Confira os secrets."
