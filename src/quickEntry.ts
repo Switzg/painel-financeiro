@@ -24,9 +24,16 @@ export type QuickEntryResult = {
   /** Data detectada (AAAA-MM-DD) ou null = hoje. */
   date: string | null;
   status: "pago" | "pendente";
+  /** Parcelas detectadas ("12x") ou null = à vista. */
+  installments: number | null;
   /** Rótulos do que foi detectado, para mostrar os selos na tela. */
   detected: string[];
 };
+
+/* Nome de caixinha é texto livre ("C++", "Sonho (2027)"): sem escapar,
+   vira regex inválida e derruba a tela ao montar o padrão. */
+const escapeRegExp = (v: string) =>
+  v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 const normalize = (v: string) =>
   v.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
@@ -81,23 +88,11 @@ export function parseQuickEntry(
     if (m.index !== undefined) cut(m.index, m[0].length);
   };
 
-  /* ---------- valor ---------- */
-  // Candidatos: com R$, com vírgula decimal, com milhar ou inteiros.
-  // Prefere quem tem vírgula/R$; senão o último número (assim o "99" de
-  // "99 food 45" não vira valor).
-  const amountRe = /(r\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+,\d{1,2}|\d+\.\d{2}|\d+)/gi;
-  const candidates = [...restNorm.matchAll(amountRe)]
-    .filter((m) => amountTokenToCents(m[0]) !== null);
-  let amountCents: number | null = null;
-  if (candidates.length > 0) {
-    const withDecimal = candidates.filter((m) => m[0].includes(",") || m[1]);
-    const chosen = (withDecimal.length ? withDecimal : candidates).at(-1)!;
-    amountCents = amountTokenToCents(chosen[0]);
-    cutMatch(chosen);
-    if (amountCents !== null) detected.push("valor");
-  }
-
-  /* ---------- data e status ---------- */
+  /* ---------- data, parcelas e status (antes do valor) ---------- */
+  // Data e parcelas saem do texto ANTES de procurar o valor, senão os
+  // números delas viram o valor: em "boleto 150 vence 10/12" o último
+  // número é o 12 da data; em "tv 100 12x" é o 12 das parcelas. O
+  // status fica aqui embaixo, junto da data, como antes.
   let date: string | null = null;
   const shiftDay = (delta: number) => {
     const [y = 1970, m = 1, d = 1] = ctx.today.split("-").map(Number);
@@ -136,6 +131,36 @@ export function parseQuickEntry(
     detected.push("pendente");
   }
 
+  /* ---------- parcelas ("12x", "em 12x", "12 parcelas") ---------- */
+  let installments: number | null = null;
+  const installmentsMatch = restNorm.match(
+    /\b(?:em\s+)?(\d{1,2})\s*(?:x|parcelas?)\b/);
+  if (installmentsMatch) {
+    const n = Number(installmentsMatch[1]);
+    // Corta mesmo fora da faixa ("1x", "60x"): o número não é o valor.
+    cutMatch(installmentsMatch);
+    if (n >= 2 && n <= 48) {
+      installments = n;
+      detected.push(`${n}x`);
+    }
+  }
+
+  /* ---------- valor ---------- */
+  // Candidatos: com R$, com vírgula decimal, com milhar, decimal com
+  // ponto ("45.9" = 45,90) ou inteiros. Prefere quem tem vírgula/R$;
+  // senão o último número (assim o "99" de "99 food 45" não vira valor).
+  const amountRe = /(r\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+,\d{1,2}|\d+\.\d{1,2}|\d+)/gi;
+  const candidates = [...restNorm.matchAll(amountRe)]
+    .filter((m) => amountTokenToCents(m[0]) !== null);
+  let amountCents: number | null = null;
+  if (candidates.length > 0) {
+    const withDecimal = candidates.filter((m) => m[0].includes(",") || m[1]);
+    const chosen = (withDecimal.length ? withDecimal : candidates).at(-1)!;
+    amountCents = amountTokenToCents(chosen[0]);
+    cutMatch(chosen);
+    if (amountCents !== null) detected.push("valor");
+  }
+
   /* ---------- caixinha, aporte e resgate ---------- */
   let caixinhaId: number | null = null;
   let caixinhaName: string | null = null;
@@ -151,7 +176,7 @@ export function parseQuickEntry(
     if (full.length >= 3 && restNorm.includes(full)) score = 100 + full.length;
     else {
       const hits = nameWords(c.name).filter((w) =>
-        new RegExp(`\\b${w}\\b`).test(restNorm));
+        new RegExp(`\\b${escapeRegExp(w)}\\b`).test(restNorm));
       if (hits.length) score = hits.reduce((s, w) => s + w.length, 0);
     }
     if (score > 0 && (!bestCaixinha || score > bestCaixinha.score)) {
@@ -170,7 +195,7 @@ export function parseQuickEntry(
     if (fullIdx >= 0) cut(fullIdx, full.length);
     else {
       for (const w of nameWords(bestCaixinha.c.name)) {
-        const m = restNorm.match(new RegExp(`\\b${w}\\b`));
+        const m = restNorm.match(new RegExp(`\\b${escapeRegExp(w)}\\b`));
         if (m) cutMatch(m);
       }
     }
@@ -313,6 +338,7 @@ export function parseQuickEntry(
 
   return {
     type, amountCents, description, categoryId,
-    paymentMethod, cardLabel, caixinhaId, date, status, detected,
+    paymentMethod, cardLabel, caixinhaId, date, status, installments,
+    detected,
   };
 }

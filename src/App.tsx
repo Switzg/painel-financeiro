@@ -320,7 +320,11 @@ function dueLabel(date: string) {
 function parseAmountToCents(raw: string): number | null {
   const s = raw.trim().replace(/[R$\s]/g, "");
   if (!s) return null;
-  const normalized = s.includes(",") ? s.replace(/\./g, "").replace(",", ".") : s;
+  // "1.000" sem vírgula é milhar (R$ 1.000), não R$ 1 — mesmo critério
+  // do lançamento rápido. "45.9"/"45.90" seguem decimal com ponto.
+  const normalized = s.includes(",")
+    ? s.replace(/\./g, "").replace(",", ".")
+    : /^\d{1,3}(\.\d{3})+$/.test(s) ? s.replace(/\./g, "") : s;
   const value = Number(normalized);
   if (!Number.isFinite(value) || value <= 0) return null;
   return Math.round(value * 100);
@@ -451,7 +455,7 @@ function AdminMenuButton({ item, section, sub, onSection }: {
     const onPointer = (e: PointerEvent) => {
       if (!rootRef.current?.contains(e.target as Node) && !listRef.current?.contains(e.target as Node)) close();
     };
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); close(); } };
     const onScroll = (e: Event) => { if (!listRef.current?.contains(e.target as Node)) close(); };
     document.addEventListener("pointerdown", onPointer);
     document.addEventListener("keydown", onKey);
@@ -709,9 +713,11 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
     enabled: view !== "admin",
   });
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+  const noticeTimerRef = useRef<number | null>(null);
   const showNotice = (msg: string) => {
     setNotice(msg);
-    window.setTimeout(() => setNotice(""), 4200);
+    if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => setNotice(""), 4200);
   };
 
   // Retorno da autorização do OneDrive (?onedrive=conectado|erro):
@@ -1613,13 +1619,13 @@ function CardsCard({ data, onChanged, showNotice }: {
       {cards.map((inv) => (
         <article key={inv.id} aria-label={`Fatura ${inv.name}`}
           className="mt-3 border-t border-[var(--border)] pt-3 first:border-t-0">
-          <div className="flex items-center gap-2">
-            <h3 className="min-w-0 truncate text-sm font-black tracking-tight">{inv.name}</h3>
-            <span className="shrink-0 rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-[10px] font-extrabold text-[var(--dim)]">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="min-w-[6rem] truncate text-sm font-black tracking-tight">{inv.name}</h3>
+            <span className="max-w-full rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-[10px] font-extrabold text-[var(--dim)]">
               {inv.matchText ? `lançamentos “${inv.matchText}”` : "demais lançamentos"}
             </span>
             {inv.closingDayNextInvoice && (
-              <span className="shrink-0 rounded-full bg-[var(--closing-soft)] px-2 py-0.5 text-[10px] font-extrabold text-[var(--closing)]">
+              <span className="max-w-full rounded-full bg-[var(--closing-soft)] px-2 py-0.5 text-[10px] font-extrabold text-[var(--closing)]">
                 dia do fechamento → próxima fatura
               </span>
             )}
@@ -1711,7 +1717,7 @@ function CardsCard({ data, onChanged, showNotice }: {
           <div className="mt-4 flex gap-2">
             <button type="button" disabled={remove.isPending}
               onClick={() => remove.mutate(deleting.id)}
-              className="flex-1 rounded-full bg-[var(--expense)] py-2.5 text-sm font-extrabold text-white disabled:opacity-60">
+              className="flex-1 rounded-full bg-[var(--expense)] py-2.5 text-sm font-extrabold text-[var(--on-expense)] disabled:opacity-60">
               {remove.isPending ? "Excluindo…" : "Excluir cartão"}
             </button>
             <button type="button" onClick={() => setDeleting(null)}
@@ -1731,8 +1737,10 @@ function CardFormModal({ editing, onClose, onSaved }: {
   const { token } = useAuth();
   const [name, setName] = useState(editing?.name ?? "");
   const [matchText, setMatchText] = useState(editing?.matchText ?? "");
-  const [closingDay, setClosingDay] = useState(editing?.closingDay ?? 1);
-  const [dueDay, setDueDay] = useState(editing?.dueDay ?? 10);
+  // String até o submit: como número, apagar o campo voltava para 1
+  // na hora e não dava para digitar outro dia por cima.
+  const [closingDay, setClosingDay] = useState(String(editing?.closingDay ?? 1));
+  const [dueDay, setDueDay] = useState(String(editing?.dueDay ?? 10));
   const [limit, setLimit] = useState(
     editing?.limitCents != null ? centsToInput(editing.limitCents) : "",
   );
@@ -1750,7 +1758,7 @@ function CardFormModal({ editing, onClose, onSaved }: {
       const args = {
         token, name: name.trim(),
         matchText: matchText.trim() ? matchText.trim() : null,
-        closingDay, dueDay,
+        closingDay: Number(closingDay), dueDay: Number(dueDay),
         limitCents: limit.trim() ? parseAmountToCents(limit) : null,
         pendingPreviousCents: pendingPrevious.trim()
           ? (parseAmountToCents(pendingPrevious) ?? 0) : 0,
@@ -1766,6 +1774,12 @@ function CardFormModal({ editing, onClose, onSaved }: {
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!name.trim()) { setError("Dê um nome ao cartão, por exemplo Nubank."); return; }
+    const dayOk = (v: string) => /^\d{1,2}$/.test(v.trim())
+      && Number(v) >= 1 && Number(v) <= 31;
+    if (!dayOk(closingDay) || !dayOk(dueDay)) {
+      setError("Informe o dia de fechamento e o de vencimento, de 1 a 31.");
+      return;
+    }
     if (limit.trim() && parseAmountToCents(limit) === null) {
       setError("Informe um limite válido, por exemplo 5.000,00 — ou deixe vazio.");
       return;
@@ -1806,14 +1820,14 @@ function CardFormModal({ editing, onClose, onSaved }: {
             Dia de fechamento
             <input aria-label="Dia de fechamento da fatura" type="number" min={1} max={31}
               inputMode="numeric" value={closingDay}
-              onChange={(e) => setClosingDay(Math.min(31, Math.max(1, Number(e.target.value) || 1)))}
+              onChange={(e) => setClosingDay(e.target.value)}
               className={`${inputCls} num`} />
           </label>
           <label className={labelCls}>
             Dia de vencimento
             <input aria-label="Dia de vencimento da fatura" type="number" min={1} max={31}
               inputMode="numeric" value={dueDay}
-              onChange={(e) => setDueDay(Math.min(31, Math.max(1, Number(e.target.value) || 1)))}
+              onChange={(e) => setDueDay(e.target.value)}
               className={`${inputCls} num`} />
           </label>
         </div>
@@ -1841,9 +1855,9 @@ function CardFormModal({ editing, onClose, onSaved }: {
           <span className="text-sm font-bold">
             Compras no dia do fechamento vão para a próxima fatura
             <span className="block text-[11px] font-semibold text-[var(--dim)]">
-              Para banco que fecha de manhã: com fechamento dia {closingDay},
-              o ciclo vai de {closingDay} do mês anterior até a véspera do
-              fechamento. Desligado, a compra do dia {closingDay} entra na
+              Para banco que fecha de manhã: com fechamento dia {closingDay || "…"},
+              o ciclo vai de {closingDay || "…"} do mês anterior até a véspera do
+              fechamento. Desligado, a compra do dia {closingDay || "…"} entra na
               fatura que fecha nesse dia.
             </span>
           </span>
@@ -2063,7 +2077,7 @@ function TxList({ items, showDate = false, flat = false, onEdit, onDelete, onTog
       ? "rounded-[var(--radius)] border border-[var(--border)]"
       : "card mt-4"} divide-y divide-[var(--border)] overflow-hidden`}>
       {items.map((tx) => (
-        <li key={tx.id} className={`grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2.5 gap-y-1 px-3 py-3 min-[560px]:grid-cols-[auto_minmax(0,1fr)_auto] sm:gap-x-3 sm:px-4 ${tx.status === "pendente" ? "opacity-90" : ""}`}>
+        <li key={tx.id} className={`grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2.5 gap-y-1 px-3 py-3 min-[560px]:grid-cols-[auto_minmax(0,1fr)_auto] sm:grid-cols-[auto_auto_minmax(0,1fr)_auto] sm:gap-x-3 sm:px-4 ${tx.status === "pendente" ? "opacity-90" : ""}`}>
           <button type="button" onClick={() => onToggle(tx)}
             aria-label={tx.status === "pago"
               ? `Marcar ${tx.description || tx.categoryName} como pendente`
@@ -2071,7 +2085,7 @@ function TxList({ items, showDate = false, flat = false, onEdit, onDelete, onTog
             title={tx.status === "pago" ? "Pago — toque para voltar a pendente" : "Pendente — toque para baixar"}
             className={`grid h-10 w-10 shrink-0 place-items-center rounded-full border-2 transition ${
               tx.status === "pago"
-                ? "border-[var(--income)] bg-[var(--income)] text-white"
+                ? "border-[var(--income)] bg-[var(--income)] text-[var(--on-income)]"
                 : "border-[var(--amber)] bg-[var(--amber-soft)] text-transparent hover:text-[var(--warn)]"
             }`}>
             <Check size={15} strokeWidth={3} />
@@ -2139,7 +2153,7 @@ function UpcomingPanel({ data, onEdit, onToggle }: {
         <CalendarClock size={18} className="text-[var(--brand)]" />
         <h2 className="text-base font-black tracking-tight">A pagar e a receber</h2>
         {overdue.length > 0 && (
-          <span className="ml-auto rounded-full bg-[var(--expense)] px-2 py-0.5 text-[11px] font-extrabold text-white">
+          <span className="ml-auto rounded-full bg-[var(--expense)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--on-expense)]">
             {overdue.length} vencida{overdue.length === 1 ? "" : "s"}
           </span>
         )}
@@ -2844,7 +2858,7 @@ function CategoriesPanel({ categories, onChanged, showNotice }: {
             <div className="mt-1.5 flex flex-wrap gap-2">
               {CORES.map((c) => (
                 <button key={c} type="button" aria-label={`Cor ${c}`} aria-pressed={color === c} onClick={() => setColor(c)}
-                  className={`h-8 w-8 rounded-full ${color === c ? "ring-2 ring-[var(--text)] ring-offset-2 ring-offset-[var(--surface-alt)]" : ""}`}
+                  className={`h-8 min-h-0 w-8 rounded-full ${color === c ? "ring-2 ring-[var(--text)] ring-offset-2 ring-offset-[var(--surface-alt)]" : ""}`}
                   style={{ background: c }} />
               ))}
             </div>
@@ -2869,7 +2883,7 @@ function CategoriesPanel({ categories, onChanged, showNotice }: {
                 {!c.isDefault && (
                   <button type="button" aria-label={`Excluir categoria ${c.name}`}
                     onClick={() => { if (!user) { requireLogin(); return; } remove.mutate(c.id); }}
-                    className="grid h-6 w-6 place-items-center rounded-full text-[var(--dim)] hover:text-[var(--expense)]">
+                    className="grid h-6 min-h-0 w-6 place-items-center rounded-full text-[var(--dim)] hover:text-[var(--expense)]">
                     <X size={12} />
                   </button>
                 )}
@@ -2946,7 +2960,7 @@ function AppUpdateItem({ itemClass, hintClass }: { itemClass: string; hintClass:
       </button>
       {state.kind === "done" && state.downloadUrl && (state.installed === null || state.latest > state.installed) && (
         <a href={state.downloadUrl} target="_blank" rel="noopener noreferrer"
-          className="flex min-h-12 w-full items-center gap-3 rounded-2xl bg-[var(--brand)] px-4 py-3 text-left text-sm font-extrabold text-black">
+          className="flex min-h-12 w-full items-center gap-3 rounded-2xl bg-[var(--brand)] px-4 py-3 text-left text-sm font-extrabold text-[var(--on-brand)]">
           <Download size={18} className="shrink-0" />
           <span>Baixar o Meryw 1.{state.latest} (APK)<span className="block text-xs font-semibold opacity-80">Abre o download; depois é só abrir o arquivo e confirmar a instalação</span></span>
         </a>
@@ -3072,31 +3086,82 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
   );
 }
 
-const modalStack: Array<() => void> = [];
+/* Pilha de modais abertos: só o do topo responde a Escape/Tab.
+   Cada entrada chama o onClose MAIS RECENTE (ref), não o da montagem.
+   O overflow do body é guardado uma vez, pelo primeiro modal, e
+   restaurado pelo último a fechar — fechar fora de ordem (pai antes
+   do filho) não deixa a página travada sem rolagem. */
+const modalStack: Array<{ close: () => void }> = [];
+let modalSavedOverflow: string | null = null;
 function Modal({ title, onClose, wide = false, widthClass, children }: { title: string; onClose: () => void; wide?: boolean; widthClass?: string; children: ReactNode }) {
   // Portal no body: um ancestral com backdrop-filter/transform/animação
   // (ex.: cabeçalho com backdrop-blur, .view-enter) vira o bloco contentor
   // do fixed e o modal fica preso/deslocado na caixa desse ancestral.
+  const panelRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   useEffect(() => {
-    modalStack.push(onClose);
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    const entry = { close: () => onCloseRef.current() };
+    modalStack.push(entry);
+    if (modalSavedOverflow === null) {
+      modalSavedOverflow = document.body.style.overflow;
+      document.body.style.overflow = "hidden";
+    }
+    const previouslyFocused = document.activeElement instanceof HTMLElement
+      ? document.activeElement : null;
+    const panel = panelRef.current;
+    // Foco entra no modal (sem roubar de um campo com autoFocus).
+    if (panel && !panel.contains(document.activeElement)) {
+      panel.focus({ preventScroll: true });
+    }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && modalStack[modalStack.length - 1] === onClose) onClose();
+      if (modalStack[modalStack.length - 1] !== entry) return;
+      if (e.key === "Escape") {
+        // Dropdown aberto já tratou o Escape (preventDefault): só ele fecha.
+        if (!e.defaultPrevented) entry.close();
+        return;
+      }
+      if (e.key !== "Tab" || !panel) return;
+      const focusables = [...panel.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [contenteditable="true"], [tabindex]:not([tabindex="-1"])',
+      )].filter((el) => el.getClientRects().length > 0);
+      if (focusables.length === 0) {
+        e.preventDefault();
+        panel.focus({ preventScroll: true });
+        return;
+      }
+      const first = focusables[0]!;
+      const last = focusables[focusables.length - 1]!;
+      const active = document.activeElement;
+      if (e.shiftKey && (active === first || active === panel || !panel.contains(active))) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (active === last || !panel.contains(active))) {
+        e.preventDefault();
+        first.focus();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => {
-      const i = modalStack.lastIndexOf(onClose);
+      const i = modalStack.indexOf(entry);
       if (i >= 0) modalStack.splice(i, 1);
-      if (modalStack.length === 0) document.body.style.overflow = prevOverflow;
+      if (modalStack.length === 0 && modalSavedOverflow !== null) {
+        document.body.style.overflow = modalSavedOverflow;
+        modalSavedOverflow = null;
+      }
       window.removeEventListener("keydown", onKey);
+      // Devolve o foco a quem abriu (se ainda estiver na tela).
+      if (previouslyFocused && previouslyFocused !== document.body
+        && previouslyFocused.isConnected) {
+        previouslyFocused.focus({ preventScroll: true });
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   return createPortal(
     <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/55 p-0 sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-label={title}
       onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className={`flex max-h-[94dvh] w-full ${widthClass ?? (wide ? "max-w-2xl" : "max-w-md")} flex-col overflow-hidden rounded-t-3xl bg-[var(--surface)] sm:rounded-3xl`}>
+      <div ref={panelRef} tabIndex={-1} className={`modal-panel flex max-h-[94dvh] w-full ${widthClass ?? (wide ? "max-w-2xl" : "max-w-md")} flex-col overflow-hidden rounded-t-3xl bg-[var(--surface)] sm:rounded-3xl`}>
         <div className="flex shrink-0 items-center gap-2 px-4 pb-2 pt-3 sm:px-5">
           <h2 className="min-w-0 flex-1 truncate text-lg font-black tracking-tight">{title}</h2>
           <button type="button" aria-label="Fechar" onClick={onClose} className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-[var(--surface-alt)]">
@@ -3129,8 +3194,11 @@ function TransactionForm({ month, categories, editing, initial = null, suggestio
   const [description, setDescription] = useState(editing?.description ?? initial?.description ?? "");
   const [recurring, setRecurring] = useState(editing?.recurring ?? false);
   const [status, setStatus] = useState<TxStatus>(editing?.status ?? initial?.status ?? "pago");
-  const [parcelado, setParcelado] = useState(false);
-  const [installments, setInstallments] = useState(2);
+  const [parcelado, setParcelado] = useState(
+    !editing && (initial?.installments ?? 1) > 1);
+  // String até o submit: como número, apagar voltava para 2 na hora.
+  const [installments, setInstallments] = useState(
+    String(initial?.installments ?? 2));
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod | "">(
     editing?.paymentMethod ?? initial?.paymentMethod ?? "");
   const [cardLabel, setCardLabel] = useState(editing?.cardLabel ?? initial?.cardLabel ?? "");
@@ -3190,7 +3258,10 @@ function TransactionForm({ month, categories, editing, initial = null, suggestio
   });
   const caixinhaOptions = caixinhasQuery.data?.caixinhas ?? [];
   const amountCents = parseAmountToCents(amount);
-  const perInstallment = parcelado && amountCents !== null ? Math.round(amountCents / installments) : null;
+  const installmentsNum = /^\d{1,2}$/.test(installments.trim())
+    ? Number(installments) : NaN;
+  const perInstallment = parcelado && amountCents !== null
+    && installmentsNum >= 2 ? Math.round(amountCents / installmentsNum) : null;
 
   const save = useMutation({
     mutationFn: async (cents: number) => {
@@ -3211,7 +3282,7 @@ function TransactionForm({ month, categories, editing, initial = null, suggestio
       const r = await api.addTransaction({
         token, type, amountCents: cents, date, categoryId: selectedCategory,
         description: description.trim(), recurring: parcelado ? false : recurring,
-        status, installments: parcelado ? installments : 1,
+        status, installments: parcelado ? installmentsNum : 1,
         ...payment,
       });
       if (parcelado && r.created > 1) return `Compra parcelada em ${r.created}x criada — as parcelas entram como pendentes nos próximos meses.`;
@@ -3231,6 +3302,10 @@ function TransactionForm({ month, categories, editing, initial = null, suggestio
     if (cents === null) { setError("Informe um valor válido, por exemplo 250,00."); return; }
     if (!date) { setError("Escolha a data do lançamento."); return; }
     if (selectedCategory === null) { setError("Escolha uma categoria."); return; }
+    if (parcelado && !(installmentsNum >= 2 && installmentsNum <= 48)) {
+      setError("Informe o número de parcelas, de 2 a 48.");
+      return;
+    }
     setError("");
     save.mutate(cents);
   };
@@ -3243,11 +3318,11 @@ function TransactionForm({ month, categories, editing, initial = null, suggestio
       <form onSubmit={submit} className="space-y-4">
         <div className="grid grid-cols-2 gap-2" role="group" aria-label="Tipo de lançamento">
           <button type="button" aria-pressed={type === "despesa"} onClick={() => setType("despesa")}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-3 text-sm font-black ${type === "despesa" ? "border-[var(--expense)] bg-[var(--expense)] text-white" : "border-[var(--border)] text-[var(--dim)]"}`}>
+            className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-3 text-sm font-black ${type === "despesa" ? "border-[var(--expense)] bg-[var(--expense)] text-[var(--on-expense)]" : "border-[var(--border)] text-[var(--dim)]"}`}>
             <ArrowDownRight size={16} /> Despesa
           </button>
           <button type="button" aria-pressed={type === "receita"} onClick={() => setType("receita")}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-3 text-sm font-black ${type === "receita" ? "border-[var(--income)] bg-[var(--income)] text-white" : "border-[var(--border)] text-[var(--dim)]"}`}>
+            className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-3 text-sm font-black ${type === "receita" ? "border-[var(--income)] bg-[var(--income)] text-[var(--on-income)]" : "border-[var(--border)] text-[var(--dim)]"}`}>
             <ArrowUpRight size={16} /> Receita
           </button>
         </div>
@@ -3261,11 +3336,11 @@ function TransactionForm({ month, categories, editing, initial = null, suggestio
 
         <div className="grid grid-cols-2 gap-2" role="group" aria-label="Status do lançamento">
           <button type="button" aria-pressed={status === "pago"} onClick={() => setStatus("pago")}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-sm font-extrabold ${status === "pago" ? "border-[var(--income)] bg-[var(--income)] text-white" : "border-[var(--border)] text-[var(--dim)]"}`}>
+            className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-sm font-extrabold ${status === "pago" ? "border-[var(--income)] bg-[var(--income)] text-[var(--on-income)]" : "border-[var(--border)] text-[var(--dim)]"}`}>
             <Check size={15} /> {type === "receita" ? "Já recebi" : "Já paguei"}
           </button>
           <button type="button" aria-pressed={status === "pendente"} onClick={() => setStatus("pendente")}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-sm font-extrabold ${status === "pendente" ? "border-[var(--amber)] bg-[var(--amber)] text-white" : "border-[var(--border)] text-[var(--dim)]"}`}>
+            className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-sm font-extrabold ${status === "pendente" ? "border-[var(--amber)] bg-[var(--amber)] text-[var(--on-amber)]" : "border-[var(--border)] text-[var(--dim)]"}`}>
             <CalendarClock size={15} /> {type === "receita" ? "A receber" : "A pagar"}
           </button>
         </div>
@@ -3362,11 +3437,11 @@ function TransactionForm({ month, categories, editing, initial = null, suggestio
                 <label className="flex items-center gap-2 text-sm font-extrabold">
                   Parcelas
                   <input {...FIELDS.addTransaction.installments} aria-label="Número de parcelas" value={installments}
-                    onChange={(e) => setInstallments(Math.min(48, Math.max(2, Number(e.target.value) || 2)))}
+                    onChange={(e) => setInstallments(e.target.value)}
                     className="num w-20 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-2 text-base font-semibold outline-none focus:border-[var(--brand)]" />
                 </label>
                 <p className="num text-sm font-semibold text-[var(--dim)]">
-                  {perInstallment !== null ? `${installments}x de ${fmt(perInstallment)}` : "informe o valor total"}
+                  {perInstallment !== null ? `${installmentsNum}x de ${fmt(perInstallment)}` : "informe o valor total e as parcelas"}
                 </p>
               </div>
             )}
@@ -3438,14 +3513,14 @@ function DeleteConfirm({ tx, onClose, onDone }: { tx: Tx; onClose: () => void; o
               {isParcel ? "Só esta parcela" : "Só este mês"}
             </button>
             <button type="button" disabled={del.isPending} onClick={() => del.mutate("futuros")}
-              className="w-full rounded-full bg-[var(--expense)] py-3 text-sm font-black text-white disabled:opacity-60">
+              className="w-full rounded-full bg-[var(--expense)] py-3 text-sm font-black text-[var(--on-expense)] disabled:opacity-60">
               {isParcel ? "Esta e as parcelas seguintes" : "Este e os próximos meses"}
             </button>
           </div>
         </>
       ) : (
         <button type="button" disabled={del.isPending} onClick={() => del.mutate("um")}
-          className="mt-4 w-full rounded-full bg-[var(--expense)] py-3 text-sm font-black text-white disabled:opacity-60">
+          className="mt-4 w-full rounded-full bg-[var(--expense)] py-3 text-sm font-black text-[var(--on-expense)] disabled:opacity-60">
           {del.isPending ? "Excluindo…" : "Excluir"}
         </button>
       )}
@@ -3510,7 +3585,12 @@ const csvEscape = (s: string) => {
   const safe = /^[=+\-@\t\r]/.test(s.trimStart()) ? `'${s}` : s;
   return /[";\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 };
-const xmlEscape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+/* Além de escapar <>&", remove controles inválidos no XML 1.0
+   (\u0000-\u0008, \u000B, \u000C, \u000E-\u001F, \uFFFE/\uFFFF):
+   um só deles numa descrição faz o Excel recusar a planilha inteira. */
+const xmlEscape = (s: string) => s
+  .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, "")
+  .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const decimalComma = (cents: number) => (cents / 100).toFixed(2).replace(".", ",");
 const dateBR = (date: string) => {
   const [y = "", m = "", d = ""] = date.split("-");
@@ -3958,7 +4038,7 @@ function StatementImportDialog({ categories, onClose, onImported }: {
         <label className="block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
           Tipo de arquivo
           <Dropdown ariaLabel="Tipo de arquivo" value={source}
-            onChange={(v) => setSource(v as StatementSourceChoice)}
+            onChange={(v) => { setSource(v as StatementSourceChoice); setResult(null); setDrafts({}); }}
             className="mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-sm font-semibold normal-case tracking-normal text-[var(--text)] outline-none focus:border-[var(--brand)]"
             options={[{ value: "auto", label: "Detectar automaticamente" },
               { value: "nubank-fatura", label: "Fatura do Nubank (CSV)" },
@@ -4301,7 +4381,7 @@ function BulkDeleteDialog({ categories, onClose, onDone }: {
           <div className="mt-3 flex gap-2">
             <button type="button" disabled={remove.isPending}
               onClick={() => { setError(""); remove.mutate(); }}
-              className="inline-flex flex-1 items-center justify-center gap-2 rounded-full bg-[var(--expense)] py-3 text-sm font-black text-white disabled:opacity-60">
+              className="inline-flex flex-1 items-center justify-center gap-2 rounded-full bg-[var(--expense)] py-3 text-sm font-black text-[var(--on-expense)] disabled:opacity-60">
               <Trash2 size={16} /> {remove.isPending ? "Excluindo…" : "Excluir definitivamente"}
             </button>
             <button type="button" disabled={remove.isPending} onClick={() => setConfirming(false)}
@@ -4314,7 +4394,7 @@ function BulkDeleteDialog({ categories, onClose, onDone }: {
         <>
           <button type="button" disabled={selectedRows.length === 0}
             onClick={() => setConfirming(true)}
-            className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-full bg-[var(--expense)] py-3.5 text-sm font-black text-white disabled:opacity-50">
+            className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-full bg-[var(--expense)] py-3.5 text-sm font-black text-[var(--on-expense)] disabled:opacity-50">
             <Trash2 size={16} />
             {selectedRows.length > 0
               ? `Excluir ${selectedRows.length} lançamento${selectedRows.length === 1 ? "" : "s"} selecionado${selectedRows.length === 1 ? "" : "s"}`
@@ -4353,6 +4433,15 @@ function bytesToB64url(bytes: ArrayBuffer | Uint8Array): string {
 const passkeySupported = () =>
   typeof window !== "undefined" && "PublicKeyCredential" in window
   && Boolean(navigator.credentials?.create);
+
+/* Cancelar o prompt da passkey rejeita com NotAllowedError (mensagem
+   do navegador em inglês): traduz para pt-BR antes de mostrar. */
+const passkeyError = (e: unknown, fallback: string, cancelled: string): Error => {
+  if (e instanceof DOMException && (e.name === "NotAllowedError" || e.name === "AbortError")) {
+    return new Error(cancelled);
+  }
+  return e instanceof Error && e.message ? e : new Error(fallback);
+};
 
 async function loginWithPasskey(): Promise<
   { requiresTotp: false } | { requiresTotp: true; challengeToken: string }
@@ -4449,10 +4538,9 @@ function AuthForm({ isFirstSetup, canRegister, onAuthed, intro }: {
       if (r.requiresTotp) { setChallengeToken(r.challengeToken); setCode(""); }
       else onAuthed();
     },
-    onError: (e) => setError(
-      e instanceof Error && e.message
-        ? e.message
-        : "Não foi possível entrar com a passkey. Use e-mail e senha."),
+    onError: (e) => setError(passkeyError(e,
+      "Não foi possível entrar com a passkey. Use e-mail e senha.",
+      "Passkey cancelada. Tente de novo ou entre com e-mail e senha.").message),
   });
 
   const onSubmit = (e: FormEvent) => {
@@ -5881,7 +5969,7 @@ function CaixinhaDeleteConfirm({ caixinha, onClose, onDone }: {
           Cancelar
         </button>
         <button type="button" disabled={remove.isPending} onClick={() => remove.mutate()}
-          className="flex-1 rounded-full bg-[var(--expense)] px-4 py-2.5 text-sm font-extrabold text-white disabled:opacity-50">
+          className="flex-1 rounded-full bg-[var(--expense)] px-4 py-2.5 text-sm font-extrabold text-[var(--on-expense)] disabled:opacity-50">
           {remove.isPending ? "Excluindo…" : "Excluir"}
         </button>
       </div>
@@ -6132,7 +6220,7 @@ function BackupSection({ showNotice }: { showNotice: (m: string) => void }) {
             <button type="button"
               disabled={busy || !restoreFile || !restorePassword || !confirmRestore}
               onClick={() => restore.mutate()}
-              className="mt-3 rounded-full bg-[var(--expense)] px-5 py-3 text-sm font-black text-white disabled:opacity-60">
+              className="mt-3 rounded-full bg-[var(--expense)] px-5 py-3 text-sm font-black text-[var(--on-expense)] disabled:opacity-60">
               {restore.isPending ? "Restaurando…" : "Restaurar backup"}
             </button>
           </div>
@@ -6426,7 +6514,7 @@ function TwoFactorSection({ showNotice }: { showNotice?: (m: string) => void }) 
           </label>
           <div className="flex flex-wrap gap-2">
             <button type="submit" disabled={disable.isPending || !password || !code.trim()}
-              className="rounded-full bg-[var(--expense)] px-5 py-3 text-sm font-black text-white disabled:opacity-60">
+              className="rounded-full bg-[var(--expense)] px-5 py-3 text-sm font-black text-[var(--on-expense)] disabled:opacity-60">
               {disable.isPending ? "Desativando…" : "Confirmar desativação"}
             </button>
             <button type="button" onClick={() => { setDisabling(false); setPassword(""); setCode(""); setError(""); }}
@@ -6610,9 +6698,9 @@ function SecuritySection({ showNotice }: { showNotice?: (m: string) => void }) {
       queryClient.invalidateQueries({ queryKey: ["passkeys"] });
       ok("Passkey registrada. Você já pode entrar com biometria.");
     },
-    onError: (e) => fail(
-      e instanceof Error && e.message
-        ? e : new Error("Não foi possível registrar a passkey neste aparelho.")),
+    onError: (e) => fail(passkeyError(e,
+      "Não foi possível registrar a passkey neste aparelho.",
+      "Registro da passkey cancelado. Tente de novo quando quiser.")),
   });
   const removePasskey = useMutation({
     mutationFn: (passkeyId: number) => api.passkeyRemove({ token, passkeyId }),
@@ -6893,7 +6981,7 @@ const ticketStatusCls = (st: string) =>
         : "bg-[var(--surface-alt)] text-[var(--dim)]";
 const priorityCls = (pr: string) =>
   pr === "alta"
-    ? "bg-[var(--expense)] text-white"
+    ? "bg-[var(--expense)] text-[var(--on-expense)]"
     : pr === "media"
       ? "bg-[var(--amber-soft)] text-[var(--warn)]"
       : "bg-[var(--surface-alt)] text-[var(--dim)]";
@@ -7183,7 +7271,7 @@ function SubscriptionsSection({ users, showNotice }: {
               <p className="flex flex-wrap items-center gap-2 text-sm font-black">
                 <span className="break-words">{u.name}</span>
                 {u.username && <span className="text-[var(--brand)]">@{u.username}</span>}
-                <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${u.subscriptionStatus === "paga" ? "bg-[var(--brand-soft)] text-[var(--brand)]" : u.subscriptionStatus === "atrasada" ? "bg-[var(--expense)] text-white" : "bg-[var(--surface-alt)] text-[var(--dim)]"}`}>
+                <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${u.subscriptionStatus === "paga" ? "bg-[var(--brand-soft)] text-[var(--brand)]" : u.subscriptionStatus === "atrasada" ? "bg-[var(--expense)] text-[var(--on-expense)]" : "bg-[var(--surface-alt)] text-[var(--dim)]"}`}>
                   {SUBSCRIPTION_LABELS[u.subscriptionStatus]}
                 </span>
               </p>
@@ -7967,8 +8055,8 @@ function TicketDetailView({ ticketId, isAdmin, showNotice, onClosed }: {
             <div key={m.id} className={`flex ${mine ? "justify-end" : "justify-start"}`}>
               <div className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm ${m.isInternal
                 ? "border border-dashed border-[var(--warn)] bg-[var(--amber-soft)]"
-                : mine ? "bg-[var(--brand)] text-white shadow-sm" : "bg-[var(--surface)]"}`}>
-                <p className={`text-[11px] font-extrabold ${mine && !m.isInternal ? "text-white/85" : "text-[var(--dim)]"}`}>
+                : mine ? "bg-[var(--brand)] text-[var(--on-brand)] shadow-sm" : "bg-[var(--surface)]"}`}>
+                <p className={`text-[11px] font-extrabold ${mine && !m.isInternal ? "text-[var(--on-brand)] opacity-85" : "text-[var(--dim)]"}`}>
                   {fromAdmin
                     ? `Suporte · ${m.authorName}${m.authorUsername ? ` (@${m.authorUsername})` : ""}`
                     : `${m.authorName}${m.authorUsername ? ` (@${m.authorUsername})` : ""} · usuário`}
@@ -8459,7 +8547,7 @@ function ProfileAvatar({ name, size = "md" }: { name: string; size?: "md" | "lg"
     .map((w) => w[0]?.toUpperCase()).join("");
   return (
     <span aria-hidden
-      className={`grid shrink-0 place-items-center rounded-full bg-[var(--brand)] font-black text-white ${size === "lg" ? "h-20 w-20 text-2xl" : "h-12 w-12 text-base"}`}>
+      className={`grid shrink-0 place-items-center rounded-full bg-[var(--brand)] font-black text-[var(--on-brand)] ${size === "lg" ? "h-20 w-20 text-2xl" : "h-12 w-12 text-base"}`}>
       {initials || "?"}
     </span>
   );
@@ -8882,7 +8970,7 @@ function MyPlanModal({ onClose, showNotice }: {
             <p className="flex flex-wrap items-center gap-2 text-sm font-black">
               <Crown size={16} className="text-[var(--brand)]" />
               {d.plan ? `Plano ${d.plan.name}` : "Sem plano ativo"}
-              <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${d.subscriptionStatus === "paga" ? "bg-[var(--brand-soft)] text-[var(--brand)]" : d.subscriptionStatus === "atrasada" ? "bg-[var(--expense)] text-white" : "bg-[var(--surface)] text-[var(--dim)]"}`}>
+              <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${d.subscriptionStatus === "paga" ? "bg-[var(--brand-soft)] text-[var(--brand)]" : d.subscriptionStatus === "atrasada" ? "bg-[var(--expense)] text-[var(--on-expense)]" : "bg-[var(--surface)] text-[var(--dim)]"}`}>
                 assinatura {SUBSCRIPTION_LABELS[d.subscriptionStatus].toLowerCase()}
               </span>
             </p>
@@ -9401,7 +9489,7 @@ function RichTextEditor({ value, onChange }: {
     const onDown = (e: MouseEvent) => {
       if (!rootRef.current?.contains(e.target as Node)) setPanel(null);
     };
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setPanel(null); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); setPanel(null); } };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
     return () => {
@@ -9470,7 +9558,7 @@ function RichTextEditor({ value, onChange }: {
   const words = plain ? plain.split(/\s+/).filter(Boolean).length : 0;
 
   const btn = (on = false) =>
-    `grid h-8 w-8 shrink-0 place-items-center rounded-md transition-colors ${
+    `grid h-8 min-h-0 w-8 shrink-0 place-items-center rounded-md transition-colors ${
       on ? "bg-[var(--brand-soft)] text-[var(--brand)]"
         : "text-[var(--dim)] hover:bg-[var(--surface)] hover:text-[var(--text)]"}`;
   const divider = <span className="mx-1 h-5 w-px shrink-0 bg-[var(--border)]" aria-hidden />;
@@ -9487,7 +9575,7 @@ function RichTextEditor({ value, onChange }: {
   }) => (
     <button type="button" title={label} aria-label={label} aria-haspopup="menu"
       aria-expanded={panel === p}
-      className={`flex h-8 ${width} shrink-0 items-center justify-between gap-1 rounded-md px-2 text-xs font-bold transition-colors ${
+      className={`flex h-8 min-h-0 ${width} shrink-0 items-center justify-between gap-1 rounded-md px-2 text-xs font-bold transition-colors ${
         panel === p ? "bg-[var(--brand-soft)] text-[var(--brand)]"
           : "text-[var(--dim)] hover:bg-[var(--surface)] hover:text-[var(--text)]"}`}
       onMouseDown={(e) => e.preventDefault()}
@@ -9510,7 +9598,7 @@ function RichTextEditor({ value, onChange }: {
           const selected = (kind === "color" ? textColor : highlight) === c;
           return (
             <button key={c} type="button" title={c} aria-label={`Aplicar ${c}`}
-              className={`h-5 w-5 rounded-[5px] border border-black/40 transition-transform hover:scale-110 ${
+              className={`h-5 min-h-0 w-5 rounded-[5px] border border-black/40 transition-transform hover:scale-110 ${
                 selected ? "ring-2 ring-[var(--brand)] ring-offset-1 ring-offset-[var(--surface)]" : ""}`}
               style={{ backgroundColor: c }}
               onMouseDown={(e) => e.preventDefault()}
@@ -9527,10 +9615,10 @@ function RichTextEditor({ value, onChange }: {
           placeholder="#RRGGBB" aria-label="Cor personalizada em hexadecimal"
           className="h-8 w-24 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 font-mono text-xs font-bold text-[var(--text)] outline-none focus:border-[var(--brand)]" />
         <button type="button"
-          className="h-8 rounded-md bg-[var(--brand)] px-2.5 text-xs font-extrabold text-[#0b1f3a] hover:brightness-110"
+          className="h-8 min-h-0 rounded-md bg-[var(--brand)] px-2.5 text-xs font-extrabold text-[var(--on-brand)] hover:brightness-110"
           onClick={() => applyHex(kind)}>Aplicar</button>
         <button type="button" title="Remover cor"
-          className="ml-auto h-8 rounded-md px-2 text-xs font-bold text-[var(--dim)] hover:bg-[var(--surface-alt)] hover:text-[var(--text)]"
+          className="ml-auto h-8 min-h-0 rounded-md px-2 text-xs font-bold text-[var(--dim)] hover:bg-[var(--surface-alt)] hover:text-[var(--text)]"
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => { exec("removeFormat"); setPanel(null); }}>
           Automático
@@ -9832,7 +9920,7 @@ function NotificationsBell({ showNotice, onOpenTicket, onOpenNews }: {
         && !panelRef.current?.contains(e.target as Node)) close();
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { close(); buttonRef.current?.focus(); }
+      if (e.key === "Escape") { e.preventDefault(); close(); buttonRef.current?.focus(); }
     };
     const onResize = () => {
       const rect = buttonRef.current?.getBoundingClientRect();
@@ -9863,7 +9951,7 @@ function NotificationsBell({ showNotice, onOpenTicket, onOpenNews }: {
         className="relative grid h-11 w-11 shrink-0 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--brand)]">
         <Bell size={18} aria-hidden />
         {unread > 0 && (
-          <span className="num absolute -right-1 -top-1 grid min-h-5 min-w-5 place-items-center rounded-full bg-[var(--expense)] px-1 text-[11px] font-black text-white">
+          <span className="num absolute -right-1 -top-1 grid min-h-5 min-w-5 place-items-center rounded-full bg-[var(--expense)] px-1 text-[11px] font-black text-[var(--on-expense)]">
             {unread > 99 ? "99+" : unread}
           </span>
         )}
@@ -9890,7 +9978,7 @@ function NotificationsBell({ showNotice, onOpenTicket, onOpenNews }: {
               <>
                 <button type="button" disabled={clearAll.isPending}
                   onClick={() => clearAll.mutate()}
-                  className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[var(--expense)] px-3.5 py-2 text-xs font-black text-white disabled:opacity-60">
+                  className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[var(--expense)] px-3.5 py-2 text-xs font-black text-[var(--on-expense)] disabled:opacity-60">
                   <Trash2 size={14} aria-hidden /> Confirmar limpeza
                 </button>
                 <button type="button" className={X_GHOST}
@@ -10031,7 +10119,7 @@ function BannersStrip() {
           {banners.map((b, i) => (
             <button key={b.id} type="button" aria-label={`Ir para o banner ${i + 1}`}
               aria-pressed={i === safeIndex} onClick={() => setIndex(i)}
-              className={`h-2 rounded-full transition-all ${i === safeIndex ? "w-5 bg-[#e8a317]" : "w-2 bg-white/60"}`} />
+              className={`h-2 min-h-0 rounded-full transition-all ${i === safeIndex ? "w-5 bg-[#e8a317]" : "w-2 bg-white/60"}`} />
           ))}
           <button type="button" aria-label="Próximo banner"
             onClick={() => setIndex((safeIndex + 1) % banners.length)}
@@ -10316,7 +10404,7 @@ function AchievementsGoalsModal({ onClose, showNotice }: {
                       <>
                         <button type="button" disabled={remove.isPending}
                           onClick={() => remove.mutate(g.id)}
-                          className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[var(--expense)] px-3.5 py-2 text-xs font-black text-white disabled:opacity-60">
+                          className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[var(--expense)] px-3.5 py-2 text-xs font-black text-[var(--on-expense)] disabled:opacity-60">
                           <Trash2 size={13} aria-hidden /> Confirmar exclusão
                         </button>
                         <button type="button" className={X_GHOST}
@@ -10447,7 +10535,7 @@ function ReportProfileForm({ username, showNotice }: {
       {error && <p role="alert" className="mt-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
       <div className="mt-3 flex flex-wrap gap-2">
         <button type="submit" disabled={send.isPending}
-          className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[var(--expense)] px-4 py-2 text-xs font-black text-white disabled:opacity-60">
+          className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[var(--expense)] px-4 py-2 text-xs font-black text-[var(--on-expense)] disabled:opacity-60">
           <Send size={13} aria-hidden /> {send.isPending ? "Enviando…" : "Enviar denúncia"}
         </button>
         <button type="button" className={X_GHOST}
@@ -10652,7 +10740,7 @@ function DeleteAccountSection() {
           {error && <p role="alert" className="rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
           <div className="flex flex-wrap gap-2">
             <button type="submit" disabled={remove.isPending || !confirmed || !password}
-              className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[var(--expense)] px-4 py-2 text-xs font-black text-white disabled:opacity-60">
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[var(--expense)] px-4 py-2 text-xs font-black text-[var(--on-expense)] disabled:opacity-60">
               <Trash2 size={14} aria-hidden />
               {remove.isPending ? "Excluindo…" : "Excluir minha conta para sempre"}
             </button>
@@ -10762,7 +10850,7 @@ function NewContentDropdown({ onChoose }: { onChoose: (kind: "aviso" | "banner")
     const onPointer = (e: PointerEvent) => {
       if (!rootRef.current?.contains(e.target as Node) && !listRef.current?.contains(e.target as Node)) close();
     };
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); close(); } };
     const onScroll = (e: Event) => { if (!listRef.current?.contains(e.target as Node)) close(); };
     document.addEventListener("pointerdown", onPointer);
     document.addEventListener("keydown", onKey);
@@ -10839,7 +10927,7 @@ function ContentItemMenu({ label, suspended, busy, onEdit, onToggleSuspended, on
     const onPointer = (e: PointerEvent) => {
       if (!rootRef.current?.contains(e.target as Node) && !listRef.current?.contains(e.target as Node)) close();
     };
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); close(); } };
     const onScroll = (e: Event) => { if (!listRef.current?.contains(e.target as Node)) close(); };
     document.addEventListener("pointerdown", onPointer);
     document.addEventListener("keydown", onKey);
@@ -11156,7 +11244,7 @@ function AdminNewsSection({ showNotice, createRequest }: { showNotice: (m: strin
                 <>
                   <button type="button" disabled={remove.isPending}
                     onClick={() => remove.mutate(n.id)}
-                    className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[var(--expense)] px-3.5 py-2 text-xs font-black text-white disabled:opacity-60">
+                    className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[var(--expense)] px-3.5 py-2 text-xs font-black text-[var(--on-expense)] disabled:opacity-60">
                     Confirmar exclusão
                   </button>
                   <button type="button" className={X_GHOST}
@@ -11363,7 +11451,7 @@ function AdminBannersSection({ showNotice, createRequest }: { showNotice: (m: st
                 <>
                   <button type="button" disabled={remove.isPending}
                     onClick={() => remove.mutate(b.id)}
-                    className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[var(--expense)] px-3.5 py-2 text-xs font-black text-white disabled:opacity-60">
+                    className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[var(--expense)] px-3.5 py-2 text-xs font-black text-[var(--on-expense)] disabled:opacity-60">
                     Confirmar exclusão
                   </button>
                   <button type="button" className={X_GHOST}
@@ -11967,7 +12055,7 @@ function AdminUserActions({ user: u, showNotice }: {
           <div className="mt-4 flex flex-wrap gap-2">
             <button type="button" disabled={deleteUser.isPending || !deleteConfirmed}
               onClick={() => deleteUser.mutate()}
-              className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[var(--expense)] px-4 py-2 text-xs font-black text-white disabled:opacity-60">
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[var(--expense)] px-4 py-2 text-xs font-black text-[var(--on-expense)] disabled:opacity-60">
               <Trash2 size={14} aria-hidden />
               {deleteUser.isPending ? "Excluindo…" : "Excluir usuário para sempre"}
             </button>
@@ -12179,7 +12267,7 @@ function AdminPanel({ section, sub, onSub, showNotice, initialTicketId = null }:
                   </span>
                   {(u as typeof u & ProfileExtras).verified && <VerifiedBadge />}
                   {u.suspended && (
-                    <span className="rounded-full bg-[var(--expense)] px-2 py-0.5 text-[11px] font-extrabold text-white">suspenso</span>
+                    <span className="rounded-full bg-[var(--expense)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--on-expense)]">suspenso</span>
                   )}
                 </p>
                 <p className="break-words text-xs text-[var(--dim)]">
@@ -12347,12 +12435,18 @@ export function App() {
     try { localStorage.removeItem(TOKEN_KEY); } catch { /* ok */ }
     setToken("sessao");
     setLoginOpen(false);
-    void queryClient.invalidateQueries({ queryKey: ["auth"] });
-    void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+    // Troca de conta: limpa TODO o cache. As chaves não levam o id do
+    // usuário (["dashboard", "auth", mês]), então só invalidar auth/
+    // dashboard deixava caixinhas, tickets etc. da conta anterior na
+    // tela até o refetch — ou para sempre, se a query não remontasse.
+    queryClient.clear();
   };
 
-  const logout = () => {
-    void api.logout({ token }).catch(() => undefined);
+  const logout = async () => {
+    // Aguarda o servidor encerrar a sessão (e limpar o cookie) antes
+    // de soltar o token local: limpar antes permitia um login novo
+    // correr em paralelo e a resposta do logout apagar o cookie novo.
+    try { await api.logout({ token }); } catch { /* sai mesmo assim */ }
     try { localStorage.removeItem(TOKEN_KEY); } catch { /* ok */ }
     setToken("");
     queryClient.clear();

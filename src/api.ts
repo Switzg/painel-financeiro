@@ -1,4 +1,4 @@
-// Cliente RPC tipado do Painel Financeiro.
+// Cliente RPC tipado do Meryw.
 // Cada chamada faz POST /api com { action, args } e devolve o resultado;
 // erros do servidor chegam como { error: "mensagem" } e viram Error aqui,
 // para a interface mostrar a mensagem em pt-BR.
@@ -1289,6 +1289,10 @@ async function call(action: string, args: unknown): Promise<unknown> {
     finalArgs = obj;
   }
   let res: Response;
+  // Sem timeout, uma conexão pendurada deixa a tela "carregando" para
+  // sempre. 30s cobre importações/backup lentos e ainda destrava a UI.
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 30_000);
   try {
     res = await fetch("/api", {
       method: "POST",
@@ -1297,11 +1301,23 @@ async function call(action: string, args: unknown): Promise<unknown> {
         "x-csrf-token": csrfToken(),
       },
       body: JSON.stringify({ action, args: finalArgs }),
+      signal: controller.signal,
     });
-  } catch {
+  } catch (e) {
+    window.clearTimeout(timer);
+    if (e instanceof DOMException && e.name === "AbortError") {
+      throw new Error("O servidor demorou demais para responder. Tente de novo.");
+    }
     throw new Error("Sem conexão com o servidor. Verifique sua internet e tente de novo.");
   }
-  const data = (await res.json().catch(() => null)) as
+  // O timer só desliga depois do corpo lido: travar no meio da
+  // resposta também é timeout, não "algo deu errado".
+  const data = (await res.json().catch((e: unknown) => {
+    if (e instanceof DOMException && e.name === "AbortError") {
+      throw new Error("O servidor demorou demais para responder. Tente de novo.");
+    }
+    return null;
+  }).finally(() => window.clearTimeout(timer))) as
     | { result?: unknown; error?: string }
     | null;
   if (!res.ok || !data || typeof data.error === "string") {
