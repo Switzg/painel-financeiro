@@ -708,7 +708,8 @@ function maskMoneyValues<T>(value: T): T {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       if (typeof v === "number" && MASKED_KEY.test(k)) out[k] = 0;
-      else if (k === "detail" && typeof v === "string" && /R\$/.test(v)) {
+      else if (k === "detail" && typeof v === "string"
+        && /(R\$|\d+(?:[.,]\d+)?\s*%)/.test(v)) {
         out[k] = "Detalhes disponíveis após entrar.";
       } else out[k] = maskMoneyValues(v);
     }
@@ -1121,7 +1122,11 @@ type ActionContext = {
 };
 async function countRecentAttempts(key: string, windowMs: number): Promise<number> {
   const cutoff = Date.now() - windowMs;
-  await exec("DELETE FROM login_attempts WHERE key = ? AND created_at < ?", [key, Date.now() - 24 * 60 * 60 * 1000]);
+  // Expurgo por idade a cada consulta, de TODAS as chaves (não só a
+  // consultada): chaves de uso único (register:ip:..., login:ip:...)
+  // não acumulam para sempre. 24 h cobre a maior janela em uso (1 h).
+  await exec("DELETE FROM login_attempts WHERE created_at < ?",
+    [Date.now() - 24 * 60 * 60 * 1000]);
   return count(
     "SELECT count(*) AS n FROM login_attempts WHERE key = ? AND created_at >= ?",
     [key, cutoff],
@@ -1132,6 +1137,18 @@ async function recordAttempt(key: string) {
 }
 async function clearAttempts(key: string) {
   await exec("DELETE FROM login_attempts WHERE key = ?", [key]);
+}
+
+/** Limite por usuário para códigos (cupom/licença): só falhas contam,
+    na mesma tabela das tentativas de login. Sucesso não zera o
+    contador (quem conhece um código válido não ganha passe livre
+    para adivinhar outros). */
+async function assertCodeAttempts(key: string) {
+  if ((await countRecentAttempts(key, 15 * 60 * 1000)) >= 10) {
+    throw new Error(
+      "Muitas tentativas com código inválido. Aguarde 15 minutos e tente de novo.",
+    );
+  }
 }
 
 async function userFromToken(token: string | undefined): Promise<UserRow | null> {
@@ -1191,7 +1208,8 @@ async function requireAdmin(token: string): Promise<UserRow> {
 async function publicOwner(): Promise<UserRow | null> {
   // Administrador primeiro; sem admin, a primeira conta. Uma consulta só.
   return queryOne(
-    "SELECT * FROM users ORDER BY (role = 'admin') DESC, id ASC LIMIT 1",
+    `SELECT * FROM users WHERE suspended = 0
+     ORDER BY (role = 'admin') DESC, id ASC LIMIT 1`,
     [], toUserRow,
   );
 }
@@ -2378,7 +2396,7 @@ function cleanUrl(
 ): string | null {
   const v = (raw ?? "").trim();
   if (!v) return null;
-  if (v.length > 500 || /\s/.test(v)) {
+  if (v.length > 500 || /\s/.test(v) || v.includes("\\")) {
     throw new Error(`${label} inválido. Confira o endereço informado.`);
   }
   if (allowRelative && v.startsWith("/") && !v.startsWith("//")) return v;
@@ -2389,6 +2407,9 @@ function cleanUrl(
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new Error(`${label} inválido: use um endereço http ou https.`);
+  }
+  if (url.username || url.password) {
+    throw new Error(`${label} inválido: não use usuário/senha no endereço.`);
   }
   if (!url.hostname.includes(".")) {
     throw new Error(`${label} inválido. Confira o endereço informado.`);
@@ -2670,6 +2691,15 @@ function addMonthsToTs(ts: number, months: number): number {
     e registra a auditoria depois. */
 async function deleteUserCascade(target: UserRow) {
   const id = target.id;
+  // backup_config é única e sem coluna de dono: pertence ao admin
+  // dono (o primeiro admin). Excluir esse admin apaga a configuração
+  // (refresh token do OneDrive e chaves protegidas); excluir outro
+  // admin não desconecta o backup do dono.
+  const isOwnerAdmin = target.role === "admin"
+    && (await queryOne(
+      "SELECT id FROM users WHERE role = 'admin' ORDER BY id ASC LIMIT 1",
+      [], (r) => num(r.id),
+    )) === id;
   const stmt = (sql: string, args: (string | number | null)[] = [id]) => ({ sql, args });
   const writes = [
     stmt("DELETE FROM ticket_messages WHERE ticket_id IN (SELECT id FROM tickets WHERE user_id = ?)"),
@@ -2703,11 +2733,13 @@ async function deleteUserCascade(target: UserRow) {
     stmt("UPDATE licenses SET created_by = NULL WHERE created_by = ?"),
     stmt("UPDATE audit_log SET actor_user_id = NULL, actor_email = NULL WHERE actor_user_id = ?"),
     stmt(
-      "DELETE FROM login_attempts WHERE key IN (?, ?, ?, ?)",
+      "DELETE FROM login_attempts WHERE key IN (?, ?, ?, ?, ?, ?)",
       [`login:email:${target.email}`, `totp:email:${target.email}`,
        `recover:email:${target.email}`,
-       target.username ? `login:email:${target.username}` : ""],
+       target.username ? `login:email:${target.username}` : "",
+       `coupon:user:${id}`, `license:user:${id}`],
     ),
+    ...(isOwnerAdmin ? [stmt("DELETE FROM backup_config", [])] : []),
     stmt("DELETE FROM users WHERE id = ?"),
   ];
   await db().batch(writes, "write");
@@ -2715,8 +2747,13 @@ async function deleteUserCascade(target: UserRow) {
 
 /** Trava compartilhada: não apagar/rebaixar/suspender o último admin. */
 async function assertNotLastAdmin(target: UserRow, verb: string) {
-  if (target.role !== "admin") return;
-  const admins = await count("SELECT count(*) AS n FROM users WHERE role = 'admin'");
+  // Só admin ativo (não suspenso) conta: suspender/rebaixar/excluir
+  // um admin já suspenso não deixa o painel sem administrador, e um
+  // segundo admin suspenso não salva o último admin ativo.
+  if (target.role !== "admin" || target.suspended) return;
+  const admins = await count(
+    "SELECT count(*) AS n FROM users WHERE role = 'admin' AND suspended = 0",
+  );
   if (admins <= 1) {
     throw new Error(`Não é possível ${verb} o único administrador do painel.`);
   }
@@ -3283,6 +3320,10 @@ export const actions: Record<string, Handler> = {
     async (args) => {
       const me = await requireUser(args.token);
       const q = (args.query ?? "").replace(/^@+/, "").toLowerCase();
+      // Busca no SQL, antes do LIMIT: filtrar depois cortaria membros
+      // que existem além dos 100 primeiros. %/_/\ do texto são
+      // literais (ESCAPE), não curingas.
+      const like = `%${q.replace(/[\\%_]/g, "\\$&")}%`;
       const rows = await query(
         `SELECT u.*, p.name AS plan_name,
                 (SELECT count(*) FROM follows f WHERE f.followed_id = u.id)
@@ -3296,8 +3337,10 @@ export const actions: Record<string, Handler> = {
          LEFT JOIN plans p ON p.id = u.plan_id
          WHERE u.profile_visibility = 'publico' AND u.username IS NOT NULL
            AND u.suspended = 0
+           AND (? = '' OR lower(u.username) LIKE ? ESCAPE '\\'
+                OR lower(u.name) LIKE ? ESCAPE '\\')
          ORDER BY u.name COLLATE NOCASE ASC LIMIT 100`,
-        [me.id], (r) => ({
+        [me.id, q, like, like], (r) => ({
           user: toUserRow(r),
           planName: r.plan_name ? String(r.plan_name) : null,
           followersCount: num(r.followers_count),
@@ -3309,8 +3352,6 @@ export const actions: Record<string, Handler> = {
       // qualquer junção futura não pode duplicar a pessoa na tela).
       const seen = new Set<string>();
       const members = rows
-        .filter(({ user }) => !q
-          || user.username?.includes(q) || user.name.toLowerCase().includes(q))
         .filter(({ user }) => {
           const key = (user.username ?? `id:${user.id}`).toLowerCase();
           if (seen.has(key)) return false;
@@ -4397,6 +4438,8 @@ export const actions: Record<string, Handler> = {
     }),
     async (args, ctx) => {
       const user = await requireUser(args.token);
+      const attemptKey = `license:user:${user.id}`;
+      await assertCodeAttempts(attemptKey);
       const code = args.code.trim().toUpperCase();
       const license = await queryOne(
         `SELECT l.*, p.name AS plan_name, p.price_cents AS plan_price
@@ -4410,6 +4453,7 @@ export const actions: Record<string, Handler> = {
         }),
       );
       if (!license || license.status !== "disponivel") {
+        await recordAttempt(attemptKey);
         throw new Error("Licença inválida, já resgatada ou revogada. Confira o código.");
       }
       const now = Date.now();
@@ -4420,6 +4464,7 @@ export const actions: Record<string, Handler> = {
         [user.id, now, license.id], (r) => num(r.id),
       );
       if (claimed.length === 0) {
+        await recordAttempt(attemptKey);
         throw new Error("Licença inválida, já resgatada ou revogada. Confira o código.");
       }
       const expiresAt = license.durationDays
@@ -4456,21 +4501,29 @@ export const actions: Record<string, Handler> = {
       planId: z.number().int().positive().nullable().optional(),
     }),
     async (args) => {
-      await requireUser(args.token);
+      const user = await requireUser(args.token);
+      const attemptKey = `coupon:user:${user.id}`;
+      await assertCodeAttempts(attemptKey);
       const code = args.code.trim().toUpperCase().replace(/\s+/g, "");
       const coupon = await queryOne(
         `SELECT c.*, p.name AS plan_name FROM coupons c
          LEFT JOIN plans p ON p.id = c.plan_id WHERE c.code = ?`,
         [code], toCouponRow,
       );
-      if (!coupon || !coupon.active) throw new Error("Cupom inválido ou desativado.");
+      if (!coupon || !coupon.active) {
+        await recordAttempt(attemptKey);
+        throw new Error("Cupom inválido ou desativado.");
+      }
       if (coupon.expiresAt && coupon.expiresAt < Date.now()) {
+        await recordAttempt(attemptKey);
         throw new Error("Esse cupom já venceu.");
       }
       if (coupon.maxUses !== null && coupon.usedCount >= coupon.maxUses) {
+        await recordAttempt(attemptKey);
         throw new Error("Esse cupom já atingiu o limite de usos.");
       }
       if (coupon.planId && args.planId && coupon.planId !== args.planId) {
+        await recordAttempt(attemptKey);
         throw new Error(`Esse cupom vale só para o plano ${coupon.planName ?? ""}.`);
       }
       const planId = args.planId ?? coupon.planId;
@@ -4600,10 +4653,13 @@ export const actions: Record<string, Handler> = {
       const ticket = await loadTicket(args.ticketId);
       assertTicketAccess(user, ticket);
       const isAdminView = user.role === "admin";
+      // Nota interna é do suporte: o dono do ticket nunca a vê, mesmo
+      // sendo admin (aí ele está do lado de quem pediu ajuda).
+      const showInternal = isAdminView && ticket.userId !== user.id;
       const messages = await query(
         `SELECT m.*, u.name AS author_name, u.username AS author_username
          FROM ticket_messages m JOIN users u ON u.id = m.author_user_id
-         WHERE m.ticket_id = ? ${isAdminView ? "" : "AND m.is_internal = 0"}
+         WHERE m.ticket_id = ? ${showInternal ? "" : "AND m.is_internal = 0"}
          ORDER BY m.id ASC LIMIT 500`,
         [args.ticketId],
         (r) => ({
@@ -4659,12 +4715,19 @@ export const actions: Record<string, Handler> = {
       if (ticket.status === "fechado") {
         throw new Error("Esse ticket está fechado. Reabra para continuar a conversa.");
       }
-      const asAdmin = Boolean(args.asAdmin);
-      if (asAdmin && user.role !== "admin") {
+      if (args.asAdmin && user.role !== "admin") {
         throw new Error("Só o administrador responde como suporte.");
       }
+      // Admin respondendo ticket de outra pessoa é suporte, mesmo sem
+      // asAdmin no pedido: sem isso ele furava a trava de atendimento
+      // e a resposta saía como se fosse do dono.
+      const asAdmin = user.role === "admin"
+        && (Boolean(args.asAdmin) || ticket.userId !== user.id);
       if (args.internal && !asAdmin) {
         throw new Error("Nota interna é só do suporte.");
+      }
+      if (args.internal && ticket.userId === user.id) {
+        throw new Error("Nota interna não pode ser criada no seu próprio ticket.");
       }
       const now = Date.now();
       if (asAdmin) {
@@ -4674,11 +4737,14 @@ export const actions: Record<string, Handler> = {
           );
         }
         if (!ticket.assignedAdminId) {
-          await exec(
+          const assigned = await exec(
             `UPDATE tickets SET assigned_admin_id = ?, updated_at = ?
              WHERE id = ? AND assigned_admin_id IS NULL`,
             [user.id, now, args.ticketId],
           );
+          if (Number(assigned.rowsAffected ?? 0) === 0) {
+            throw new Error("Outro admin acabou de assumir esse ticket.");
+          }
         }
       }
       await exec(
@@ -4736,7 +4802,9 @@ export const actions: Record<string, Handler> = {
       if (args.asAdmin && user.role !== "admin") {
         throw new Error("Só o administrador fecha como suporte.");
       }
-      if (user.role === "admin" && args.asAdmin
+      const asAdmin = user.role === "admin"
+        && (Boolean(args.asAdmin) || ticket.userId !== user.id);
+      if (asAdmin
           && ticket.assignedAdminId && ticket.assignedAdminId !== user.id) {
         throw new Error(
           `Esse ticket está em atendimento por ${ticket.assignedName ?? "outro admin"}.`,
@@ -4754,7 +4822,7 @@ export const actions: Record<string, Handler> = {
           `INSERT INTO ticket_messages
              (ticket_id, author_user_id, author_role, body, created_at)
            VALUES (?, ?, ?, ?, ?)`,
-          [args.ticketId, user.id, args.asAdmin ? "admin" : "user",
+          [args.ticketId, user.id, asAdmin ? "admin" : "user",
            `Ticket fechado. Resolução: ${args.resolution.trim()}`, now],
         );
       }
@@ -4765,7 +4833,7 @@ export const actions: Record<string, Handler> = {
           message: `O ticket #${args.ticketId} “${ticket.subject}” foi fechado.`,
           linkKind: "ticket", linkId: args.ticketId, pref: "tickets",
         };
-        if (args.asAdmin) {
+        if (asAdmin) {
           if (ticket.userId !== user.id) await notifyUser(ticket.userId, opts);
         } else if (ticket.assignedAdminId && ticket.assignedAdminId !== user.id) {
           await notifyUser(ticket.assignedAdminId, opts);
@@ -4790,8 +4858,16 @@ export const actions: Record<string, Handler> = {
       if (args.asAdmin && user.role !== "admin") {
         throw new Error("Só o administrador reabre como suporte.");
       }
+      const asAdmin = user.role === "admin"
+        && (Boolean(args.asAdmin) || ticket.userId !== user.id);
+      if (asAdmin
+          && ticket.assignedAdminId && ticket.assignedAdminId !== user.id) {
+        throw new Error(
+          `Esse ticket está em atendimento por ${ticket.assignedName ?? "outro admin"}.`,
+        );
+      }
       if (ticket.status !== "fechado") return { ok: true };
-      if (!args.asAdmin) {
+      if (!asAdmin) {
         const site = await siteSettings();
         const open = await count(
           "SELECT count(*) AS n FROM tickets WHERE user_id = ? AND status <> 'fechado'",
@@ -4814,7 +4890,7 @@ export const actions: Record<string, Handler> = {
           `INSERT INTO ticket_messages
              (ticket_id, author_user_id, author_role, body, created_at)
            VALUES (?, ?, ?, ?, ?)`,
-          [args.ticketId, user.id, args.asAdmin ? "admin" : "user",
+          [args.ticketId, user.id, asAdmin ? "admin" : "user",
            args.message.trim(), now],
         );
       }
@@ -4825,7 +4901,7 @@ export const actions: Record<string, Handler> = {
           message: `O ticket #${args.ticketId} “${ticket.subject}” foi reaberto.`,
           linkKind: "ticket", linkId: args.ticketId, pref: "tickets",
         };
-        if (args.asAdmin) {
+        if (asAdmin) {
           if (ticket.userId !== user.id) await notifyUser(ticket.userId, opts);
         } else if (ticket.assignedAdminId && ticket.assignedAdminId !== user.id) {
           await notifyUser(ticket.assignedAdminId, opts);
@@ -4918,16 +4994,15 @@ export const actions: Record<string, Handler> = {
         );
       }
       const now = Date.now();
-      const claimed = await query(
+      const claimed = await exec(
         `UPDATE tickets SET assigned_admin_id = ?,
                 status = CASE WHEN status = 'aguardando_usuario'
                               THEN 'aguardando_usuario' ELSE 'em_atendimento' END,
                 updated_at = ?
-         WHERE id = ? AND (assigned_admin_id IS NULL OR assigned_admin_id = ?)
-         RETURNING id`,
-        [admin.id, now, args.ticketId, admin.id], (r) => num(r.id),
+         WHERE id = ? AND (assigned_admin_id IS NULL OR assigned_admin_id = ?)`,
+        [admin.id, now, args.ticketId, admin.id],
       );
-      if (claimed.length === 0) {
+      if (Number(claimed.rowsAffected ?? 0) === 0) {
         throw new Error("Outro admin acabou de assumir esse ticket.");
       }
       await logAudit(admin, "ticket_assumido", `#${args.ticketId}`, ctx);
@@ -4966,19 +5041,28 @@ export const actions: Record<string, Handler> = {
       const admin = await requireAdmin(args.token);
       const ticket = await loadTicket(args.ticketId);
       if (ticket.status === "fechado") throw new Error("Ticket fechado não transfere.");
+      if (ticket.assignedAdminId && ticket.assignedAdminId !== admin.id) {
+        throw new Error(
+          `Esse ticket está em atendimento por ${ticket.assignedName ?? "outro admin"}.`,
+        );
+      }
       const target = await queryOne(
         "SELECT * FROM users WHERE id = ? AND role = 'admin' AND suspended = 0",
         [args.toAdminId], toUserRow,
       );
       if (!target) throw new Error("Admin de destino não encontrado.");
       const now = Date.now();
-      await exec(
+      const moved = await exec(
         `UPDATE tickets SET assigned_admin_id = ?,
                 status = CASE WHEN status = 'aguardando_usuario'
                               THEN 'aguardando_usuario' ELSE 'em_atendimento' END,
-                updated_at = ? WHERE id = ?`,
-        [target.id, now, args.ticketId],
+                updated_at = ?
+         WHERE id = ? AND (assigned_admin_id IS NULL OR assigned_admin_id = ?)`,
+        [target.id, now, args.ticketId, admin.id],
       );
+      if (Number(moved.rowsAffected ?? 0) === 0) {
+        throw new Error("Esse ticket acabou de ser assumido por outro admin.");
+      }
       await exec(
         `INSERT INTO ticket_messages
            (ticket_id, author_user_id, author_role, is_internal, body, created_at)
@@ -5005,6 +5089,11 @@ export const actions: Record<string, Handler> = {
     async (args, ctx) => {
       const admin = await requireAdmin(args.token);
       const ticket = await loadTicket(args.ticketId);
+      if (ticket.assignedAdminId && ticket.assignedAdminId !== admin.id) {
+        throw new Error(
+          `Esse ticket está em atendimento por ${ticket.assignedName ?? "outro admin"}.`,
+        );
+      }
       const now = Date.now();
       let category: TicketCategoryRow | null = null;
       if (args.categoryId) {
@@ -5014,7 +5103,7 @@ export const actions: Record<string, Handler> = {
         );
         if (!category) throw new Error("Categoria não encontrada.");
       }
-      await exec(
+      const updated = await exec(
         `UPDATE tickets SET
            status = COALESCE(?, status),
            closed_at = CASE WHEN ? = 'fechado' THEN ?
@@ -5026,12 +5115,15 @@ export const actions: Record<string, Handler> = {
            category = COALESCE(?, category),
            category_name = COALESCE(?, category_name),
            updated_at = ?
-         WHERE id = ?`,
+         WHERE id = ? AND (assigned_admin_id IS NULL OR assigned_admin_id = ?)`,
         [args.status ?? null, args.status ?? null, now, args.status ?? null,
          args.priority ?? null, args.priority ?? null,
          category?.id ?? null, category?.slug ?? null, category?.name ?? null,
-         now, args.ticketId],
+         now, args.ticketId, admin.id],
       );
+      if (Number(updated.rowsAffected ?? 0) === 0) {
+        throw new Error("Esse ticket acabou de ser assumido por outro admin.");
+      }
       await logAudit(admin, "ticket_atualizado",
         `#${args.ticketId} status=${args.status ?? ticket.status} prioridade=${args.priority ?? ticket.priority}${category ? ` categoria=${category.name}` : ""}`,
         ctx);
@@ -7668,18 +7760,30 @@ export const actions: Record<string, Handler> = {
             || (target.profileVisibility !== "publico" && target.role !== "admin")) {
           throw new Error("Perfil não encontrado ou privado.");
         }
-        await exec(
+        const inserted = await exec(
           `INSERT INTO follows (follower_id, followed_id, created_at)
            VALUES (?, ?, ?) ON CONFLICT(follower_id, followed_id) DO NOTHING`,
           [me.id, target.id, Date.now()],
         );
         following = true;
-        await notifyUser(target.id, {
-          type: "follow", title: "Novo seguidor",
-          message: `${me.name}${me.username ? ` (@${me.username})` : ""} `
-            + "começou a seguir você.",
-          linkKind: "profile", linkId: me.id,
-        });
+        // Cooldown anti-spam: seguir/deixar de seguir em ciclo não
+        // gera uma notificação por volta — no máximo uma a cada 24 h
+        // da mesma pessoa para o mesmo perfil.
+        const recentNotice = await count(
+          `SELECT count(*) AS n FROM notifications
+           WHERE user_id = ? AND type = 'follow'
+             AND link_kind = 'profile' AND link_id = ?
+             AND created_at >= ?`,
+          [target.id, me.id, Date.now() - 24 * 60 * 60 * 1000],
+        );
+        if (Number(inserted.rowsAffected ?? 0) > 0 && recentNotice === 0) {
+          await notifyUser(target.id, {
+            type: "follow", title: "Novo seguidor",
+            message: `${me.name}${me.username ? ` (@${me.username})` : ""} `
+              + "começou a seguir você.",
+            linkKind: "profile", linkId: me.id,
+          });
+        }
       }
       const counts = await followCounts(target.id);
       return {
@@ -7901,8 +8005,10 @@ export const actions: Record<string, Handler> = {
       if (!target) throw new Error("Usuário não encontrado.");
       await assertNotLastAdmin(target, "excluir");
       await deleteUserCascade(target);
+      // Sem e-mail/identificador do excluído na auditoria: a conta
+      // foi apagada, o registro não guarda dado pessoal dela.
       await logAudit(admin, "usuario_excluido",
-        `${target.email} (dados apagados em cascata)`, ctx);
+        "conta de usuário excluída (dados apagados em cascata)", ctx);
       return { ok: true };
     },
   ),
@@ -8221,7 +8327,9 @@ export const actions: Record<string, Handler> = {
 export async function runAction(
   action: string, args: unknown, ctx: ActionContext = { ip: "desconhecido" },
 ): Promise<unknown> {
-  const handler = actions[action];
+  // hasOwn: "constructor"/"toString"/"__proto__" etc. não são ações
+  // (sem isso, actions[action] herdava do protótipo de Object).
+  const handler = Object.hasOwn(actions, action) ? actions[action] : undefined;
   if (!handler) throw new Error("Ação desconhecida.");
   await ensureSchema();
   let finalArgs = args;
