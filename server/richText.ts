@@ -9,7 +9,7 @@ const ALLOWED_TAGS = new Set([
   "p", "br", "strong", "b", "em", "i", "u", "s", "strike", "del",
   "h1", "h2", "h3", "h4", "h5", "h6",
   "ul", "ol", "li", "blockquote", "pre", "code",
-  "a", "span", "div", "sub", "sup", "img", "hr",
+  "a", "span", "div", "sub", "sup", "img", "hr", "font", "mark",
 ]);
 
 // Tags cujo conteúdo inteiro some junto (não só a tag).
@@ -67,6 +67,22 @@ export function safeRichUrl(raw: string | null | undefined): string | null {
   }
 }
 
+/* Fontes que o editor oferece (allowlist exata, sem aspas/espaços). */
+const SAFE_FONT_FAMILIES = new Map([
+  ["georgia,timesnewroman,serif", "Georgia, 'Times New Roman', serif"],
+  ["verdana,tahoma,sans-serif", "Verdana, Tahoma, sans-serif"],
+  ["ui-monospace,couriernew,monospace", "ui-monospace, 'Courier New', monospace"],
+  ["georgia", "Georgia, 'Times New Roman', serif"],
+  ["verdana", "Verdana, Tahoma, sans-serif"],
+  ["couriernew", "ui-monospace, 'Courier New', monospace"],
+]);
+
+function safeColor(value: string): boolean {
+  return /^#[0-9a-f]{3,8}$/.test(value) ||
+    /^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*(,\s*(0|1|0?\.\d+)\s*)?\)$/.test(value) ||
+    /^[a-z]{3,20}$/.test(value);
+}
+
 function safeStyle(raw: string): string {
   const kept: string[] = [];
   for (const part of raw.split(";")) {
@@ -77,14 +93,22 @@ function safeStyle(raw: string): string {
     if (prop === "text-align" && ["left", "center", "right", "justify"].includes(value)) {
       kept.push(`text-align:${value}`);
     } else if (
-      (prop === "color" || prop === "background-color") &&
-      (/^#[0-9a-f]{3,8}$/.test(value) ||
-        /^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*(,\s*(0|1|0?\.\d+)\s*)?\)$/.test(value) ||
-        /^[a-z]{3,20}$/.test(value))
+      (prop === "color" || prop === "background-color") && safeColor(value)
     ) {
       kept.push(`${prop}:${value}`);
-    } else if (prop === "font-size" && /^(0\.75|0\.875|1|1\.25|1\.5|2)(em|rem)$/.test(value)) {
+    } else if (
+      prop === "font-size" &&
+      (/^(0\.75|0\.875|1|1\.125|1\.25|1\.5|1\.75|2)(em|rem)$/.test(value) ||
+        ["x-small", "small", "medium", "large", "x-large", "xx-large"].includes(value))
+    ) {
+      /* Palavras-chave são o que o execCommand fontSize gera. */
       kept.push(`font-size:${value}`);
+    } else if (prop === "font-family") {
+      const family = SAFE_FONT_FAMILIES.get(value.replace(/["'\s]/g, ""));
+      if (family) kept.push(`font-family:${family}`);
+    } else if (prop === "margin-left" && /^\d{1,3}px$/.test(value) && parseInt(value) <= 200) {
+      /* Recuo (indent) do editor. */
+      kept.push(`margin-left:${value}`);
     }
   }
   return kept.join(";");
@@ -168,7 +192,17 @@ export function sanitizeRichHtml(input: string): string {
       const alt = escapeHtml(decodeEntities(get("alt")).slice(0, 200));
       attrHtml = ` src="${escapeHtml(src)}" alt="${alt}" loading="lazy"`;
     }
-    const style = [safeStyle(get("style")), alignFromClass(get("class"))]
+    /* <font color/face> (execCommand sem CSS em navegador antigo)
+       vira style seguro; qualquer outro atributo some. */
+    const fontStyle: string[] = [];
+    if (tag === "font") {
+      const color = get("color").trim().toLowerCase();
+      if (safeColor(color)) fontStyle.push(`color:${color}`);
+      const family = SAFE_FONT_FAMILIES.get(
+        get("face").trim().toLowerCase().replace(/["'\s]/g, ""));
+      if (family) fontStyle.push(`font-family:${family}`);
+    }
+    const style = [safeStyle(get("style")), alignFromClass(get("class")), ...fontStyle]
       .filter(Boolean)
       .join(";");
     if (style && tag !== "a" && tag !== "img") {
