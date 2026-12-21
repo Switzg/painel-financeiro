@@ -9991,7 +9991,7 @@ function PaymentRow({ p, showUser = false }: { p: SubscriptionPaymentOut; showUs
             {p.planName ? ` · plano ${p.planName}` : ""}
           </span>
         </p>
-        <p className="break-words text-xs font-semibold text-[var(--dim)]">
+        <p className="mt-0.5 break-words text-xs font-semibold leading-relaxed text-[var(--dim)]">
           {showUser && (p.userName || p.username || p.userEmail)
             ? `${p.userName ?? ""}${p.username ? ` (@${p.username})` : ""}${p.userEmail ? ` · ${p.userEmail}` : ""} · `
             : ""}
@@ -10161,7 +10161,97 @@ function AdminBroadcastSection({ showNotice }: { showNotice: (m: string) => void
   );
 }
 
-function AdminNewsSection({ showNotice }: { showNotice: (m: string) => void }) {
+
+/* Criação unificada de conteúdo: um botão "Novo" com dropdown próprio
+   (portal no body, mesmo padrão visual dos demais dropdowns) para
+   escolher entre novo aviso e novo banner. */
+function NewContentDropdown({ onChoose }: { onChoose: (kind: "aviso" | "banner") => void }) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ top?: number; bottom?: number; left: number; width: number; maxHeight: number } | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const listId = useId();
+  const close = () => setOpen(false);
+  const toggle = () => {
+    if (open) { close(); return; }
+    const rect = buttonRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const base = dropdownPosition(rect, window.innerWidth, window.innerHeight);
+    // Alinha a lista à direita do botão (ele fica no canto da seção).
+    const width = Math.max(base.width, 220);
+    setPos({ ...base, width, left: Math.min(Math.max(8, rect.right - width), Math.max(8, window.innerWidth - width - 8)) });
+    setOpen(true);
+  };
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (e: PointerEvent) => {
+      if (!rootRef.current?.contains(e.target as Node) && !listRef.current?.contains(e.target as Node)) close();
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
+    const onScroll = (e: Event) => { if (!listRef.current?.contains(e.target as Node)) close(); };
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [open]);
+  const options: { kind: "aviso" | "banner"; label: string; hint: string; Icon: typeof Newspaper }[] = [
+    { kind: "aviso", label: "Novo aviso", hint: "Texto em Mais ações → Avisos", Icon: Newspaper },
+    { kind: "banner", label: "Novo banner", hint: "Faixa no topo do painel", Icon: ImageIcon },
+  ];
+  return (
+    <div ref={rootRef} className="relative shrink-0">
+      <button ref={buttonRef} type="button" aria-haspopup="menu" aria-expanded={open}
+        aria-controls={listId} onClick={toggle} className={X_PRIMARY}>
+        <Plus size={14} aria-hidden /> Novo
+        <ChevronDown size={14} aria-hidden
+          className={`transition-transform duration-200 ${open ? "rotate-180" : ""}`} />
+      </button>
+      {open && pos && createPortal(
+        <div ref={listRef} id={listId} role="menu" aria-label="Criar novo conteúdo"
+          className="dropdown-pop fixed z-[70] overflow-y-auto overscroll-contain rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-2xl shadow-black/25"
+          style={{ top: pos.top, bottom: pos.bottom, left: pos.left, width: pos.width, maxHeight: pos.maxHeight }}>
+          {options.map(({ kind, label, hint, Icon }) => (
+            <button key={kind} type="button" role="menuitem"
+              onClick={() => { close(); onChoose(kind); }}
+              className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-[var(--brand-soft)]">
+              <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[var(--amber-soft)] text-[var(--amber)]">
+                <Icon size={16} aria-hidden />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-sm font-extrabold text-[var(--text)]">{label}</span>
+                <span className="block text-xs font-semibold text-[var(--dim)]">{hint}</span>
+              </span>
+            </button>
+          ))}
+        </div>, document.body)}
+    </div>
+  );
+}
+
+function AdminContentSections({ showNotice }: { showNotice: (m: string) => void }) {
+  const [createRequest, setCreateRequest] = useState<{ kind: "aviso" | "banner"; nonce: number } | null>(null);
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-3 px-1">
+        <h2 className="text-base font-black tracking-tight">Conteúdo para os membros</h2>
+        <div className="ml-auto">
+          <NewContentDropdown onChoose={(kind) => setCreateRequest({ kind, nonce: Date.now() })} />
+        </div>
+      </div>
+      <AdminNewsSection showNotice={showNotice} createRequest={createRequest} />
+      <AdminBannersSection showNotice={showNotice} createRequest={createRequest} />
+    </>
+  );
+}
+
+function AdminNewsSection({ showNotice, createRequest }: { showNotice: (m: string) => void; createRequest: { kind: "aviso" | "banner"; nonce: number } | null }) {
   const { token } = useAuth();
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState<NewsOut | null>(null);
@@ -10175,6 +10265,7 @@ function AdminNewsSection({ showNotice }: { showNotice: (m: string) => void }) {
   const [featured, setFeatured] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [error, setError] = useState("");
+  const sectionRef = useRef<HTMLElement>(null);
   const list = useQuery({
     queryKey: ["admin-news"],
     queryFn: () => apiX.adminNewsList({ token }),
@@ -10201,6 +10292,12 @@ function AdminNewsSection({ showNotice }: { showNotice: (m: string) => void }) {
     setBody(""); setCategory(""); setImageUrl("");
     setPublished(true); setFeatured(false);
   };
+  useEffect(() => {
+    if (createRequest?.kind !== "aviso") return;
+    resetForm(); setFormOpen(true);
+    sectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [createRequest]);
   const startEdit = (n: NewsOut) => {
     setEditing(n); setFormOpen(true); setTitle(n.title); setSummary(n.summary);
     setBody(n.body); setCategory(n.category); setImageUrl(n.imageUrl ?? "");
@@ -10229,18 +10326,14 @@ function AdminNewsSection({ showNotice }: { showNotice: (m: string) => void }) {
     onError: (e) => setError(errText(e, "Não foi possível excluir o aviso.")),
   });
   return (
-    <section aria-label="Avisos" className="card min-w-0 p-4 sm:p-5">
-      <div className="flex flex-wrap items-center gap-2">
+    <section ref={sectionRef} aria-label="Avisos" className="card min-w-0 scroll-mt-24 p-4 sm:p-5">
+      <div className="flex flex-wrap items-center gap-3">
         <Newspaper size={18} className="text-[var(--brand)]" aria-hidden />
         <h2 className="text-lg font-black tracking-tight">Avisos</h2>
         <button type="button" className={`${X_GHOST} ml-auto`}
           disabled={localizeAll.isPending}
           onClick={() => localizeAll.mutate()}>
           {localizeAll.isPending ? "Copiando imagens…" : "Copiar imagens externas"}
-        </button>
-        <button type="button" className={X_PRIMARY}
-          onClick={() => { resetForm(); setFormOpen(true); }}>
-          <Plus size={14} aria-hidden /> Novo aviso
         </button>
       </div>
       <p className="mt-1 text-sm text-[var(--dim)]">
@@ -10330,7 +10423,7 @@ function AdminNewsSection({ showNotice }: { showNotice: (m: string) => void }) {
       )}
       <ul className="mt-3 divide-y divide-[var(--border)]">
         {(list.data?.news ?? []).map((n) => (
-          <li key={n.id} className="flex flex-wrap items-center gap-2 py-3">
+          <li key={n.id} className="flex flex-wrap items-center gap-x-6 gap-y-3 py-4 sm:gap-x-8">
             <SafeImage src={n.imageUrl} alt=""
               className="h-12 w-20 shrink-0 rounded-xl object-cover"
               fallback={(
@@ -10338,7 +10431,7 @@ function AdminNewsSection({ showNotice }: { showNotice: (m: string) => void }) {
                   <Newspaper size={18} aria-hidden />
                 </span>
               )} />
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 pr-1 sm:pr-2">
               <p className="flex flex-wrap items-center gap-1.5 text-sm font-black">
                 <span className="break-words">{n.title}</span>
                 <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${n.published ? "bg-[var(--brand-soft)] text-[var(--brand)]" : "bg-[var(--surface-alt)] text-[var(--dim)]"}`}>
@@ -10355,7 +10448,7 @@ function AdminNewsSection({ showNotice }: { showNotice: (m: string) => void }) {
                 {` · ${n.views} visualizaç${n.views === 1 ? "ão" : "ões"}`}
               </p>
             </div>
-            <div className="flex flex-wrap gap-2">
+            <div className="ml-auto flex shrink-0 flex-wrap gap-2.5 pl-1 sm:pl-2">
               <button type="button" className={X_GHOST} onClick={() => startEdit(n)}>
                 <Pencil size={13} aria-hidden /> Editar
               </button>
@@ -10386,7 +10479,7 @@ function AdminNewsSection({ showNotice }: { showNotice: (m: string) => void }) {
   );
 }
 
-function AdminBannersSection({ showNotice }: { showNotice: (m: string) => void }) {
+function AdminBannersSection({ showNotice, createRequest }: { showNotice: (m: string) => void; createRequest: { kind: "aviso" | "banner"; nonce: number } | null }) {
   const { token } = useAuth();
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState<BannerOut | null>(null);
@@ -10399,6 +10492,7 @@ function AdminBannersSection({ showNotice }: { showNotice: (m: string) => void }
   const [sort, setSort] = useState("0");
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [error, setError] = useState("");
+  const sectionRef = useRef<HTMLElement>(null);
   const list = useQuery({
     queryKey: ["admin-banners"],
     queryFn: () => apiX.adminBannersList({ token }),
@@ -10412,6 +10506,12 @@ function AdminBannersSection({ showNotice }: { showNotice: (m: string) => void }
     setEditing(null); setFormOpen(false); setTitle(""); setDescription("");
     setImageUrl(""); setLinkUrl(""); setActive(true); setSort("0");
   };
+  useEffect(() => {
+    if (createRequest?.kind !== "banner") return;
+    resetForm(); setFormOpen(true);
+    sectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [createRequest]);
   const startEdit = (b: BannerOut) => {
     setEditing(b); setFormOpen(true); setTitle(b.title);
     setDescription(b.description); setImageUrl(b.imageUrl ?? "");
@@ -10440,14 +10540,10 @@ function AdminBannersSection({ showNotice }: { showNotice: (m: string) => void }
     onError: (e) => setError(errText(e, "Não foi possível excluir o banner.")),
   });
   return (
-    <section aria-label="Banners" className="card min-w-0 p-4 sm:p-5">
-      <div className="flex flex-wrap items-center gap-2">
+    <section ref={sectionRef} aria-label="Banners" className="card min-w-0 scroll-mt-24 p-4 sm:p-5">
+      <div className="flex flex-wrap items-center gap-3">
         <ImageIcon size={18} className="text-[var(--brand)]" aria-hidden />
         <h2 className="text-lg font-black tracking-tight">Banners</h2>
-        <button type="button" className={`${X_PRIMARY} ml-auto`}
-          onClick={() => { resetForm(); setFormOpen(true); }}>
-          <Plus size={14} aria-hidden /> Novo banner
-        </button>
       </div>
       <p className="mt-1 text-sm text-[var(--dim)]">
         Banners ativos aparecem em faixa/carrossel no topo do painel.
@@ -10521,7 +10617,7 @@ function AdminBannersSection({ showNotice }: { showNotice: (m: string) => void }
         {[...(list.data?.banners ?? [])]
           .sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0))
           .map((b) => (
-          <li key={b.id} className="flex flex-wrap items-center gap-2 py-3">
+          <li key={b.id} className="flex flex-wrap items-center gap-x-6 gap-y-3 py-4 sm:gap-x-8">
             <SafeImage src={b.imageUrl} alt=""
               className="h-12 w-20 shrink-0 rounded-xl object-cover"
               fallback={(
@@ -10529,19 +10625,19 @@ function AdminBannersSection({ showNotice }: { showNotice: (m: string) => void }
                   <ImageIcon size={18} aria-hidden />
                 </span>
               )} />
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 pr-1 sm:pr-2">
               <p className="flex flex-wrap items-center gap-1.5 text-sm font-black">
                 <span className="break-words">{b.title}</span>
                 <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${b.active ? "bg-[var(--brand-soft)] text-[var(--brand)]" : "bg-[var(--surface-alt)] text-[var(--dim)]"}`}>
                   {b.active ? "ativo" : "inativo"}
                 </span>
               </p>
-              <p className="num break-words text-xs font-semibold text-[var(--dim)]">
+              <p className="num break-all text-xs font-semibold leading-relaxed text-[var(--dim)]">
                 ordem {b.sort ?? 0} · {b.views} visualizaç{b.views === 1 ? "ão" : "ões"} · {b.clicks} clique{b.clicks === 1 ? "" : "s"}
                 {b.linkUrl ? ` · ${b.linkUrl}` : ""}
               </p>
             </div>
-            <div className="flex flex-wrap gap-2">
+            <div className="ml-auto flex shrink-0 flex-wrap gap-2.5 pl-1 sm:pl-2">
               <button type="button" className={X_GHOST} onClick={() => startEdit(b)}>
                 <Pencil size={13} aria-hidden /> Editar
               </button>
@@ -11385,10 +11481,7 @@ function AdminPanel({ section, showNotice, initialTicketId = null }: { section: 
 
       {section === "tickets" && <AdminTicketsSection showNotice={showNotice} initialTicketId={initialTicketId} />}
 
-      {section === "conteudo" && (<>
-        <AdminNewsSection showNotice={showNotice} />
-        <AdminBannersSection showNotice={showNotice} />
-      </>)}
+      {section === "conteudo" && <AdminContentSections showNotice={showNotice} />}
 
       {section === "denuncias" && <AdminReportsSection showNotice={showNotice} />}
 
