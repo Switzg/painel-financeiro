@@ -1,5 +1,15 @@
 apply plugin: 'com.android.application'
 
+// Assinatura estável: a chave vem dos secrets do GitHub Actions
+// (MERYW_KEYSTORE_BASE64 decodificado para MERYW_KEYSTORE_PATH pelo
+// workflow, mais MERYW_KEYSTORE_PASSWORD / MERYW_KEY_ALIAS /
+// MERYW_KEY_PASSWORD). Sem isso, cada build no Actions gerava uma
+// chave debug nova e o Android recusava instalar por cima
+// ("App não instalado"). Nunca commitar o keystore nem as senhas.
+def merywKeystore = System.getenv("MERYW_KEYSTORE_PATH")
+def merywVersionCode = (System.getenv("MERYW_VERSION_CODE") ?: "1").toInteger()
+def merywVersionName = System.getenv("MERYW_VERSION_NAME") ?: "1.0"
+
 android {
     namespace "com.switzg.painelfinanceiro"
     compileSdk rootProject.ext.compileSdkVersion
@@ -7,8 +17,8 @@ android {
         applicationId "com.switzg.painelfinanceiro"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode merywVersionCode
+        versionName merywVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -16,10 +26,30 @@ android {
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        if (merywKeystore) {
+            release {
+                storeFile file(merywKeystore)
+                storePassword System.getenv("MERYW_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("MERYW_KEY_ALIAS")
+                keyPassword System.getenv("MERYW_KEY_PASSWORD")
+            }
+        }
+    }
     buildTypes {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            if (merywKeystore) {
+                signingConfig signingConfigs.release
+            }
+        }
+        debug {
+            // Debug também com a chave estável quando ela existe, para
+            // qualquer APK gerado instalar por cima do anterior.
+            if (merywKeystore) {
+                signingConfig signingConfigs.release
+            }
         }
     }
 }
