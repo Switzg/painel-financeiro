@@ -59,6 +59,10 @@ android {
     signingConfigs {
         meryw {
             storeFile file(merywKeystore)
+            // O keystore foi gerado via openssl como PKCS12 (alias
+            // 'meryw'), não JKS: sem o storeType explícito o AGP
+            // assume JKS pela extensão e a leitura da chave falha.
+            storeType 'PKCS12'
             storePassword merywKeystorePassword
             keyAlias merywKeyAlias
             keyPassword merywKeyPassword
