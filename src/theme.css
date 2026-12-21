@@ -45,6 +45,13 @@
   --amber-soft: #fdf0dd;
   --income: #0b7a6b;
   --expense: #bc3f0e;
+  /* Texto legível sobre cada fundo cheio, por tema: no claro os fundos
+     são escuros (texto branco, âmbar pede texto escuro); no escuro os
+     mesmos fundos clareiam e o texto branco some — vira escuro. */
+  --on-brand: #ffffff;
+  --on-expense: #ffffff;
+  --on-income: #ffffff;
+  --on-amber: #1d1304;
   --warn: #b45309;
   --closing: #6d28d9;
   --closing-soft: #ede9fe;
@@ -74,6 +81,10 @@
     --amber-soft: #2b2110;
     --income: #2dd4bf;
     --expense: #fb923c;
+    --on-brand: #0b1f3a;
+    --on-expense: #1d1304;
+    --on-income: #1d1304;
+    --on-amber: #1d1304;
     --warn: #fbbf24;
     --closing: #c4b5fd;
     --closing-soft: #2a2145;
@@ -100,6 +111,7 @@ pre, code { overflow-wrap: anywhere; white-space: pre-wrap; }
 body { font-family: var(--font-sans); -webkit-text-size-adjust: none; text-size-adjust: none; }
 /* Filtros segmentados compactos no celular. */
 .seg button { min-height: 2.1rem; }
+@media (pointer: coarse) { .seg button { min-height: 2.75rem; } }
 @media (max-width: 30rem) { .seg { font-size: 11px; } .seg button { padding-inline: 0.55rem; } }
 img, svg, video { max-width: 100%; }
 .num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; letter-spacing: -0.015em; }
@@ -202,11 +214,20 @@ img, svg, video { max-width: 100%; }
       min-height: 2.75rem;
     }
   }
-  /* Evita o zoom automático do iOS ao focar campos no celular. */
+  /* Evita o zoom automático do iOS ao focar campos no celular:
+     1rem pode valer 14px (html fluido) e o iOS zooma abaixo de 16px. */
   @media (max-width: 40rem) {
-    input, select, textarea { font-size: 1rem; }
+    input, select, textarea, [contenteditable="true"] { font-size: max(1rem, 16px); }
   }
 }
+/* Botões/campos com altura fixa pequena (dots do banner, amostras de
+   cor, ferramentas do editor, ícones h-8/h-9/h-10) têm a altura do
+   desenho: o min-height global acima os esticava e deformava. */
+button.h-2, button.h-5, button.h-6, button.h-7, button.h-8,
+button.h-9, button.h-10, input.h-8 { min-height: 0; }
+/* Painel do modal recebe o foco ao abrir (tabIndex -1): sem anel
+   em volta do modal inteiro; o foco visível segue nos controles. */
+.modal-panel:focus { outline: none; }
 
 /* Relatório imprimível: prévia em cartão claro na tela; na impressão
    (ou salvar em PDF pelo navegador) só o relatório aparece, em fundo

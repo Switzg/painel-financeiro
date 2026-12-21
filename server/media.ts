@@ -58,20 +58,63 @@ function isPrivateIpv4(ip: string): boolean {
   return false;
 }
 
+/** Expande um IPv6 em 8 grupos de 16 bits (null se malformado).
+    Aceita "::", zeros à esquerda e a forma expandida inteira —
+    a checagem por prefixo de texto não enxergava, por exemplo,
+    0:0:0:0:0:ffff:7f00:0001 (127.0.0.1 mapeado em hexadecimal). */
+function expandIpv6(ip: string): number[] | null {
+  const halves = ip.split("::");
+  if (halves.length > 2) return null;
+  const parseSide = (side: string): number[] | null => {
+    if (side === "") return [];
+    const out: number[] = [];
+    for (const part of side.split(":")) {
+      if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+      out.push(parseInt(part, 16));
+    }
+    return out;
+  };
+  const head = parseSide(halves[0] ?? "");
+  if (!head) return null;
+  if (halves.length === 1) return head.length === 8 ? head : null;
+  const tail = parseSide(halves[1] ?? "");
+  if (!tail || head.length + tail.length > 7) return null;
+  return [...head, ...Array(8 - head.length - tail.length).fill(0), ...tail];
+}
+
 /** IPv6 loopback/ULA/link-local/multicast/doc + IPv4 embutido. */
 function isPrivateIpv6(raw: string): boolean {
   const ip = raw.toLowerCase().split("%")[0] ?? "";
-  if (ip === "::" || ip === "::1") return true;
-  // IPv4 mapeado/embutido (::ffff:1.2.3.4, 64:ff9b::1.2.3.4 etc.)
+  // IPv4 embutido em decimal (::ffff:1.2.3.4, 64:ff9b::1.2.3.4 etc.)
   const embedded = ip.match(/(\d+\.\d+\.\d+\.\d+)$/);
-  if (embedded) return isPrivateIpv4(embedded[1] ?? "");
-  const head = ip.split(":")[0] ?? "";
-  const first = parseInt(head || "0", 16);
-  if ((first & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
-  if ((first & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
-  if ((first & 0xff00) === 0xff00) return true; // multicast
-  if (ip.startsWith("2001:db8")) return true; // documentação
-  if (ip.startsWith("64:ff9b")) return true; // NAT64 (pode embutir privado)
+  if (embedded && isPrivateIpv4(embedded[1] ?? "")) return true;
+  // Forma decimal vira dois grupos hex para expandir igual ao resto.
+  let normalized = ip;
+  if (embedded) {
+    const [a, b, c, d] = (embedded[1] ?? "").split(".").map(Number);
+    if ([a, b, c, d].some((n) => n === undefined || n > 255)) return true;
+    normalized = ip.slice(0, ip.length - (embedded[1] ?? "").length)
+      + (((a ?? 0) << 8) | (b ?? 0)).toString(16) + ":"
+      + (((c ?? 0) << 8) | (d ?? 0)).toString(16);
+  }
+  const g = expandIpv6(normalized);
+  if (!g) return true; // formato estranho: bloqueia
+  const [g0, g1, g2, g3, g4, g5, g6, g7] = g as
+    [number, number, number, number, number, number, number, number];
+  const headZero = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0;
+  if (headZero && g5 === 0 && g6 === 0 && (g7 === 0 || g7 === 1)) {
+    return true; // :: (não especificado) e ::1 (loopback)
+  }
+  // IPv4 mapeado (::ffff:a.b.c.d, inclusive hex ::ffff:7f00:1) e
+  // compatível (::a.b.c.d): quem decide é o IPv4 dos últimos 32 bits.
+  if (headZero && (g5 === 0xffff || g5 === 0)) {
+    return isPrivateIpv4(`${g6 >> 8}.${g6 & 0xff}.${g7 >> 8}.${g7 & 0xff}`);
+  }
+  if ((g0 & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
+  if ((g0 & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((g0 & 0xff00) === 0xff00) return true; // multicast
+  if (g0 === 0x2001 && g1 === 0x0db8) return true; // documentação
+  if (g0 === 0x0064 && g1 === 0xff9b) return true; // NAT64 (pode embutir privado)
   return false;
 }
 
