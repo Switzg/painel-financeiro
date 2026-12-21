@@ -7,8 +7,33 @@ apply plugin: 'com.android.application'
 // chave debug nova e o Android recusava instalar por cima
 // ("App não instalado"). Nunca commitar o keystore nem as senhas.
 def merywKeystore = System.getenv("MERYW_KEYSTORE_PATH")
+def merywKeystorePassword = System.getenv("MERYW_KEYSTORE_PASSWORD")
+def merywKeyAlias = System.getenv("MERYW_KEY_ALIAS")
+def merywKeyPassword = System.getenv("MERYW_KEY_PASSWORD")
 def merywVersionCode = (System.getenv("MERYW_VERSION_CODE") ?: "1").toInteger()
 def merywVersionName = System.getenv("MERYW_VERSION_NAME") ?: "1.0"
+
+// Falhar cedo e com mensagem clara se faltar qualquer peça da
+// assinatura. Sem isto, o Gradle caía silenciosamente na assinatura
+// debug padrão (AndroidDebugKey / debug.keystore) e o packageRelease
+// quebrava com "senha incorreta" — ou pior, gerava APK assinado com
+// chave descartável, que não instala por cima do anterior.
+def merywMissing = []
+if (!merywKeystore) merywMissing << "MERYW_KEYSTORE_PATH"
+if (!merywKeystorePassword) merywMissing << "MERYW_KEYSTORE_PASSWORD"
+if (!merywKeyAlias) merywMissing << "MERYW_KEY_ALIAS"
+if (!merywKeyPassword) merywMissing << "MERYW_KEY_PASSWORD"
+if (!merywMissing.isEmpty()) {
+    throw new GradleException(
+        "Assinatura Meryw incompleta: defina " + merywMissing.join(", ") +
+        " (no GitHub Actions, via secrets MERYW_KEYSTORE_BASE64, " +
+        "MERYW_KEYSTORE_PASSWORD, MERYW_KEY_ALIAS e MERYW_KEY_PASSWORD). " +
+        "Build interrompido para nunca assinar com a chave debug.")
+}
+if (!file(merywKeystore).isFile()) {
+    throw new GradleException(
+        "MERYW_KEYSTORE_PATH aponta para um arquivo inexistente: " + merywKeystore)
+}
 
 android {
     namespace "com.switzg.painelfinanceiro"
@@ -26,30 +51,24 @@ android {
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    // Config com nome próprio ('meryw'), nunca 'release'/'debug':
+    // esses nomes colidem com os build types e com a config debug
+    // padrão do AGP (AndroidDebugKey), que foi o que o packageRelease
+    // tentou ler de android/app/debug.keystore. Definida sem condição
+    // — a validação acima já garante que as variáveis existem.
     signingConfigs {
-        if (merywKeystore) {
-            release {
-                storeFile file(merywKeystore)
-                storePassword System.getenv("MERYW_KEYSTORE_PASSWORD")
-                keyAlias System.getenv("MERYW_KEY_ALIAS")
-                keyPassword System.getenv("MERYW_KEY_PASSWORD")
-            }
+        meryw {
+            storeFile file(merywKeystore)
+            storePassword merywKeystorePassword
+            keyAlias merywKeyAlias
+            keyPassword merywKeyPassword
         }
     }
     buildTypes {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
-            if (merywKeystore) {
-                signingConfig signingConfigs.release
-            }
-        }
-        debug {
-            // Debug também com a chave estável quando ela existe, para
-            // qualquer APK gerado instalar por cima do anterior.
-            if (merywKeystore) {
-                signingConfig signingConfigs.release
-            }
+            signingConfig signingConfigs.meryw
         }
     }
 }
