@@ -201,15 +201,14 @@ export default async function handler(req: Req, res: Res) {
       // Migração: token antigo (localStorage) válido vira cookie.
       setCookies.push(...sessionCookies(req, bodyToken));
     } else if (cookieToken) {
-      // Renovação pelo uso: cookie acompanha os 7 dias do servidor.
+      // Renovação pelo uso: sessão e CSRF acompanham os 7 dias do
+      // servidor juntos (valor do CSRF mantido; só nasce um novo se
+      // ainda não havia — sessão migrada). Sem renovar o CSRF, ele
+      // vencia antes da sessão e as escritas passavam a ser recusadas.
       setCookies.push(
         `${SESSION_COOKIE}=${encodeURIComponent(cookieToken)}; ${cookieAttrs(req, true, SESSION_MAX_AGE_S)}`,
+        `${CSRF_COOKIE}=${cookies[CSRF_COOKIE] ?? randomBytes(32).toString("hex")}; ${cookieAttrs(req, false, SESSION_MAX_AGE_S)}`,
       );
-      if (!cookies[CSRF_COOKIE]) {
-        setCookies.push(
-          `${CSRF_COOKIE}=${randomBytes(32).toString("hex")}; ${cookieAttrs(req, false, SESSION_MAX_AGE_S)}`,
-        );
-      }
     }
     if (setCookies.length > 0) res.setHeader("set-cookie", setCookies);
     res.status(200).json({ result });
@@ -217,7 +216,9 @@ export default async function handler(req: Req, res: Res) {
     const raw = err instanceof Error ? err.message : "";
     const isUserError = raw.length > 0 && raw.length <= 300 && !INTERNAL_ERROR.test(raw);
     if (!isUserError) console.error(`[api] ação ${action} falhou:`, err);
-    res.status(400).json({
+    // Erro do usuário (regra/validação): 400 com a mensagem.
+    // Erro interno: 500 genérico, detalhe só no log.
+    res.status(isUserError ? 400 : 500).json({
       error: isUserError ? raw : "Algo deu errado. Tente de novo.",
     });
   }
