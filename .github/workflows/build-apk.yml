@@ -10,7 +10,11 @@ name: Compilar APK Android
 # chave debug nova e o Android recusava instalar por cima
 # ("App não instalado"). Secrets necessários no repositório
 # (Settings → Secrets and variables → Actions):
-#   MERYW_KEYSTORE_BASE64    keystore PKCS12 (openssl, alias 'meryw') em base64
+#   MERYW_KEYSTORE_BASE64_1  1ª metade do keystore PKCS12 em base64
+#   MERYW_KEYSTORE_BASE64_2  2ª metade (concatenadas nesta ordem)
+#     — ou, alternativamente, MERYW_KEYSTORE_BASE64 com o base64
+#     inteiro num secret só. (O secret único foi truncado ao colar,
+#     1033 bytes, por isso a forma em duas partes.)
 #   MERYW_KEYSTORE_PASSWORD  senha do keystore
 #   MERYW_KEY_ALIAS          alias da chave
 #   MERYW_KEY_PASSWORD       senha da chave
@@ -64,6 +68,8 @@ jobs:
       - name: Preparar a chave de assinatura estável
         env:
           MERYW_KEYSTORE_BASE64: ${{ secrets.MERYW_KEYSTORE_BASE64 }}
+          MERYW_KEYSTORE_BASE64_1: ${{ secrets.MERYW_KEYSTORE_BASE64_1 }}
+          MERYW_KEYSTORE_BASE64_2: ${{ secrets.MERYW_KEYSTORE_BASE64_2 }}
           MERYW_KEYSTORE_PASSWORD: ${{ secrets.MERYW_KEYSTORE_PASSWORD }}
           MERYW_KEY_ALIAS: ${{ secrets.MERYW_KEY_ALIAS }}
           MERYW_KEY_PASSWORD: ${{ secrets.MERYW_KEY_PASSWORD }}
@@ -71,13 +77,25 @@ jobs:
           # Falhar se QUALQUER secret estiver ausente — antes só o
           # BASE64 era conferido e uma senha/alias vazia só aparecia
           # no packageRelease como erro de senha da chave debug.
+          # Keystore em base64: preferir as duas metades
+          # (MERYW_KEYSTORE_BASE64_1 + _2 concatenadas, nesta ordem);
+          # fallback para o secret único MERYW_KEYSTORE_BASE64.
+          # Só uma das metades presente é erro (keystore truncado).
+          if [ -n "$MERYW_KEYSTORE_BASE64_1" ] && [ -n "$MERYW_KEYSTORE_BASE64_2" ]; then
+            KEYSTORE_B64="${MERYW_KEYSTORE_BASE64_1}${MERYW_KEYSTORE_BASE64_2}"
+          elif [ -n "$MERYW_KEYSTORE_BASE64_1" ] || [ -n "$MERYW_KEYSTORE_BASE64_2" ]; then
+            echo "::error::Só uma metade do keystore foi configurada. Configure MERYW_KEYSTORE_BASE64_1 e MERYW_KEYSTORE_BASE64_2 (ou o secret único MERYW_KEYSTORE_BASE64) em Settings → Secrets and variables → Actions."
+            exit 1
+          else
+            KEYSTORE_B64="$MERYW_KEYSTORE_BASE64"
+          fi
           missing=""
-          [ -z "$MERYW_KEYSTORE_BASE64" ] && missing="$missing MERYW_KEYSTORE_BASE64"
+          [ -z "$KEYSTORE_B64" ] && missing="$missing MERYW_KEYSTORE_BASE64_1+MERYW_KEYSTORE_BASE64_2(ou_MERYW_KEYSTORE_BASE64)"
           [ -z "$MERYW_KEYSTORE_PASSWORD" ] && missing="$missing MERYW_KEYSTORE_PASSWORD"
           [ -z "$MERYW_KEY_ALIAS" ] && missing="$missing MERYW_KEY_ALIAS"
           [ -z "$MERYW_KEY_PASSWORD" ] && missing="$missing MERYW_KEY_PASSWORD"
           if [ -n "$missing" ]; then
-            echo "::error::Secret(s) ausente(s):$missing. Configure MERYW_KEYSTORE_BASE64, MERYW_KEYSTORE_PASSWORD, MERYW_KEY_ALIAS e MERYW_KEY_PASSWORD em Settings → Secrets and variables → Actions; sem a chave estável o APK novo não instala por cima do anterior."
+            echo "::error::Secret(s) ausente(s):$missing. Configure-os em Settings → Secrets and variables → Actions; sem a chave estável o APK novo não instala por cima do anterior."
             exit 1
           fi
           # Apagar qualquer debug.keystore que exista no checkout ou
@@ -86,9 +104,15 @@ jobs:
           find . -name 'debug.keystore' -type f -delete
           rm -f android/app/debug.keystore android/debug.keystore \
                 "$HOME/.android/debug.keystore"
-          printf '%s' "$MERYW_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/meryw-release.keystore"
+          # Remover espaços/quebras que a colagem possa ter inserido
+          # antes de decodificar; falha de decode é erro explícito.
+          if ! printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' \
+                | base64 --decode > "$RUNNER_TEMP/meryw-release.keystore"; then
+            echo "::error::O base64 do keystore (MERYW_KEYSTORE_BASE64_1+_2 ou MERYW_KEYSTORE_BASE64) não decodificou — confira se as metades estão completas e na ordem."
+            exit 1
+          fi
           if [ ! -s "$RUNNER_TEMP/meryw-release.keystore" ]; then
-            echo "::error::MERYW_KEYSTORE_BASE64 decodificou para um arquivo vazio."
+            echo "::error::O base64 do keystore decodificou para um arquivo vazio."
             exit 1
           fi
           # Conferir senha do keystore e alias já aqui, com erro claro,
