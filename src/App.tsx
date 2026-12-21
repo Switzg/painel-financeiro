@@ -7660,9 +7660,13 @@ function CommerceSections({ showNotice, sub }: { showNotice: (m: string) => void
   );
 }
 
-/* Conversa de um ticket (usuário dono ou admin). */
-function TicketDetailView({ ticketId, isAdmin, showNotice }: {
+/* Conversa de um ticket (usuário dono ou admin). Ao fechar/
+   solucionar, volta sozinho para a fila/lista (onClosed) — não
+   fica travado na tela do chamado fechado. Reabrir continua
+   possível abrindo o ticket de novo a partir da lista. */
+function TicketDetailView({ ticketId, isAdmin, showNotice, onClosed }: {
   ticketId: number; isAdmin: boolean; showNotice: (m: string) => void;
+  onClosed?: () => void;
 }) {
   const { token, user } = useAuth();
   const queryClient = useQueryClient();
@@ -7700,7 +7704,12 @@ function TicketDetailView({ ticketId, isAdmin, showNotice }: {
       token, ticketId, asAdmin: isAdmin,
       resolution: resolution.trim() || undefined,
     }),
-    onSuccess: done("Ticket fechado."),
+    onSuccess: () => {
+      done(isAdmin
+        ? "Ticket solucionado e fechado. Voltando para a fila."
+        : "Ticket fechado. Voltando para seus tickets.")();
+      onClosed?.();
+    },
     onError: fail,
   });
   const reopen = useMutation({
@@ -7730,7 +7739,14 @@ function TicketDetailView({ ticketId, isAdmin, showNotice }: {
       status?: "aberto" | "em_atendimento" | "aguardando_usuario" | "fechado";
       priority?: TicketPriority; categoryId?: number;
     }) => api.adminTicketUpdate({ token, ticketId, ...args }),
-    onSuccess: done("Ticket atualizado."),
+    onSuccess: (_r, args) => {
+      if (args.status === "fechado") {
+        done("Ticket solucionado e fechado. Voltando para a fila.")();
+        onClosed?.();
+      } else {
+        done("Ticket atualizado.")();
+      }
+    },
     onError: fail,
   });
 
@@ -8066,7 +8082,8 @@ function AdminTicketsSection({ showNotice, initialTicketId = null, sub }: { show
             className="mb-3 inline-flex items-center gap-1 text-sm font-extrabold text-[var(--brand)]">
             <ChevronLeft size={15} /> Voltar para a fila
           </button>
-          <TicketDetailView ticketId={selected} isAdmin showNotice={showNotice} />
+          <TicketDetailView ticketId={selected} isAdmin showNotice={showNotice}
+            onClosed={() => setSelected(null)} />
         </div>
       ) : (
         <ul className="mt-4 space-y-2">
@@ -8240,7 +8257,8 @@ function TicketsModal({ onClose, showNotice, initialTicketId = null }: {
             className="mb-3 inline-flex items-center gap-1 text-sm font-extrabold text-[var(--brand)]">
             <ChevronLeft size={15} /> Meus tickets
           </button>
-          <TicketDetailView ticketId={selected} isAdmin={false} showNotice={showNotice} />
+          <TicketDetailView ticketId={selected} isAdmin={false} showNotice={showNotice}
+            onClosed={() => setSelected(null)} />
         </div>
       ) : creating ? (
         <form onSubmit={(e) => { e.preventDefault(); create.mutate(); }}
@@ -11271,8 +11289,12 @@ const REPORT_STATUS_OPTIONS = [
   { value: "rejeitada", label: "Rejeitada" },
 ];
 
-function AdminReportItem({ report, showNotice }: {
+/* Detalhe de uma denúncia. Ao resolver/rejeitar, volta sozinho
+   para a fila (onResolved) — reabrir/alterar continua possível
+   abrindo a denúncia de novo a partir da lista. */
+function AdminReportItem({ report, showNotice, onResolved }: {
   report: ReportOut; showNotice: (m: string) => void;
+  onResolved?: () => void;
 }) {
   const { token, user } = useAuth();
   const queryClient = useQueryClient();
@@ -11290,6 +11312,13 @@ function AdminReportItem({ report, showNotice }: {
     onSuccess: (_r, assign) => {
       setError("");
       queryClient.invalidateQueries({ queryKey: ["admin-reports"] });
+      if (status === "resolvida" || status === "rejeitada") {
+        showNotice(status === "resolvida"
+          ? "Denúncia resolvida. Voltando para a fila."
+          : "Denúncia rejeitada. Voltando para a fila.");
+        onResolved?.();
+        return;
+      }
       showNotice(assign === "me"
         ? "Denúncia assumida por você."
         : assign === "none" ? "Denúncia liberada para a fila." : "Denúncia atualizada.");
@@ -11377,6 +11406,9 @@ function AdminReportsSection({ showNotice }: { showNotice: (m: string) => void }
     refetchInterval: 30_000,
   });
   const reports = list.data?.reports ?? [];
+  const [selected, setSelected] = useState<number | null>(null);
+  const selectedReport = selected !== null
+    ? reports.find((r) => r.id === selected) : undefined;
   return (
     <section aria-label="Denúncias" className="card min-w-0 p-4 sm:p-5">
       <div className="flex flex-wrap items-center gap-2">
@@ -11385,7 +11417,7 @@ function AdminReportsSection({ showNotice }: { showNotice: (m: string) => void }
         <label className="ml-auto text-xs font-extrabold text-[var(--dim)]">
           Filtrar
           <Dropdown ariaLabel="Filtrar denúncias por status" value={filter}
-            onChange={setFilter}
+            onChange={(v) => { setFilter(v); setSelected(null); }}
             wrapperClassName="ml-2 inline-block align-middle"
             className="rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm font-bold text-[var(--text)] outline-none focus:border-[var(--brand)]"
             options={[{ value: "todas", label: "Todas" }, ...REPORT_STATUS_OPTIONS]} />
@@ -11400,16 +11432,58 @@ function AdminReportsSection({ showNotice }: { showNotice: (m: string) => void }
         <ErrorCard title="Não foi possível carregar as denúncias."
           onRetry={() => list.refetch()} />
       )}
-      {list.data && reports.length === 0 && (
-        <p className="py-4 text-sm font-semibold text-[var(--dim)]">
-          Nenhuma denúncia{filter === "todas" ? " por aqui. Tudo tranquilo." : " com esse status."}
-        </p>
+      {selectedReport ? (
+        <div className="mt-4">
+          <button type="button" onClick={() => setSelected(null)}
+            className="mb-3 inline-flex items-center gap-1 text-sm font-extrabold text-[var(--brand)]">
+            <ChevronLeft size={15} /> Voltar para a fila
+          </button>
+          <ul>
+            <AdminReportItem
+              key={`${selectedReport.id}-${selectedReport.status}-${selectedReport.assignedAdminId ?? ""}`}
+              report={selectedReport} showNotice={showNotice}
+              onResolved={() => setSelected(null)} />
+          </ul>
+        </div>
+      ) : (
+        <>
+          {list.data && reports.length === 0 && (
+            <p className="py-4 text-sm font-semibold text-[var(--dim)]">
+              Nenhuma denúncia{filter === "todas" ? " por aqui. Tudo tranquilo." : " com esse status."}
+            </p>
+          )}
+          <ul className="mt-3 space-y-2">
+            {reports.map((r) => (
+              <li key={r.id}>
+                <button type="button" onClick={() => setSelected(r.id)}
+                  className="flex w-full flex-wrap items-center gap-2 rounded-2xl border border-[var(--border)] px-4 py-3 text-left hover:border-[var(--brand)]">
+                  <span className="min-w-0 flex-1">
+                    <span className="flex flex-wrap items-center gap-2 text-sm font-black">
+                      <span className="break-words">#{r.id} · {reportTargetLabel(r)}</span>
+                      <span className="rounded-full bg-[var(--amber-soft)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--warn)]">
+                        {reportStatusLabel(r.status)}
+                      </span>
+                      {r.assignedName && (
+                        <span className="rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--brand)]">
+                          com {r.assignedName}
+                        </span>
+                      )}
+                    </span>
+                    <span className="mt-0.5 block break-words text-xs font-semibold text-[var(--dim)]">
+                      {REPORT_REASONS.find((x) => x.value === r.reason)?.label ?? r.reason}
+                      {r.reporterName || r.reporterUsername
+                        ? ` · denunciado por ${r.reporterName ?? ""}${r.reporterUsername ? ` (@${r.reporterUsername})` : ""}`
+                        : ""}
+                      {r.createdAt ? ` · ${dateTimeLabel(r.createdAt)}` : ""}
+                    </span>
+                  </span>
+                  <ChevronRight size={16} className="shrink-0 text-[var(--dim)]" aria-hidden />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
       )}
-      <ul className="mt-3 space-y-2">
-        {reports.map((r) => (
-          <AdminReportItem key={r.id} report={r} showNotice={showNotice} />
-        ))}
-      </ul>
     </section>
   );
 }
