@@ -117,7 +117,7 @@ function PrivacyText() {
           <><strong>Microsoft OneDrive</strong> — somente se o administrador ativar o backup: recebe o arquivo de backup criptografado, na pasta própria do aplicativo, sem acesso ao restante do OneDrive dele.</>,
           <><strong>Google Fonts</strong> — as fontes do site são carregadas do Google; ao abrir uma página, o navegador pede a fonte e o Google recebe dados técnicos dessa requisição (como IP e navegador). Nenhum dado da sua conta ou dos seus lançamentos é enviado ao Google.</>,
           <><strong>Banco Central do Brasil</strong> — o servidor consulta índices públicos (CDI e IPCA) para estimar rendimentos; nenhum dado pessoal é enviado nessa consulta.</>,
-          <><strong>GitHub</strong> — somente quando você toca em “Verificar atualização do app” dentro do aplicativo ou em “Baixar o aplicativo (APK)” no navegador de um celular Android (Mais ações → Conta): seu aparelho consulta/baixa a versão mais recente do aplicativo Android publicada no GitHub, sem enviar dado nenhum da sua conta. O GitHub recebe dados técnicos dessa requisição (como IP e navegador), conforme a política do GitHub.</>,
+          <><strong>GitHub</strong> — é onde o arquivo do aplicativo Android fica guardado, mas quem busca esse arquivo é o servidor do site: ao tocar em “Verificar atualização do app” dentro do aplicativo ou em “Baixar o aplicativo (APK)” no navegador de um celular Android (Mais ações → Conta), seu aparelho fala só com este site (/baixar-apk) e nenhum dado seu — nem o endereço IP — é enviado ao GitHub nessa hora.</>,
         ]} />
         <p>
           Links externos (por exemplo, links sociais de um perfil ou o destino de

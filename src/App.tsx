@@ -2940,14 +2940,15 @@ function CategoriesPanel({ categories, onChanged, showNotice }: {
    login pelas mesmas funções openImport/openBulkDelete/openExport. */
 
 /* App Android conforme o contexto: dentro do APK, "Verificar
-   atualização do app" consulta a última release do GitHub (apk-N,
-   versionCode = N) e compara com a versão instalada via plugin App
-   do Capacitor. Fora do APK, só o navegador de um celular Android
-   mostra "Baixar o aplicativo (APK)", ligando direto para o arquivo
-   da release mais recente; no PC (e em outros aparelhos) nenhum dos
-   dois itens aparece. A consulta/download só acontece ao tocar —
-   nada é enviado automaticamente; o GitHub vê apenas o IP da
-   requisição, como em qualquer acesso. */
+   atualização do app" pergunta ao PRÓPRIO SITE qual é a versão mais
+   recente (apk-N, versionCode = N) e compara com a versão instalada
+   via plugin App do Capacitor. Fora do APK, só o navegador de um
+   celular Android mostra "Baixar o aplicativo (APK)", baixando de
+   /baixar-apk, no domínio do site; no PC (e em outros aparelhos)
+   nenhum dos dois itens aparece. Quem busca o arquivo lá fora é o
+   servidor — o aparelho de quem baixa nunca sai do site, o que
+   passa mais confiança para quem não conhece o serviço onde o
+   arquivo fica guardado. A consulta/download só acontece ao tocar. */
 
 /* Detecção do app nativo (Capacitor): a ponte nativa é injetada pelo
    APK antes da página carregar. Sinais, do mais confiável ao reserva:
@@ -3014,7 +3015,7 @@ function AppUpdateItem({ itemClass, hintClass }: { itemClass: string; hintClass:
   if (!native) {
     if (!isAndroidMobileBrowser()) return null;
     return (
-      <a href="https://github.com/Switzg/painel-financeiro/releases/latest/download/meryw.apk"
+      <a href="/baixar-apk"
         className={itemClass}>
         <Download size={18} className="shrink-0 text-[var(--brand)]" />
         <span>Baixar o aplicativo (APK)<span className={hintClass}>Última versão publicada; depois abra o arquivo e confirme a instalação</span></span>
@@ -3035,17 +3036,17 @@ function AppUpdateItem({ itemClass, hintClass }: { itemClass: string; hintClass:
           installedName = info.version ?? null;
         } catch { /* fora do app ou plugin ausente: segue sem versão instalada */ }
       }
-      const res = await fetch("https://api.github.com/repos/Switzg/painel-financeiro/releases/latest", {
-        headers: { Accept: "application/vnd.github+json" },
+      const res = await fetch("/api/apk?info=1", {
+        headers: { Accept: "application/json" },
       });
-      if (!res.ok) throw new Error(`GitHub respondeu ${res.status}`);
-      const rel = (await res.json()) as { tag_name?: string; assets?: Array<{ name?: string; browser_download_url?: string }> };
-      const m = /^apk-(\d+)$/.exec(rel.tag_name ?? "");
-      if (!m) throw new Error("Release sem número de versão reconhecível");
-      const asset = rel.assets?.find((a) => a.name === "meryw.apk") ?? rel.assets?.find((a) => a.name?.endsWith(".apk"));
-      setState({ kind: "done", latest: Number(m[1]), downloadUrl: asset?.browser_download_url ?? null, installed, installedName });
+      if (!res.ok) throw new Error(`o site respondeu ${res.status}`);
+      const info = (await res.json()) as { latest?: number; downloadPath?: string };
+      if (!Number.isSafeInteger(info.latest) || (info.latest ?? 0) <= 0) {
+        throw new Error("versão mais recente não reconhecida");
+      }
+      setState({ kind: "done", latest: info.latest as number, downloadUrl: info.downloadPath ?? "/baixar-apk", installed, installedName });
     } catch (e) {
-      setState({ kind: "error", message: e instanceof Error ? e.message : "Falha ao consultar o GitHub" });
+      setState({ kind: "error", message: e instanceof Error ? e.message : "Falha ao consultar o site" });
     }
   };
   const hint = state.kind === "checking" ? "Consultando a última versão…"
