@@ -1,6 +1,6 @@
 import { Component, type ReactNode } from "react";
 import { Compass, LayoutGrid, RefreshCw, TriangleAlert } from "lucide-react";
-import { LegalFooter } from "./LegalPages";
+import { LegalFooter } from "./LegalFooter";
 
 /* Página de erro amigável (marinho + âmbar, mesmo refinamento do
    painel): falha de carregamento/API, erro inesperado de renderização

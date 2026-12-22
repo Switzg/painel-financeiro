@@ -1,32 +1,43 @@
-import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Suspense, createContext, lazy, useContext, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  ArrowDownRight, ArrowUpRight, Bell, CalendarClock, CalendarRange, Check, ChevronDown, ChevronLeft, ChevronRight,
-  Cloud, Copy, CreditCard, Download, Eye, EyeOff, FileText, Gauge, Landmark, Lock, LogOut, Pencil, PiggyBank,
-  Fingerprint, KeyRound, Layers, MonitorSmartphone, Plus, Printer, Receipt, Repeat, Search, Sparkles, Trophy, Zap,
-  LayoutGrid, ShieldCheck, SlidersHorizontal, Target, Trash2, TrendingDown, TrendingUp,
-  Upload, UserPlus, Users, Wallet, X,
-  ArrowLeft, AtSign, BadgeCheck, BarChart3, Crown, ExternalLink, Flag, Image as ImageIcon,
-  Megaphone, MessageSquare, MoreHorizontal, Newspaper, Pause, Play, RefreshCw, Send, Star, Tag, Terminal, Ticket, Wrench,
-  AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, Code2,
-  Italic, Link2, List, ListOrdered, Quote, RemoveFormatting, Strikethrough, Underline,
-  Undo2, Redo2, Highlighter, IndentDecrease, IndentIncrease, SeparatorHorizontal,
-  Subscript, Superscript,
-} from "lucide-react";
-import { api, type ApiResponse, type CaixinhaKind, type CaixinhaOut, type CardInvoiceOut, type ImportEntry, type PaymentMethod, type SubscriptionStatus, type SiteSettingsOut, type TicketOut, type TicketPriority, type YearReviewOut } from "./api";
-import { parseQuickEntry, type QuickEntryResult } from "./quickEntry";
-import qrcode from "qrcode-generator";
+import { ArrowDownRight, ArrowUpRight, Bell, CalendarClock, CalendarRange, Check, ChevronDown, ChevronLeft, ChevronRight, Cloud, Copy, CreditCard, Download, Eye, EyeOff, FileText, Gauge, Landmark, Lock, LogOut, Pencil, PiggyBank, Fingerprint, KeyRound, Layers, MonitorSmartphone, Plus, Receipt, Repeat, Search, Sparkles, Trophy, Zap, LayoutGrid, ShieldCheck, SlidersHorizontal, Target, Trash2, TrendingDown, TrendingUp, Upload, UserPlus, Users, Wallet, X, ArrowLeft, AtSign, BadgeCheck, BarChart3, Crown, ExternalLink, Flag, Image as ImageIcon, Megaphone, MoreHorizontal, Newspaper, Pause, Play, RefreshCw, Send, Star, Tag, Terminal, Ticket, Wrench, AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, Code2, Italic, Link2, List, ListOrdered, Quote, RemoveFormatting, Strikethrough, Underline, Undo2, Redo2, Highlighter, IndentDecrease, IndentIncrease, SeparatorHorizontal, Subscript, Superscript } from "lucide-react";
+import { api, type ApiResponse, type CaixinhaKind, type CardInvoiceOut, type PaymentMethod, type SubscriptionStatus, type SiteSettingsOut, type TicketOut, type TicketPriority } from "./api";
+import type { QuickEntryResult } from "./quickEntry";
 import { ErrorCard, ErrorScreen, isKnownPath } from "./ErrorPage";
-import { LegalFooter, LegalPage, legalPageFromPath } from "./LegalPages";
+import { LegalFooter, legalPageFromPath } from "./LegalFooter";
 import { BrandLogo, BrandName } from "./Brand";
 import {
   COOKIES_POLICY_VERSION, PRIVACY_POLICY_VERSION,
 } from "../server/legal";
 import { richTextPlain, sanitizeRichHtml } from "../server/richText";
 
+/* Code-splitting: telas e diálogos secundários ficam em src/lazy/ e só
+   são baixados quando abertos pela primeira vez (o painel inicial não
+   carrega caixinhas, ano em revista, relatório, importação/exportação
+   nem as páginas legais). preloadLazy aquece o chunk ao abrir "Mais
+   ações" ou passar o mouse/foco nas abas, para o clique não esperar. */
+const CaixinhasPage = lazy(() => import("./lazy/CaixinhasPage").then((m) => ({ default: m.CaixinhasPage })));
+const YearReviewPage = lazy(() => import("./lazy/YearReviewPage").then((m) => ({ default: m.YearReviewPage })));
+const ReportDialog = lazy(() => import("./lazy/ReportDialog").then((m) => ({ default: m.ReportDialog })));
+const QuickEntryDialog = lazy(() => import("./lazy/QuickEntryDialog").then((m) => ({ default: m.QuickEntryDialog })));
+const ExportDialog = lazy(() => import("./lazy/DataDialogs").then((m) => ({ default: m.ExportDialog })));
+const ImportDialog = lazy(() => import("./lazy/DataDialogs").then((m) => ({ default: m.ImportDialog })));
+const StatementImportDialog = lazy(() => import("./lazy/DataDialogs").then((m) => ({ default: m.StatementImportDialog })));
+const BulkDeleteDialog = lazy(() => import("./lazy/DataDialogs").then((m) => ({ default: m.BulkDeleteDialog })));
+const LegalPage = lazy(() => import("./LegalPages").then((m) => ({ default: m.LegalPage })));
+const preloadLazy = {
+  caixinhas: () => { void import("./lazy/CaixinhasPage"); },
+  ano: () => { void import("./lazy/YearReviewPage"); },
+  acoes: () => {
+    void import("./lazy/DataDialogs");
+    void import("./lazy/QuickEntryDialog");
+    void import("./lazy/ReportDialog");
+  },
+};
+
 // Limites dos campos, espelhando a validação do servidor (api/index.ts).
-const FIELDS = {
+export const FIELDS = {
   addCategory: { name: { maxLength: 40 } },
   addTransaction: {
     description: { maxLength: 140 },
@@ -62,7 +73,7 @@ type Session = {
   requireLogin: () => void;
 };
 const AuthContext = createContext<Session | null>(null);
-function useAuth(): Session {
+export function useAuth(): Session {
   const ctx = useContext(AuthContext);
   if (!ctx) throw new Error("Sessão não encontrada.");
   return ctx;
@@ -82,11 +93,11 @@ function removeUrlParam(name: string) {
   );
 }
 
-type TxType = "receita" | "despesa";
+export type TxType = "receita" | "despesa";
 type TxStatus = "pago" | "pendente";
-type Dashboard = ApiResponse<typeof api, "getDashboard">;
-type Tx = Dashboard["transactions"][number];
-type Category = Dashboard["categories"][number];
+export type Dashboard = ApiResponse<typeof api, "getDashboard">;
+export type Tx = Dashboard["transactions"][number];
+export type Category = Dashboard["categories"][number];
 
 /* Dropdown próprio (substitui o select nativo, com cara de sistema):
    botão e lista com a identidade marinho/âmbar do painel. A lista é
@@ -226,23 +237,23 @@ export function Dropdown({ ariaLabel, value, options, onChange, className = "", 
 }
 
 const MESES = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
-const MESES_CURTOS = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
+export const MESES_CURTOS = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
 const CORES = ["#0E2A47", "#D97706", "#0F766E", "#7C3AED", "#DB2777", "#0891B2", "#4D7C0F", "#B91C1C", "#EA580C", "#64748B"];
 
 // Formas de pagamento (mesma lista validada no servidor). Só as de
 // cartão pedem "qual cartão?".
-const PAYMENT_METHODS: PaymentMethod[] = [
+export const PAYMENT_METHODS: PaymentMethod[] = [
   "Pix", "Transferência bancária", "Cartão de Crédito", "Cartão de Débito", "Dinheiro",
   "Cartão Corp (VR)", "Boleto", "Outro",
 ];
-const isCardPayment = (m: PaymentMethod | "" | null | undefined) =>
+export const isCardPayment = (m: PaymentMethod | "" | null | undefined) =>
   m === "Cartão de Crédito" || m === "Cartão de Débito" || m === "Cartão Corp (VR)" || m === "Transferência bancária";
-const paymentLabel = (tx: { paymentMethod: PaymentMethod | null; cardLabel: string | null }) =>
+export const paymentLabel = (tx: { paymentMethod: PaymentMethod | null; cardLabel: string | null }) =>
   tx.paymentMethod ? tx.paymentMethod + (tx.cardLabel ? ` · ${tx.cardLabel}` : "") : "";
 
 // Tipos de caixinha do Nubank, com o percentual do CDI sugerido ao criar
 // (editável no formulário — o rendimento real varia por caixinha).
-const CAIXINHA_KINDS: { kind: CaixinhaKind; suggestedCdi: number | null }[] = [
+export const CAIXINHA_KINDS: { kind: CaixinhaKind; suggestedCdi: number | null }[] = [
   { kind: "Caixinha Turbo", suggestedCdi: 115 },
   { kind: "RDB imediato (100% do CDI)", suggestedCdi: 100 },
   { kind: "RDB Planejado", suggestedCdi: 103 },
@@ -269,22 +280,22 @@ let publicMaskFlag = false;
 const PrivacyContext = createContext<{ hidden: boolean; toggle: () => void }>({
   hidden: false, toggle: () => undefined,
 });
-function usePrivacy() { return useContext(PrivacyContext); }
-const fmt = (cents: number) => (hideValuesFlag || publicMaskFlag ? "R$ •••••" : brl.format(cents / 100));
-const fmtShort = (cents: number) => {
+export function usePrivacy() { return useContext(PrivacyContext); }
+export const fmt = (cents: number) => (hideValuesFlag || publicMaskFlag ? "R$ •••••" : brl.format(cents / 100));
+export const fmtShort = (cents: number) => {
   if (hideValuesFlag || publicMaskFlag) return "R$ •••";
   const v = cents / 100;
   if (Math.abs(v) >= 1000) return `${v < 0 ? "−" : ""}R$ ${(Math.abs(v) / 1000).toFixed(1).replace(".", ",")} mil`;
   return fmt(cents);
 };
-const fmtSigned = (tx: { type: TxType; amountCents: number }) =>
+export const fmtSigned = (tx: { type: TxType; amountCents: number }) =>
   `${tx.type === "receita" ? "+" : "−"} ${fmt(tx.amountCents)}`;
 
 function currentMonth() {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
-function todayStr() {
+export function todayStr() {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
@@ -293,16 +304,16 @@ function shiftMonth(month: string, delta: number) {
   const d = new Date(y, m - 1 + delta, 1);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
-function monthLabel(month: string) {
+export function monthLabel(month: string) {
   const [y = 1970, m = 1] = month.split("-").map(Number);
   const nome = MESES[m - 1] ?? "";
   return `${nome.charAt(0).toUpperCase()}${nome.slice(1)} de ${y}`;
 }
-function monthShortLabel(month: string) {
+export function monthShortLabel(month: string) {
   const [y = 1970, m = 1] = month.split("-").map(Number);
   return `${MESES_CURTOS[m - 1] ?? ""}/${String(y).slice(2)}`;
 }
-function dateLabel(date: string) {
+export function dateLabel(date: string) {
   const [y = 1970, m = 1, d = 1] = date.split("-").map(Number);
   const dt = new Date(y, m - 1, d);
   const weekday = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"][dt.getDay()] ?? "";
@@ -329,7 +340,7 @@ function parseAmountToCents(raw: string): number | null {
   if (!Number.isFinite(value) || value <= 0) return null;
   return Math.round(value * 100);
 }
-function centsToInput(cents: number) {
+export function centsToInput(cents: number) {
   return (cents / 100).toFixed(2).replace(".", ",");
 }
 function pctChange(current: number, previous: number): number | null {
@@ -339,7 +350,7 @@ function pctChange(current: number, previous: number): number | null {
 
 /* Skeleton de carregamento: blocos no formato do conteúdo, em vez
    de tela vazia enquanto os dados chegam. */
-function PanelSkeleton({ label }: { label: string }) {
+export function PanelSkeleton({ label }: { label: string }) {
   return (
     <div role="status" aria-label={label} className="view-enter">
       <div className="skeleton h-44 sm:h-52" aria-hidden />
@@ -681,6 +692,9 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // "Mais ações" aberto: aquece os chunks dos diálogos que ele oferece.
+  useEffect(() => { if (actionsOpen) preloadLazy.acoes(); }, [actionsOpen]);
+
   // Sem login (ou após sair), a visão admin não existe: volta ao painel.
   useEffect(() => {
     if (!user && view === "admin") setView("painel");
@@ -891,6 +905,8 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
             ["ano", CalendarRange, "Ano em revista"],
           ] as const).map(([v, Icon, label]) => (
             <button key={v} type="button" onClick={() => setView(v)} aria-pressed={view === v}
+              onMouseEnter={() => { if (v === "caixinhas") preloadLazy.caixinhas(); if (v === "ano") preloadLazy.ano(); }}
+              onFocus={() => { if (v === "caixinhas") preloadLazy.caixinhas(); if (v === "ano") preloadLazy.ano(); }}
               className={`inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3 py-2 sm:flex-none sm:px-4 ${view === v ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--dim)]"}`}>
               <Icon size={16} /> {label}
             </button>
@@ -903,8 +919,16 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
         {isAdminView && <AdminPanel section={adminSection} sub={adminSub}
           onSub={(sub) => goAdmin(adminSection, sub)}
           showNotice={showNotice} initialTicketId={adminTicketId} />}
-        {view === "caixinhas" && <CaixinhasPage showNotice={showNotice} />}
-        {view === "ano" && <YearReviewPage onPickMonth={(m) => { changeMonth(m); setView("painel"); }} />}
+        {view === "caixinhas" && (
+          <Suspense fallback={<PanelSkeleton label="Carregando suas caixinhas" />}>
+            <CaixinhasPage showNotice={showNotice} />
+          </Suspense>
+        )}
+        {view === "ano" && (
+          <Suspense fallback={<PanelSkeleton label="Montando a revista do ano" />}>
+            <YearReviewPage onPickMonth={(m) => { changeMonth(m); setView("painel"); }} />
+          </Suspense>
+        )}
         {(view === "painel" || view === "lancamentos" || view === "resumo") && dash.isPending && <PanelSkeleton label="Carregando seu painel" />}
         {(view === "painel" || view === "lancamentos" || view === "resumo") && dash.error && (
           <ErrorCard title="Não foi possível carregar o painel."
@@ -1119,6 +1143,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
             </button>
           </div>
           <button type="button" onClick={() => setView("caixinhas")} aria-pressed={view === "caixinhas"}
+            onTouchStart={() => preloadLazy.caixinhas()}
             className={`flex min-h-12 flex-col items-center justify-center gap-0.5 rounded-2xl px-1 py-1 text-[10px] font-extrabold ${view === "caixinhas" ? "text-[var(--text)]" : "text-[var(--dim)]"}`}>
             <PiggyBank size={20} aria-hidden /> Caixinhas
           </button>
@@ -1151,16 +1176,22 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
           onDone={(msg) => { setDeleting(null); invalidate(); showNotice(msg); }} />
       )}
       {exportOpen && (
-        <ExportDialog month={month} onClose={() => setExportOpen(false)} showNotice={showNotice} />
+        <Suspense fallback={null}>
+          <ExportDialog month={month} onClose={() => setExportOpen(false)} showNotice={showNotice} />
+        </Suspense>
       )}
       {importOpen && (
-        <ImportDialog onClose={() => setImportOpen(false)}
-          onImported={(msg) => { setImportOpen(false); invalidate(); showNotice(msg); }} />
+        <Suspense fallback={null}>
+          <ImportDialog onClose={() => setImportOpen(false)}
+            onImported={(msg) => { setImportOpen(false); invalidate(); showNotice(msg); }} />
+        </Suspense>
       )}
       {statementOpen && data && (
-        <StatementImportDialog categories={data.categories}
-          onClose={() => setStatementOpen(false)}
-          onImported={(msg) => { setStatementOpen(false); invalidate(); showNotice(msg); }} />
+        <Suspense fallback={null}>
+          <StatementImportDialog categories={data.categories}
+            onClose={() => setStatementOpen(false)}
+            onImported={(msg) => { setStatementOpen(false); invalidate(); showNotice(msg); }} />
+        </Suspense>
       )}
       {actionsOpen && (
         <ActionsModal
@@ -1184,19 +1215,23 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
         />
       )}
       {quickOpen && data && (
-        <QuickEntryDialog
-          categories={data.categories} suggestions={data.descriptionSuggestions}
-          onClose={() => setQuickOpen(false)}
-          onReview={(parsed) => {
-            setQuickOpen(false);
-            setEditing(null);
-            setFormInitial(parsed);
-            setFormOpen(true);
-          }}
-        />
+        <Suspense fallback={null}>
+          <QuickEntryDialog
+            categories={data.categories} suggestions={data.descriptionSuggestions}
+            onClose={() => setQuickOpen(false)}
+            onReview={(parsed) => {
+              setQuickOpen(false);
+              setEditing(null);
+              setFormInitial(parsed);
+              setFormOpen(true);
+            }}
+          />
+        </Suspense>
       )}
       {reportOpen && (
-        <ReportDialog month={month} onClose={() => setReportOpen(false)} />
+        <Suspense fallback={null}>
+          <ReportDialog month={month} onClose={() => setReportOpen(false)} />
+        </Suspense>
       )}
       {ticketsOpen && user && (
         <TicketsModal initialTicketId={ticketsInitialId}
@@ -1222,8 +1257,10 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
         <AccountSettingsModal onClose={() => setAccountOpen(false)} showNotice={showNotice} />
       )}
       {bulkDeleteOpen && data && (
-        <BulkDeleteDialog categories={data.categories} onClose={() => setBulkDeleteOpen(false)}
-          onDone={(msg) => { setBulkDeleteOpen(false); invalidate(); showNotice(msg); }} />
+        <Suspense fallback={null}>
+          <BulkDeleteDialog categories={data.categories} onClose={() => setBulkDeleteOpen(false)}
+            onDone={(msg) => { setBulkDeleteOpen(false); invalidate(); showNotice(msg); }} />
+        </Suspense>
       )}
     </div>
   );
@@ -3093,7 +3130,7 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
    do filho) não deixa a página travada sem rolagem. */
 const modalStack: Array<{ close: () => void }> = [];
 let modalSavedOverflow: string | null = null;
-function Modal({ title, onClose, wide = false, widthClass, children }: { title: string; onClose: () => void; wide?: boolean; widthClass?: string; children: ReactNode }) {
+export function Modal({ title, onClose, wide = false, widthClass, children }: { title: string; onClose: () => void; wide?: boolean; widthClass?: string; children: ReactNode }) {
   // Portal no body: um ancestral com backdrop-filter/transform/animação
   // (ex.: cabeçalho com backdrop-blur, .view-enter) vira o bloco contentor
   // do fixed e o modal fica preso/deslocado na caixa desse ancestral.
@@ -3173,6 +3210,107 @@ function Modal({ title, onClose, wide = false, widthClass, children }: { title: 
         </div>
       </div>
     </div>, document.body);
+}
+
+/* Step-up na interface: ação sensível (passkey/backup) pede a senha
+   da conta num modal antes de executar. A confirmação vale 10
+   minutos no servidor (mesma sessão), então a tela lembra o prazo
+   localmente e não pede de novo dentro da janela; se o servidor
+   disser que a confirmação venceu (relógio diferente, outra aba),
+   o modal reabre e a ação é tentada de novo com a senha digitada.
+   Senha errada mantém o modal aberto com o erro, sem executar nada. */
+const STEP_UP_WINDOW_MS = 10 * 60 * 1000;
+const STEP_UP_REQUIRED_TEXT = "Confirme a senha da sua conta";
+
+export function useStepUp() {
+  const [validUntil, setValidUntil] = useState(0);
+  const [pending, setPending] = useState<{
+    title: string;
+    description: string;
+    run: (stepUpPassword?: string) => Promise<unknown>;
+  } | null>(null);
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const request = (
+    title: string, description: string,
+    run: (stepUpPassword?: string) => Promise<unknown>,
+  ) => {
+    setError("");
+    if (Date.now() < validUntil) {
+      // Dentro da janela: executa sem pedir; se o servidor recusar
+      // por confirmação vencida, reabre o modal para tentar de novo.
+      run(undefined).catch((e: unknown) => {
+        if (e instanceof Error && e.message.startsWith(STEP_UP_REQUIRED_TEXT)) {
+          setValidUntil(0);
+          setPassword("");
+          setPending({ title, description, run });
+        }
+        // Outros erros já foram mostrados pela própria ação (onError).
+      });
+      return;
+    }
+    setPassword("");
+    setPending({ title, description, run });
+  };
+
+  const confirm = async () => {
+    if (!pending || !password || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await pending.run(password);
+      setValidUntil(Date.now() + STEP_UP_WINDOW_MS);
+      setPending(null);
+      setPassword("");
+    } catch (e) {
+      setError(e instanceof Error
+        ? e.message : "Não foi possível concluir. Tente de novo.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const element = pending ? (
+    <Modal title={pending.title} onClose={() => { if (!busy) setPending(null); }}>
+      <form onSubmit={(e) => { e.preventDefault(); void confirm(); }}>
+        <p className="text-sm font-semibold text-[var(--dim)]">
+          {pending.description}
+        </p>
+        <p className="mt-2 text-sm font-semibold text-[var(--dim)]">
+          Para proteger a conta, confirme a sua senha. A confirmação
+          vale por 10 minutos nesta sessão.
+        </p>
+        <label className="mt-4 block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
+          Senha da sua conta
+          <input aria-label="Senha da sua conta" type="password"
+            autoComplete="current-password" autoFocus
+            value={password} onChange={(e) => setPassword(e.target.value)}
+            placeholder="Sua senha"
+            className="mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3.5 py-3 text-base font-semibold outline-none focus:border-[var(--brand)]" />
+        </label>
+        {error && (
+          <p role="alert" className="mt-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">
+            {error}
+          </p>
+        )}
+        <div className="mt-5 flex flex-wrap gap-2">
+          <button type="submit" disabled={busy || !password}
+            className="rounded-full bg-[var(--accent)] px-5 py-3 text-sm font-black text-[var(--on-accent)] disabled:opacity-60">
+            {busy ? "Confirmando…" : "Confirmar e continuar"}
+          </button>
+          <button type="button" disabled={busy}
+            onClick={() => setPending(null)}
+            className="rounded-full border border-[var(--border)] px-4 py-2.5 text-sm font-extrabold disabled:opacity-60">
+            Cancelar
+          </button>
+        </div>
+      </form>
+    </Modal>
+  ) : null;
+
+  return { request, element };
 }
 
 function TransactionForm({ month, categories, editing, initial = null, suggestions, onClose, onSaved }: {
@@ -3530,9 +3668,7 @@ function DeleteConfirm({ tx, onClose, onDone }: { tx: Tx; onClose: () => void; o
   );
 }
 
-type ExportRow = ApiResponse<typeof api, "exportTransactions">["rows"][number];
-
-function downloadBlob(content: string, filename: string, mime: string) {
+export function downloadBlob(content: string, filename: string, mime: string) {
   const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -3577,843 +3713,6 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
     return false;
   }
 }
-
-// Além das aspas, neutraliza fórmula de planilha: célula começando com
-// =, +, -, @ (ou tab/CR) ganha um apóstrofo, para o Excel não executar
-// descrição/categoria importada como fórmula.
-const csvEscape = (s: string) => {
-  const safe = /^[=+\-@\t\r]/.test(s.trimStart()) ? `'${s}` : s;
-  return /[";\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
-};
-/* Além de escapar <>&", remove controles inválidos no XML 1.0
-   (\u0000-\u0008, \u000B, \u000C, \u000E-\u001F, \uFFFE/\uFFFF):
-   um só deles numa descrição faz o Excel recusar a planilha inteira. */
-const xmlEscape = (s: string) => s
-  .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, "")
-  .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-const decimalComma = (cents: number) => (cents / 100).toFixed(2).replace(".", ",");
-const dateBR = (date: string) => {
-  const [y = "", m = "", d = ""] = date.split("-");
-  return `${d}/${m}/${y}`;
-};
-const statusLabel = (r: ExportRow) => r.status === "pago"
-  ? (r.type === "receita" ? "Recebido" : "Pago")
-  : (r.type === "receita" ? "A receber" : "A pagar");
-const parcelaLabel = (r: ExportRow) =>
-  r.installmentTotal !== null && r.installmentCurrent !== null ? `${r.installmentCurrent}/${r.installmentTotal}` : "";
-
-function exportTotals(rows: ExportRow[]) {
-  const receitas = rows.filter((r) => r.type === "receita" && r.status === "pago").reduce((s, r) => s + r.amountCents, 0);
-  const despesas = rows.filter((r) => r.type === "despesa" && r.status === "pago").reduce((s, r) => s + r.amountCents, 0);
-  const aReceber = rows.filter((r) => r.type === "receita" && r.status === "pendente").reduce((s, r) => s + r.amountCents, 0);
-  const aPagar = rows.filter((r) => r.type === "despesa" && r.status === "pendente").reduce((s, r) => s + r.amountCents, 0);
-  return { receitas, despesas, aReceber, aPagar };
-}
-
-function buildCsv(rows: ExportRow[], periodLabel: string) {
-  const t = exportTotals(rows);
-  const lines = [
-    `Meryw — Finanças pessoais — ${periodLabel}`,
-    "",
-    "Data;Tipo;Categoria;Descrição;Status;Parcela;Recorrente;Forma de pagamento;Cartão;Valor (R$)",
-    ...rows.map((r) => [
-      dateBR(r.date), r.type === "receita" ? "Receita" : "Despesa", csvEscape(r.categoryName),
-      csvEscape(r.description), statusLabel(r), parcelaLabel(r), r.recurring ? "Sim" : "Não",
-      csvEscape(r.paymentMethod ?? ""), csvEscape(r.cardLabel ?? ""),
-      decimalComma(r.type === "receita" ? r.amountCents : -r.amountCents),
-    ].join(";")),
-    "",
-    `Total de receitas (recebido);;;;;;;;;${decimalComma(t.receitas)}`,
-    `Total de despesas (pago);;;;;;;;;${decimalComma(-t.despesas)}`,
-    `Saldo realizado;;;;;;;;;${decimalComma(t.receitas - t.despesas)}`,
-    `A receber (pendente);;;;;;;;;${decimalComma(t.aReceber)}`,
-    `A pagar (pendente);;;;;;;;;${decimalComma(-t.aPagar)}`,
-    `Saldo projetado;;;;;;;;;${decimalComma(t.receitas - t.despesas + t.aReceber - t.aPagar)}`,
-  ];
-  return "\uFEFF" + lines.join("\r\n");
-}
-
-function buildExcelXml(rows: ExportRow[], periodLabel: string) {
-  const t = exportTotals(rows);
-  const cell = (value: string, style = "") => `<Cell${style ? ` ss:StyleID="${style}"` : ""}><Data ss:Type="String">${xmlEscape(value)}</Data></Cell>`;
-  const money = (cents: number, style = "money") =>
-    `<Cell ss:StyleID="${style}"><Data ss:Type="Number">${(cents / 100).toFixed(2)}</Data></Cell>`;
-  const empty = "<Cell/>".repeat(8);
-  const body = rows.map((r) => `<Row>
-    ${cell(dateBR(r.date))}${cell(r.type === "receita" ? "Receita" : "Despesa")}${cell(r.categoryName)}${cell(r.description)}${cell(statusLabel(r))}${cell(parcelaLabel(r))}${cell(r.recurring ? "Sim" : "Não")}${cell(r.paymentMethod ?? "")}${cell(r.cardLabel ?? "")}${money(r.type === "receita" ? r.amountCents : -r.amountCents, r.type === "receita" ? "moneyIn" : "moneyOut")}
-  </Row>`).join("\n");
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<?mso-application progid="Excel.Sheet"?>
-<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
-<Styles>
-  <Style ss:ID="title"><Font ss:Bold="1" ss:Size="14" ss:Color="#0B2340"/></Style>
-  <Style ss:ID="head"><Font ss:Bold="1" ss:Color="#FFFFFF"/><Interior ss:Color="#0B2340" ss:Pattern="Solid"/></Style>
-  <Style ss:ID="money"><NumberFormat ss:Format="R$ #,##0.00"/></Style>
-  <Style ss:ID="moneyIn"><NumberFormat ss:Format="R$ #,##0.00"/><Font ss:Color="#0B7A6B"/></Style>
-  <Style ss:ID="moneyOut"><NumberFormat ss:Format="R$ #,##0.00"/><Font ss:Color="#BC3F0E"/></Style>
-  <Style ss:ID="total"><Font ss:Bold="1"/><NumberFormat ss:Format="R$ #,##0.00"/></Style>
-  <Style ss:ID="totalLabel"><Font ss:Bold="1"/></Style>
-</Styles>
-<Worksheet ss:Name="Finanças pessoais">
-<Table>
-  <Column ss:Width="90"/><Column ss:Width="80"/><Column ss:Width="160"/><Column ss:Width="260"/><Column ss:Width="100"/><Column ss:Width="70"/><Column ss:Width="90"/><Column ss:Width="150"/><Column ss:Width="160"/><Column ss:Width="120"/>
-  <Row>${cell(`Meryw — Finanças pessoais — ${periodLabel}`, "title")}</Row>
-  <Row/>
-  <Row>${cell("Data", "head")}${cell("Tipo", "head")}${cell("Categoria", "head")}${cell("Descrição", "head")}${cell("Status", "head")}${cell("Parcela", "head")}${cell("Recorrente", "head")}${cell("Forma de pagamento", "head")}${cell("Cartão", "head")}${cell("Valor (R$)", "head")}</Row>
-  ${body}
-  <Row/>
-  <Row>${cell("Total de receitas (recebido)", "totalLabel")}${empty}${money(t.receitas, "total")}</Row>
-  <Row>${cell("Total de despesas (pago)", "totalLabel")}${empty}${money(-t.despesas, "total")}</Row>
-  <Row>${cell("Saldo realizado", "totalLabel")}${empty}${money(t.receitas - t.despesas, "total")}</Row>
-  <Row>${cell("A receber (pendente)", "totalLabel")}${empty}${money(t.aReceber, "total")}</Row>
-  <Row>${cell("A pagar (pendente)", "totalLabel")}${empty}${money(-t.aPagar, "total")}</Row>
-  <Row>${cell("Saldo projetado", "totalLabel")}${empty}${money(t.receitas - t.despesas + t.aReceber - t.aPagar, "total")}</Row>
-</Table>
-</Worksheet>
-</Workbook>`;
-}
-
-function ExportDialog({ month, onClose, showNotice }: {
-  month: string; onClose: () => void; showNotice: (m: string) => void;
-}) {
-  const { token } = useAuth();
-  const [period, setPeriod] = useState<"mes" | "tudo">("mes");
-  const [format, setFormat] = useState<"excel" | "csv">("excel");
-  const [error, setError] = useState("");
-
-  const run = useMutation({
-    mutationFn: () => api.exportTransactions({ token, period, month }),
-    onSuccess: ({ rows }) => {
-      if (rows.length === 0) {
-        setError(period === "mes"
-          ? `Não há lançamentos em ${monthLabel(month)} para exportar.`
-          : "Ainda não há lançamentos para exportar.");
-        return;
-      }
-      const periodLabel = period === "mes" ? monthLabel(month) : "todo o histórico";
-      const base = `painel-financeiro-${period === "mes" ? month : "historico"}`;
-      if (format === "csv") downloadBlob(buildCsv(rows, periodLabel), `${base}.csv`, "text/csv;charset=utf-8");
-      else downloadBlob(buildExcelXml(rows, periodLabel), `${base}.xls`, "application/vnd.ms-excel");
-      onClose();
-      showNotice(`Planilha exportada com ${rows.length} lançamento${rows.length === 1 ? "" : "s"}.`);
-    },
-    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível exportar."),
-  });
-
-  const optionCls = (active: boolean) =>
-    `flex-1 rounded-xl border px-3 py-3 text-left text-sm ${active ? "border-[var(--brand)] bg-[var(--surface-alt)]" : "border-[var(--border)]"}`;
-
-  return (
-    <Modal title="Exportar planilha" onClose={onClose}>
-      <p className="text-sm text-[var(--dim)]">
-        Suas finanças pessoais, com status (pago/pendente), parcelas e totais realizado e projetado.
-      </p>
-
-      <p className="mt-4 text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">Período</p>
-      <div className="mt-1.5 flex gap-2">
-        <button type="button" aria-pressed={period === "mes"} onClick={() => setPeriod("mes")} className={optionCls(period === "mes")}>
-          <span className="font-black">{monthLabel(month)}</span>
-          <span className="block text-xs text-[var(--dim)]">Só o mês aberto no painel</span>
-        </button>
-        <button type="button" aria-pressed={period === "tudo"} onClick={() => setPeriod("tudo")} className={optionCls(period === "tudo")}>
-          <span className="font-black">Todo o histórico</span>
-          <span className="block text-xs text-[var(--dim)]">Todos os meses lançados</span>
-        </button>
-      </div>
-
-      <p className="mt-4 text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">Formato</p>
-      <div className="mt-1.5 flex gap-2">
-        <button type="button" aria-pressed={format === "excel"} onClick={() => setFormat("excel")} className={optionCls(format === "excel")}>
-          <span className="font-black">Excel (.xls)</span>
-          <span className="block text-xs text-[var(--dim)]">Formatada, com totais e saldo</span>
-        </button>
-        <button type="button" aria-pressed={format === "csv"} onClick={() => setFormat("csv")} className={optionCls(format === "csv")}>
-          <span className="font-black">CSV</span>
-          <span className="block text-xs text-[var(--dim)]">Abre em qualquer planilha</span>
-        </button>
-      </div>
-
-      {error && <p role="alert" className="mt-4 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
-
-      <button type="button" disabled={run.isPending} onClick={() => { setError(""); run.mutate(); }}
-        className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-full bg-[var(--accent)] py-3.5 text-sm font-black text-[var(--on-accent)] disabled:opacity-60">
-        <Download size={16} /> {run.isPending ? "Gerando…" : "Baixar planilha"}
-      </button>
-      <p className="mt-2 text-center text-[11px] text-[var(--dim)]">Mês aberto: {monthShortLabel(month)}</p>
-    </Modal>
-  );
-}
-
-/* ---------------- Importação de lançamentos (JSON) ----------------
-   O arquivo é lido e conferido aqui no navegador; nada é enviado
-   antes da confirmação com o resumo. O servidor valida de novo,
-   cria categorias que faltam e pula duplicados (importar o mesmo
-   arquivo outra vez não duplica nada). */
-
-const IMPORT_MAX_BYTES = 5 * 1024 * 1024;
-const IMPORT_MAX_ENTRIES = 5000;
-
-type ImportPreview = {
-  entries: ImportEntry[];
-  fileName: string;
-  receitas: number;
-  despesas: number;
-  firstDate: string;
-  lastDate: string;
-  categories: number;
-};
-
-/** Aceita uma lista de lançamentos ou um objeto com a lista dentro
-    (entries, lancamentos ou transactions). Lança Error em pt-BR. */
-function parseImportFile(text: string, fileName: string): ImportPreview {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(text);
-  } catch {
-    throw new Error("Esse arquivo não é um JSON válido. Confira se escolheu o arquivo certo e tente de novo.");
-  }
-  const list = Array.isArray(raw)
-    ? raw
-    : raw && typeof raw === "object"
-      ? (["entries", "lancamentos", "transactions"] as const)
-          .map((k) => (raw as Record<string, unknown>)[k])
-          .find((v) => Array.isArray(v))
-      : undefined;
-  if (!Array.isArray(list)) {
-    throw new Error("Não encontrei a lista de lançamentos nesse arquivo. Ele precisa ser um JSON com uma lista de lançamentos.");
-  }
-  if (list.length === 0) throw new Error("O arquivo não tem nenhum lançamento para importar.");
-  if (list.length > IMPORT_MAX_ENTRIES) {
-    throw new Error(`O arquivo tem ${list.length} lançamentos; o máximo por importação é ${IMPORT_MAX_ENTRIES}. Divida em arquivos menores.`);
-  }
-
-  const invalid = (i: number, what: string) =>
-    new Error(`Lançamento ${i + 1} do arquivo está inválido (${what}). Corrija o arquivo e tente de novo.`);
-  const dateOk = (d: string) => {
-    if (!/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(d)) return false;
-    const [y = 0, m = 0, day = 0] = d.split("-").map(Number);
-    const dt = new Date(Date.UTC(y, m - 1, day));
-    return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === day;
-  };
-
-  const entries: ImportEntry[] = list.map((item, i) => {
-    if (!item || typeof item !== "object") throw invalid(i, "não é um lançamento");
-    const e = item as Record<string, unknown>;
-    if (typeof e.date !== "string" || !dateOk(e.date)) throw invalid(i, "data fora do formato AAAA-MM-DD");
-    if (e.type !== "receita" && e.type !== "despesa") throw invalid(i, "tipo precisa ser receita ou despesa");
-    if (typeof e.category !== "string" || !e.category.trim() || e.category.trim().length > 60) {
-      throw invalid(i, "categoria vazia ou longa demais");
-    }
-    const description = e.description === undefined || e.description === null ? "" : e.description;
-    if (typeof description !== "string" || description.trim().length > 200) {
-      throw invalid(i, "descrição longa demais");
-    }
-    if (typeof e.amountCents !== "number" || !Number.isInteger(e.amountCents) || e.amountCents <= 0) {
-      throw invalid(i, "valor precisa ser um número inteiro de centavos maior que zero");
-    }
-    const paymentMethod = e.paymentMethod === undefined ? null : e.paymentMethod;
-    if (paymentMethod !== null && !PAYMENT_METHODS.includes(paymentMethod as PaymentMethod)) {
-      throw invalid(i, "forma de pagamento desconhecida");
-    }
-    const cardLabel = e.cardLabel === undefined ? null : e.cardLabel;
-    if (cardLabel !== null && (typeof cardLabel !== "string" || cardLabel.trim().length > 60)) {
-      throw invalid(i, "nome do cartão longo demais");
-    }
-    return {
-      date: e.date, type: e.type, category: e.category.trim(),
-      description: description.trim(), amountCents: e.amountCents,
-      paymentMethod: paymentMethod as PaymentMethod | null,
-      cardLabel: typeof cardLabel === "string" && cardLabel.trim() ? cardLabel.trim() : null,
-    };
-  });
-
-  const dates = entries.map((e) => e.date).sort();
-  return {
-    entries, fileName,
-    receitas: entries.filter((e) => e.type === "receita").reduce((s, e) => s + e.amountCents, 0),
-    despesas: entries.filter((e) => e.type === "despesa").reduce((s, e) => s + e.amountCents, 0),
-    firstDate: dates[0] ?? "", lastDate: dates[dates.length - 1] ?? "",
-    categories: new Set(entries.map((e) => `${e.type}:${e.category.toLowerCase()}`)).size,
-  };
-}
-
-function ImportDialog({ onClose, onImported }: {
-  onClose: () => void; onImported: (msg: string) => void;
-}) {
-  const { token } = useAuth();
-  const [preview, setPreview] = useState<ImportPreview | null>(null);
-  const [error, setError] = useState("");
-
-  const run = useMutation({
-    mutationFn: (entries: ImportEntry[]) => api.importTransactions({ token, entries }),
-    onSuccess: (r) => {
-      const parts = [
-        r.imported > 0
-          ? `${r.imported} lançamento${r.imported === 1 ? "" : "s"} importado${r.imported === 1 ? "" : "s"}`
-          : "Nenhum lançamento novo",
-      ];
-      if (r.updated > 0) parts.push(`${r.updated} atualizado${r.updated === 1 ? "" : "s"}`);
-      if (r.skipped > 0) parts.push(`${r.skipped} já igual${r.skipped === 1 ? "" : "is"} pulado${r.skipped === 1 ? "" : "s"}`);
-      if (r.categoriesCreated > 0) {
-        parts.push(`${r.categoriesCreated} categoria${r.categoriesCreated === 1 ? "" : "s"} criada${r.categoriesCreated === 1 ? "" : "s"}`);
-      }
-      onImported(`${parts.join(" · ")}.`);
-    },
-    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível importar. Tente de novo."),
-  });
-
-  const onFile = async (file: File | undefined) => {
-    setError("");
-    setPreview(null);
-    if (!file) return;
-    if (file.size > IMPORT_MAX_BYTES) {
-      setError("Esse arquivo passa de 5 MB. Divida em arquivos menores e tente de novo.");
-      return;
-    }
-    try {
-      setPreview(parseImportFile(await file.text(), file.name));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Não foi possível ler esse arquivo.");
-    }
-  };
-
-  return (
-    <Modal title="Importar lançamentos" onClose={onClose}>
-      <p className="text-sm text-[var(--dim)]">
-        Escolha um arquivo <strong>.json</strong> com a lista de lançamentos. Eles entram na sua conta
-        como pagos e categorias que faltam são criadas. Reimportar um arquivo atualizado não duplica:
-        lançamentos iguais têm categoria, forma de pagamento e cartão atualizados.
-      </p>
-
-      <label className="mt-4 flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--border)] px-4 py-5 text-sm font-extrabold hover:border-[var(--brand)]">
-        <Upload size={17} />
-        {preview ? "Escolher outro arquivo" : "Escolher arquivo .json"}
-        <input type="file" accept=".json,application/json" className="sr-only"
-          aria-label="Arquivo JSON de lançamentos"
-          onChange={(e) => { void onFile(e.target.files?.[0]); e.target.value = ""; }} />
-      </label>
-
-      {preview && (
-        <div className="mt-4 rounded-xl bg-[var(--surface-alt)] p-4 text-sm" aria-live="polite">
-          <p className="break-all font-black">{preview.fileName}</p>
-          <ul className="mt-2 space-y-1 text-[var(--dim)]">
-            <li><strong className="num text-[var(--text)]">{preview.entries.length}</strong> lançamento{preview.entries.length === 1 ? "" : "s"} · {preview.categories} categoria{preview.categories === 1 ? "" : "s"}</li>
-            <li>Período: <span className="num">{dateBR(preview.firstDate)}</span> a <span className="num">{dateBR(preview.lastDate)}</span></li>
-            <li>Receitas: <span className="num font-semibold text-[var(--income)]">{fmt(preview.receitas)}</span></li>
-            <li>Despesas: <span className="num font-semibold text-[var(--expense)]">{fmt(preview.despesas)}</span></li>
-          </ul>
-          <p className="mt-2 text-xs">Confira o resumo e confirme para importar para a sua conta.</p>
-        </div>
-      )}
-
-      {error && <p role="alert" className="mt-4 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
-
-      <button type="button" disabled={!preview || run.isPending}
-        onClick={() => { if (preview) { setError(""); run.mutate(preview.entries); } }}
-        className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-full bg-[var(--accent)] py-3.5 text-sm font-black text-[var(--on-accent)] disabled:opacity-60">
-        <Upload size={16} />
-        {run.isPending
-          ? "Importando…"
-          : preview ? `Importar ${preview.entries.length} lançamento${preview.entries.length === 1 ? "" : "s"}` : "Importar"}
-      </button>
-      <button type="button" onClick={onClose} className="mt-2 w-full rounded-full py-2.5 text-sm font-bold text-[var(--dim)]">Cancelar</button>
-    </Modal>
-  );
-}
-
-/* ---------------- Importar fatura/extrato (CSV) ----------------
-   Sobe o CSV da fatura do Nubank ou do extrato (Nubank/Itaú) ou cola o
-   texto; o servidor concilia com os lançamentos existentes e a prévia
-   mostra o que já está lançado e o que falta, com categoria e forma de
-   pagamento editáveis. Importar manda só as linhas marcadas para a
-   mesma importação de sempre (sem duplicar ao reimportar). */
-
-type StatementSourceChoice = "auto" | "nubank-fatura" | "nubank-extrato" | "itau-extrato" | "generico";
-type StatementResult = ApiResponse<typeof api, "parseStatement">;
-type StatementDraft = {
-  checked: boolean;
-  category: string;
-  paymentMethod: PaymentMethod | "";
-  cardLabel: string;
-};
-
-const STATEMENT_SOURCE_LABELS: Record<StatementResult["source"], string> = {
-  "nubank-fatura": "fatura do Nubank",
-  "nubank-extrato": "extrato do Nubank",
-  "itau-extrato": "extrato do Itaú",
-  "generico": "CSV genérico",
-};
-
-function StatementImportDialog({ categories, onClose, onImported }: {
-  categories: Category[]; onClose: () => void; onImported: (msg: string) => void;
-}) {
-  const { token } = useAuth();
-  const [source, setSource] = useState<StatementSourceChoice>("auto");
-  const [text, setText] = useState("");
-  const [fileName, setFileName] = useState("");
-  const [result, setResult] = useState<StatementResult | null>(null);
-  const [drafts, setDrafts] = useState<Record<number, StatementDraft>>({});
-  const [error, setError] = useState("");
-
-  const parse = useMutation({
-    mutationFn: () => api.parseStatement({ token, text, source }),
-    onSuccess: (r) => {
-      setResult(r);
-      setDrafts(Object.fromEntries(r.rows.map((row) => [row.index, {
-        checked: row.status === "falta" && row.suggested,
-        category: row.category,
-        paymentMethod: row.paymentMethod ?? "",
-        cardLabel: row.cardLabel ?? "",
-      }])));
-    },
-    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível ler esse CSV. Tente de novo."),
-  });
-
-  const selected = result
-    ? result.rows.filter((row) => drafts[row.index]?.checked)
-    : [];
-  const selectedTotal = selected.reduce(
-    (sum, row) => sum + (row.type === "receita" ? row.amountCents : -row.amountCents), 0,
-  );
-
-  const runImport = useMutation({
-    mutationFn: () => api.importTransactions({
-      token,
-      entries: selected.map((row) => {
-        const draft = drafts[row.index];
-        return {
-          date: row.date,
-          type: row.type,
-          category: draft?.category || row.category,
-          description: row.description,
-          amountCents: row.amountCents,
-          paymentMethod: draft?.paymentMethod ? draft.paymentMethod : null,
-          cardLabel: draft?.cardLabel.trim() ? draft.cardLabel.trim() : null,
-        };
-      }),
-    }),
-    onSuccess: (r) => {
-      const parts = [
-        r.imported > 0
-          ? `${r.imported} lançamento${r.imported === 1 ? "" : "s"} importado${r.imported === 1 ? "" : "s"} da fatura/extrato`
-          : "Nenhum lançamento novo",
-      ];
-      if (r.updated > 0) parts.push(`${r.updated} atualizado${r.updated === 1 ? "" : "s"}`);
-      if (r.skipped > 0) parts.push(`${r.skipped} já igual${r.skipped === 1 ? "" : "is"} pulado${r.skipped === 1 ? "" : "s"}`);
-      onImported(`${parts.join(" · ")}.`);
-    },
-    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível importar. Tente de novo."),
-  });
-
-  const onFile = async (file: File | undefined) => {
-    setError("");
-    setResult(null);
-    if (!file) return;
-    if (file.size > 2 * 1024 * 1024) {
-      setError("Esse arquivo passa de 2 MB. Divida em arquivos menores e tente de novo.");
-      return;
-    }
-    setFileName(file.name);
-    setText(await file.text());
-  };
-
-  const setDraft = (index: number, patch: Partial<StatementDraft>) =>
-    setDrafts((prev) => {
-      const current = prev[index];
-      if (!current) return prev;
-      return { ...prev, [index]: { ...current, ...patch } };
-    });
-
-  const inputCls = "min-h-10 min-w-0 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-xs font-bold outline-none focus:border-[var(--brand)]";
-
-  return (
-    <Modal title="Importar fatura/extrato (CSV)" onClose={onClose} wide>
-      <p className="text-sm text-[var(--dim)]">
-        Escolha o CSV da <strong>fatura do Nubank</strong> ou do <strong>extrato (Nubank/Itaú)</strong>,
-        ou cole o conteúdo abaixo. O painel confere o que <strong>já está lançado</strong> e mostra
-        só o que falta, com categoria e forma de pagamento editáveis antes de importar.
-      </p>
-
-      <div className="mt-4 grid gap-3 min-[480px]:grid-cols-2">
-        <label className="block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
-          Tipo de arquivo
-          <Dropdown ariaLabel="Tipo de arquivo" value={source}
-            onChange={(v) => { setSource(v as StatementSourceChoice); setResult(null); setDrafts({}); }}
-            className="mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-sm font-semibold normal-case tracking-normal text-[var(--text)] outline-none focus:border-[var(--brand)]"
-            options={[{ value: "auto", label: "Detectar automaticamente" },
-              { value: "nubank-fatura", label: "Fatura do Nubank (CSV)" },
-              { value: "nubank-extrato", label: "Extrato do Nubank (CSV)" },
-              { value: "itau-extrato", label: "Extrato do Itaú (CSV)" },
-              { value: "generico", label: "Outro CSV (data, descrição, valor)" }]} />
-        </label>
-        <label className="flex cursor-pointer items-center justify-center gap-2 self-end rounded-xl border border-dashed border-[var(--border)] px-4 py-3 text-sm font-extrabold hover:border-[var(--brand)]">
-          <Upload size={16} />
-          {fileName ? "Escolher outro arquivo" : "Escolher arquivo .csv"}
-          <input type="file" accept=".csv,.txt,text/csv,text/plain" className="sr-only"
-            aria-label="Arquivo CSV da fatura ou extrato"
-            onChange={(e) => { void onFile(e.target.files?.[0]); e.target.value = ""; }} />
-        </label>
-      </div>
-      {fileName && <p className="mt-2 break-all text-xs font-bold text-[var(--dim)]">{fileName}</p>}
-
-      <label className="mt-3 block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
-        Ou cole o conteúdo do CSV
-        <textarea aria-label="Conteúdo do CSV" value={text}
-          onChange={(e) => { setText(e.target.value); setResult(null); }}
-          rows={5} spellCheck={false}
-          placeholder={"date,category,title,amount\n2026-12-10,alimentação,IFOOD,45.90"}
-          className="num mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-xs font-semibold normal-case tracking-normal text-[var(--text)] outline-none focus:border-[var(--brand)]" />
-      </label>
-
-      <button type="button" disabled={!text.trim() || parse.isPending}
-        onClick={() => { setError(""); parse.mutate(); }}
-        className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-full border border-[var(--brand)] bg-[var(--brand-soft)] py-3 text-sm font-black disabled:opacity-60">
-        <Search size={16} />
-        {parse.isPending ? "Conferindo…" : "Conferir e conciliar"}
-      </button>
-
-      {result && (
-        <div className="mt-4" aria-live="polite">
-          <p className="text-sm font-semibold">
-            Lido como <strong>{STATEMENT_SOURCE_LABELS[result.source]}</strong>:{" "}
-            <span className="num font-extrabold">{result.totalRows}</span> lançamento{result.totalRows === 1 ? "" : "s"} ·{" "}
-            <span className="num font-extrabold text-[var(--income)]">{result.matchedCount} já lançado{result.matchedCount === 1 ? "" : "s"}</span> ·{" "}
-            <span className="num font-extrabold text-[var(--amber)]">{result.missingCount} faltando</span>
-            {result.skippedRows > 0 && (
-              <span className="text-[var(--dim)]"> · {result.skippedRows} linha{result.skippedRows === 1 ? "" : "s"} ignorada{result.skippedRows === 1 ? "" : "s"} (saldo/total/sem valor)</span>
-            )}
-          </p>
-          <ul className="mt-3 max-h-[24rem] space-y-2 overflow-y-auto overscroll-contain pr-1">
-            {result.rows.map((row) => {
-              const draft = drafts[row.index];
-              const already = row.status === "ja-lancado";
-              const catsOfType = categories.filter((c) => c.type === row.type);
-              return (
-                <li key={row.index}
-                  className={`rounded-xl border border-[var(--border)] px-3 py-2.5 ${already ? "opacity-60" : "bg-[var(--surface-alt)]"}`}>
-                  <div className="flex items-start gap-2.5">
-                    <input type="checkbox" disabled={already}
-                      checked={draft?.checked ?? false}
-                      onChange={(e) => setDraft(row.index, { checked: e.target.checked })}
-                      aria-label={`Importar ${row.description || "lançamento"} de ${dateBR(row.date)}`}
-                      className="mt-1 h-5 w-5 shrink-0 accent-[var(--brand)]" />
-                    <div className="min-w-0 flex-1">
-                      <p className="flex flex-wrap items-baseline gap-x-2 text-sm">
-                        <span className="num text-xs font-bold text-[var(--dim)]">{dateBR(row.date)}</span>
-                        <span className="min-w-0 flex-1 truncate font-bold" title={row.description}>
-                          {row.description || "(sem descrição)"}
-                        </span>
-                        <span className={`num font-extrabold ${row.type === "receita" ? "text-[var(--income)]" : "text-[var(--expense)]"}`}>
-                          {row.type === "receita" ? "+" : "−"} {fmt(row.amountCents)}
-                        </span>
-                      </p>
-                      {already ? (
-                        <p className="mt-0.5 inline-flex items-center gap-1 text-xs font-bold text-[var(--income)]">
-                          <Check size={13} /> Já lançado
-                          {row.matched && (
-                            <span className="font-semibold text-[var(--dim)]">
-                              · {dateBR(row.matched.date)} · {row.matched.description || "sem descrição"}
-                            </span>
-                          )}
-                        </p>
-                      ) : (
-                        <>
-                          {!row.suggested && (
-                            <p className="mt-0.5 text-xs font-bold text-[var(--dim)]">
-                              Pagamento da fatura: vem desmarcado para não virar receita duplicada.
-                            </p>
-                          )}
-                          <div className="mt-2 flex flex-wrap gap-2">
-                            <Dropdown ariaLabel={`Categoria de ${row.description || "lançamento"}`}
-                              value={draft?.category ?? row.category}
-                              onChange={(v) => setDraft(row.index, { category: v })}
-                              wrapperClassName="max-w-full flex-1"
-                              className={`${inputCls} w-full`}
-                              options={[
-                                ...(!catsOfType.some((c) => c.name === (draft?.category ?? row.category))
-                                  ? [{ value: draft?.category ?? row.category, label: `${draft?.category ?? row.category} (nova)` }]
-                                  : []),
-                                ...catsOfType.map((c) => ({ value: c.name, label: c.name })),
-                              ]} />
-                            <Dropdown ariaLabel={`Forma de pagamento de ${row.description || "lançamento"}`}
-                              value={draft?.paymentMethod ?? ""}
-                              onChange={(v) => setDraft(row.index, {
-                                paymentMethod: v as PaymentMethod | "",
-                              })}
-                              wrapperClassName="max-w-full flex-1"
-                              className={`${inputCls} w-full`}
-                              options={[{ value: "", label: "Sem forma informada" },
-                                ...PAYMENT_METHODS.map((m) => ({ value: m, label: m }))]} />
-                            {isCardPayment(draft?.paymentMethod) && (
-                              <input aria-label={`Qual cartão ou banco de ${row.description || "lançamento"}`}
-                                value={draft?.cardLabel ?? ""}
-                                onChange={(e) => setDraft(row.index, { cardLabel: e.target.value })}
-                                placeholder="Qual cartão/banco?"
-                                className={`${inputCls} max-w-full flex-1`} />
-                            )}
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      )}
-
-      {error && <p role="alert" className="mt-4 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
-
-      <button type="button" disabled={!result || selected.length === 0 || runImport.isPending}
-        onClick={() => { setError(""); runImport.mutate(); }}
-        className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-full bg-[var(--accent)] py-3.5 text-sm font-black text-[var(--on-accent)] disabled:opacity-60">
-        <Upload size={16} />
-        {runImport.isPending
-          ? "Importando…"
-          : result
-            ? `Importar ${selected.length} que falta${selected.length === 1 ? "" : "m"} · saldo ${fmt(selectedTotal)}`
-            : "Importar os que faltam"}
-      </button>
-      <button type="button" onClick={onClose} className="mt-2 w-full rounded-full py-2.5 text-sm font-bold text-[var(--dim)]">Cancelar</button>
-    </Modal>
-  );
-}
-
-/* ---------------- Exclusão em massa ----------------
-   Filtros em todos os meses, prévia com caixas de seleção (tudo marcado
-   por padrão; desmarque o que quer manter) e confirmação final com
-   quantidade e total. Exige login: sem sessão, o botão abre a entrada. */
-
-function BulkDeleteDialog({ categories, onClose, onDone }: {
-  categories: Category[]; onClose: () => void; onDone: (msg: string) => void;
-}) {
-  const { token } = useAuth();
-  const [categoryId, setCategoryId] = useState<number | 0>(0);
-  const [type, setType] = useState<"todos" | TxType>("todos");
-  const [description, setDescription] = useState("");
-  const [startMonth, setStartMonth] = useState("");
-  const [endMonth, setEndMonth] = useState("");
-  const [candidates, setCandidates] = useState<Tx[] | null>(null);
-  const [totalMatched, setTotalMatched] = useState(0);
-  const [truncated, setTruncated] = useState(false);
-  const [selected, setSelected] = useState<Set<number>>(new Set());
-  const [confirming, setConfirming] = useState(false);
-  const [error, setError] = useState("");
-
-  // Mexer nos filtros invalida a prévia: precisa buscar de novo.
-  const resetPreview = () => { setCandidates(null); setSelected(new Set()); setConfirming(false); };
-
-  const search = useMutation({
-    mutationFn: () => api.listBulkDeleteCandidates({
-      token,
-      categoryId: categoryId === 0 ? null : categoryId,
-      type,
-      descriptionContains: description.trim(),
-      startMonth: startMonth || null,
-      endMonth: endMonth || null,
-    }),
-    onSuccess: (r) => {
-      setCandidates(r.rows);
-      setTotalMatched(r.totalMatched);
-      setTruncated(r.truncated);
-      setSelected(new Set(r.rows.map((t) => t.id)));
-      setConfirming(false);
-    },
-    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível buscar. Tente de novo."),
-  });
-
-  const selectedRows = (candidates ?? []).filter((t) => selected.has(t.id));
-  const selectedReceitas = selectedRows.filter((t) => t.type === "receita")
-    .reduce((s, t) => s + t.amountCents, 0);
-  const selectedDespesas = selectedRows.filter((t) => t.type === "despesa")
-    .reduce((s, t) => s + t.amountCents, 0);
-  const selectedNet = selectedReceitas - selectedDespesas;
-
-  const remove = useMutation({
-    mutationFn: () => api.deleteTransactionsBulk({ token, ids: selectedRows.map((t) => t.id) }),
-    onSuccess: (r) => onDone(r.deleted === 1
-      ? "1 lançamento excluído."
-      : `${r.deleted} lançamentos excluídos.`),
-    onError: (e) => {
-      setConfirming(false);
-      setError(e instanceof Error ? e.message : "Não foi possível excluir. Tente de novo.");
-    },
-  });
-
-  const toggle = (id: number) => {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id); else next.add(id);
-      return next;
-    });
-  };
-
-  const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--brand)]";
-  const labelCls = "block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]";
-
-  return (
-    <Modal title="Excluir em massa" onClose={onClose} wide>
-      <p className="text-sm text-[var(--dim)]">
-        Filtre lançamentos de <strong>todos os meses</strong>, confira a prévia e desmarque
-        o que você quer manter. A exclusão é definitiva e só alcança os seus lançamentos.
-      </p>
-
-      <div className="mt-4 grid grid-cols-2 gap-3">
-        <label className={labelCls}>
-          Categoria
-          <Dropdown ariaLabel="Categoria" value={categoryId}
-            onChange={(v) => { setCategoryId(Number(v)); resetPreview(); }}
-            className={inputCls}
-            options={[{ value: "0", label: "Todas as categorias" },
-              ...categories.map((c) => ({
-                value: String(c.id),
-                label: `${c.name} (${c.type === "receita" ? "receita" : "despesa"})`,
-              }))]} />
-        </label>
-        <label className={labelCls}>
-          Tipo
-          <Dropdown ariaLabel="Tipo" value={type}
-            onChange={(v) => { setType(v as typeof type); resetPreview(); }}
-            className={inputCls}
-            options={[{ value: "todos", label: "Receitas e despesas" },
-              { value: "receita", label: "Só receitas" },
-              { value: "despesa", label: "Só despesas" }]} />
-        </label>
-        <label className={`${labelCls} col-span-2`}>
-          Descrição contém
-          <input aria-label="Descrição contém" value={description} maxLength={140}
-            onChange={(e) => { setDescription(e.target.value); resetPreview(); }}
-            placeholder="Ex.: VT" className={inputCls} />
-        </label>
-        <label className={labelCls}>
-          Do mês
-          <input aria-label="Mês inicial" type="month" value={startMonth}
-            onChange={(e) => { setStartMonth(e.target.value); resetPreview(); }}
-            className={inputCls} />
-        </label>
-        <label className={labelCls}>
-          Até o mês
-          <input aria-label="Mês final" type="month" value={endMonth}
-            onChange={(e) => { setEndMonth(e.target.value); resetPreview(); }}
-            className={inputCls} />
-        </label>
-      </div>
-
-      <button type="button" disabled={search.isPending}
-        onClick={() => { setError(""); search.mutate(); }}
-        className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-full border border-[var(--brand)] bg-[var(--brand-soft)] py-3 text-sm font-black disabled:opacity-60">
-        <Search size={16} /> {search.isPending ? "Buscando…" : "Buscar lançamentos"}
-      </button>
-
-      {candidates !== null && (
-        <div className="mt-4" aria-live="polite">
-          {candidates.length === 0 ? (
-            <p className="rounded-xl border border-dashed border-[var(--border)] p-5 text-center text-sm text-[var(--dim)]">
-              Nenhum lançamento combina com esses filtros.
-            </p>
-          ) : (
-            <>
-              <div className="flex flex-wrap items-center gap-2 text-sm">
-                <p>
-                  <strong className="num">{totalMatched}</strong> encontrado{totalMatched === 1 ? "" : "s"} ·{" "}
-                  <strong className="num">{selectedRows.length}</strong> selecionado{selectedRows.length === 1 ? "" : "s"} ·{" "}
-                  total <strong className="num">{fmt(selectedNet)}</strong>
-                  {selectedReceitas > 0 && selectedDespesas > 0 && (
-                    <span className="text-[var(--dim)]">
-                      {" "}(receitas {fmt(selectedReceitas)} · despesas {fmt(selectedDespesas)})
-                    </span>
-                  )}
-                </p>
-                <span className="ml-auto flex gap-3 text-xs font-extrabold">
-                  <button type="button" className="text-[var(--brand)]"
-                    onClick={() => setSelected(new Set(candidates.map((t) => t.id)))}>
-                    Marcar todos
-                  </button>
-                  <button type="button" className="text-[var(--dim)]"
-                    onClick={() => setSelected(new Set())}>
-                    Desmarcar todos
-                  </button>
-                </span>
-              </div>
-              {truncated && (
-                <p className="mt-2 rounded-lg bg-[var(--surface-alt)] px-3 py-2 text-xs font-bold">
-                  Mostrando os primeiros 1.000 de {totalMatched}. Refine os filtros para excluir o restante depois.
-                </p>
-              )}
-              <ul aria-label="Lançamentos encontrados"
-                className="history-scroll mt-3 max-h-[22rem] divide-y divide-[var(--border)] overflow-y-auto overscroll-contain rounded-xl border border-[var(--border)]">
-                {candidates.map((t) => (
-                  <li key={t.id}>
-                    <label className={`flex min-h-12 cursor-pointer items-center gap-2 px-3 py-2.5 text-sm min-[420px]:gap-3 ${selected.has(t.id) ? "" : "opacity-45"}`}>
-                      <input type="checkbox" checked={selected.has(t.id)}
-                        onChange={() => toggle(t.id)}
-                        aria-label={`Selecionar ${t.description || t.categoryName} de ${dateBR(t.date)}`}
-                        className="h-5 w-5 shrink-0 accent-[#BC3F0E]" />
-                      <span className="num shrink-0 text-xs font-semibold text-[var(--dim)] min-[420px]:w-[5.5rem]">{dateBR(t.date)}</span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate font-bold">{t.description || t.categoryName}</span>
-                        <span className="block truncate text-xs text-[var(--dim)]">
-                          {t.categoryName}{paymentLabel(t) ? ` · ${paymentLabel(t)}` : ""}
-                          {t.status === "pendente" ? " · pendente" : ""}
-                        </span>
-                      </span>
-                      <span className={`num shrink-0 font-black ${t.type === "receita" ? "text-[var(--income)]" : "text-[var(--expense)]"}`}>
-                        {fmtSigned(t)}
-                      </span>
-                    </label>
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-        </div>
-      )}
-
-      {error && <p role="alert" className="mt-4 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
-
-      {confirming ? (
-        <div className="mt-5 rounded-xl border border-[var(--expense)] bg-[var(--surface-alt)] p-4" role="alertdialog" aria-label="Confirmar exclusão em massa">
-          <p className="text-sm font-bold">
-            Excluir definitivamente {selectedRows.length} lançamento{selectedRows.length === 1 ? "" : "s"},
-            no total de <span className="num">{fmt(selectedNet)}</span>? Não dá para desfazer.
-          </p>
-          <div className="mt-3 flex gap-2">
-            <button type="button" disabled={remove.isPending}
-              onClick={() => { setError(""); remove.mutate(); }}
-              className="inline-flex flex-1 items-center justify-center gap-2 rounded-full bg-[var(--expense)] py-3 text-sm font-black text-[var(--on-expense)] disabled:opacity-60">
-              <Trash2 size={16} /> {remove.isPending ? "Excluindo…" : "Excluir definitivamente"}
-            </button>
-            <button type="button" disabled={remove.isPending} onClick={() => setConfirming(false)}
-              className="rounded-full border border-[var(--border)] px-5 py-3 text-sm font-bold">
-              Voltar
-            </button>
-          </div>
-        </div>
-      ) : (
-        <>
-          <button type="button" disabled={selectedRows.length === 0}
-            onClick={() => setConfirming(true)}
-            className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-full bg-[var(--expense)] py-3.5 text-sm font-black text-[var(--on-expense)] disabled:opacity-50">
-            <Trash2 size={16} />
-            {selectedRows.length > 0
-              ? `Excluir ${selectedRows.length} lançamento${selectedRows.length === 1 ? "" : "s"} selecionado${selectedRows.length === 1 ? "" : "s"}`
-              : "Excluir selecionados"}
-          </button>
-          <button type="button" onClick={onClose} className="mt-2 w-full rounded-full py-2.5 text-sm font-bold text-[var(--dim)]">Cancelar</button>
-        </>
-      )}
-    </Modal>
-  );
-}
-
-/* ---------------- Entrada: login e registro ----------------
-   A página inicial é o painel em visualização pública somente leitura;
-   o login só é pedido ao lançar, editar, excluir ou exportar. O
-   primeiro registro vira o admin; depois, registros só com liberação
-   dele. Na primeira configuração (nenhuma conta), a tela cheia de
-   criação do admin continua sendo a entrada. */
-
 const TOKEN_KEY = "painel-financeiro-token";
 /* Passkey no navegador (WebAuthn): converte base64url <-> bytes e
    chama navigator.credentials. A chave privada nunca sai do aparelho. */
@@ -4844,7 +4143,7 @@ function LoginModal({ canRegister, onAuthed, onClose }: {
    os valores recalibra a projeção. Visitante vê as do administrador,
    somente leitura. */
 
-function parseMoneyAllowZero(raw: string): number | null {
+export function parseMoneyAllowZero(raw: string): number | null {
   const s = raw.trim().replace(/[R$\s]/g, "");
   if (!s) return null;
   const normalized = s.includes(",") ? s.replace(/\./g, "").replace(",", ".") : s;
@@ -4852,1138 +4151,10 @@ function parseMoneyAllowZero(raw: string): number | null {
   if (!Number.isFinite(value) || value < 0) return null;
   return Math.round(value * 100);
 }
-function parsePercent(raw: string): number | null | undefined {
-  const s = raw.trim().replace(/%\s*$/, "").replace(",", ".");
-  if (!s) return null;
-  const value = Number(s);
-  if (!Number.isFinite(value) || value < 0 || value > 1000) return undefined;
-  return value;
-}
-const fmtPercent = (v: number) =>
-  `${v.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}% do CDI`;
-const fmtGoalPercent = (grossCents: number, goalCents: number) =>
-  `${(goalCents > 0 ? (grossCents / goalCents) * 100 : 0)
-    .toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`;
-
-/** Barra de progresso da caixinha de objetivo/meta: quanto já tem do
-    valor da meta (pelo bruto) e quanto ainda falta. */
-function CaixinhaGoalProgress({ grossCents, goalCents }: {
-  grossCents: number; goalCents: number;
-}) {
-  const pct = goalCents > 0 ? (grossCents / goalCents) * 100 : 0;
-  const missingCents = goalCents - grossCents;
-  return (
-    <div className="mt-4 border-t border-[var(--border)] pt-3">
-      <div className="flex items-baseline justify-between gap-2">
-        <p className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
-          <Target size={13} className="text-[var(--brand)]" /> Objetivo/meta
-        </p>
-        <p className="num text-sm font-extrabold text-[var(--brand)]">
-          {fmtGoalPercent(grossCents, goalCents)}
-        </p>
-      </div>
-      <div className="mt-2 h-2.5 overflow-hidden rounded-full bg-[var(--surface-alt)]"
-        role="progressbar" aria-valuemin={0} aria-valuemax={100}
-        aria-valuenow={Math.round(Math.min(100, Math.max(0, pct)))}
-        aria-label={`Progresso do objetivo: ${fmtGoalPercent(grossCents, goalCents)}`}>
-        <div className="bar-fill h-full rounded-full bg-gradient-to-r from-[var(--income)] to-[#2dd4bf]"
-          style={{ width: `${Math.min(100, Math.max(0, pct))}%` }} />
-      </div>
-      <p className="mt-2 text-sm font-semibold">
-        <span className="num font-bold">{fmt(grossCents)}</span> de{" "}
-        <span className="num font-bold">{fmt(goalCents)}</span>
-        {missingCents > 0
-          ? <> · faltam <span className="num font-bold">{fmt(missingCents)}</span></>
-          : <> · meta atingida{missingCents < 0 && <> (sobram <span className="num font-bold">{fmt(-missingCents)}</span>)</>}</>}
-      </p>
-    </div>
-  );
-}
-/** Vencimento da caixinha: data exata (dd/mm/aaaa + dias restantes) ou,
-    em registros antigos só com mês, o nome do mês. */
-function maturityLabel(value: string): { main: string; detail: string | null } {
-  const parts = value.split("-").map(Number);
-  if (parts.length === 2) return { main: monthLabel(value), detail: null };
-  const [y = 1970, m = 1, d = 1] = parts;
-  const main = `${String(d).padStart(2, "0")}/${String(m).padStart(2, "0")}/${y}`;
-  const today = new Date();
-  const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-  const days = Math.round((new Date(y, m - 1, d).getTime() - startOfToday.getTime()) / 86_400_000);
-  const detail = days === 0
-    ? "vence hoje"
-    : days > 0
-      ? `faltam ${days} ${days === 1 ? "dia" : "dias"}`
-      : `venceu há ${-days} ${days === -1 ? "dia" : "dias"}`;
-  return { main, detail };
-}
-function updatedLabel(iso: string) {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  return `atualizado em ${d.toLocaleDateString("pt-BR")} às ${d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`;
-}
-/** "2026-12-16" -> "16/12/2026". */
-function dateKeyLabel(key: string) {
+export function dateKeyLabel(key: string) {
   const [y = "", m = "", d = ""] = key.split("-");
   return `${d}/${m}/${y}`;
 }
-const fmtRate = (v: number, digits: number) =>
-  `${v.toLocaleString("pt-BR", { minimumFractionDigits: digits, maximumFractionDigits: digits })}%`;
-
-/* ---------- Ano em revista, relatório imprimível e lançamento rápido ---------- */
-
-function YearReviewPage({ onPickMonth }: { onPickMonth: (month: string) => void }) {
-  const { token, user } = useAuth();
-  usePrivacy();
-  const [year, setYear] = useState(() => new Date().getFullYear());
-  const query = useQuery({
-    queryKey: ["year-review", user?.id ?? "publico", year],
-    queryFn: () => api.getYearReview(token ? { token, year } : { year }),
-  });
-  const data: YearReviewOut | undefined = query.data;
-  const maxBar = Math.max(1, ...(data?.months.flatMap((m) => [m.receitas, m.despesas]) ?? [1]));
-  const stat = (label: string, cents: number, cls = "") => (
-    <div className="min-w-0 rounded-2xl bg-[var(--surface-alt)] px-4 py-3">
-      <p className="text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">{label}</p>
-      <p className={`num mt-0.5 break-words text-xl font-semibold sm:text-2xl ${cls}`}>{fmt(cents)}</p>
-    </div>
-  );
-  const ranking = (
-    title: string,
-    items: YearReviewOut["topExpenseCategories"],
-    cls: string,
-  ) => (
-    <section aria-label={title} className="card min-w-0 p-4 sm:p-5">
-      <h3 className="text-base font-black tracking-tight">{title}</h3>
-      {items.length === 0 ? (
-        <p className="py-4 text-sm text-[var(--dim)]">Nada por aqui neste ano.</p>
-      ) : (
-        <ul className="mt-3 space-y-2.5">
-          {items.map((c) => (
-            <li key={c.categoryId}>
-              <span className="flex items-baseline gap-2 text-sm">
-                <span className="h-2.5 w-2.5 shrink-0 translate-y-px rounded-full" style={{ background: c.color }} aria-hidden />
-                <span className="min-w-0 flex-1 truncate font-bold">{c.name}</span>
-                <span className="num text-xs text-[var(--dim)]">{c.sharePct}% · {c.count}x</span>
-                <span className={`num font-semibold ${cls}`}>{fmt(c.totalCents)}</span>
-              </span>
-              <span className="ml-[18px] mt-1 block h-1.5 overflow-hidden rounded-full bg-[var(--surface-alt)]">
-                <span className="block h-full rounded-full"
-                  style={{ width: `${items[0] ? (c.totalCents / items[0].totalCents) * 100 : 0}%`, background: c.color }} />
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
-  );
-
-  return (
-    <section aria-label="Ano em revista">
-      <div className="flex flex-wrap items-center gap-3">
-        <div>
-          <h2 className="inline-flex min-w-0 items-center gap-2 text-lg font-black sm:text-xl tracking-tight">
-            <CalendarRange size={22} className="text-[var(--brand)]" /> Ano em revista
-          </h2>
-          <p className="text-sm text-[var(--dim)]">
-            {data?.readOnly
-              ? `Fechamento do ano de ${data.ownerName} · visualização pública, somente leitura`
-              : "O fechamento do seu ano: ganho, gasto, investido e os destaques."}
-          </p>
-        </div>
-        <label className="ml-auto inline-flex items-center gap-2 text-sm font-extrabold">
-          Ano
-          <Dropdown ariaLabel="Ano da revista" value={year}
-            onChange={(v) => setYear(Number(v))}
-            wrapperClassName="inline-block"
-            className="min-h-11 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-2 font-bold text-[var(--text)] outline-none"
-            options={(data?.availableYears ?? [year]).map((y) => ({ value: String(y), label: String(y) }))} />
-        </label>
-      </div>
-
-      {query.isPending && <div className="mt-6"><PanelSkeleton label="Montando a revista do ano" /></div>}
-      {query.error && (
-        <ErrorCard title="Não foi possível carregar o ano em revista."
-          onRetry={() => query.refetch()} />
-      )}
-
-      {data && (
-        <>
-          <div className="hero-panel mt-6 overflow-hidden rounded-[calc(var(--radius)+10px)]">
-            <div className="px-5 py-7 sm:px-9 sm:py-9">
-              <p className="eyebrow opacity-75">
-                Saldo realizado de {data.year}
-              </p>
-              <p className="num mt-1 break-words text-4xl font-semibold leading-none min-[420px]:text-[2.6rem] sm:text-5xl">
-                {fmt(data.totals.saldo)}
-              </p>
-              <p className="mt-2 text-sm font-semibold opacity-90">
-                {data.totals.count} lançamentos em {data.activeMonths}{" "}
-                {data.activeMonths === 1 ? "mês com movimento" : "meses com movimento"}
-                {(data.totals.pendingReceitas > 0 || data.totals.pendingDespesas > 0) && (
-                  <> · pendente: a receber {fmt(data.totals.pendingReceitas)} · a pagar {fmt(data.totals.pendingDespesas)}</>
-                )}
-              </p>
-            </div>
-          </div>
-
-          <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
-            {stat("Entrou no ano", data.totals.receitas, "text-[var(--income)]")}
-            {stat("Saiu no ano", data.totals.despesas, "text-[var(--expense)]")}
-            {stat("Investido líquido", data.totals.investedCents)}
-            {stat("Média de saldo/mês", data.averages.saldo,
-              data.averages.saldo < 0 ? "text-[var(--expense)]" : "text-[var(--income)]")}
-          </div>
-          <p className="mt-2 text-xs font-semibold text-[var(--dim)]">
-            Médias por mês com movimento: entrou {fmt(data.averages.receitas)} ·
-            saiu {fmt(data.averages.despesas)} · investido {fmt(data.averages.investedCents)}.
-            Aportes {fmt(data.totals.aporteCents)} e resgates {fmt(data.totals.resgateCents)} no ano.
-          </p>
-
-          <div className="mt-4 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-            <section aria-label="Melhor e pior mês" className="card min-w-0 p-4 sm:p-5">
-              <h3 className="inline-flex min-w-0 items-center gap-2 text-base font-black tracking-tight">
-                <Trophy size={17} className="text-[var(--brand)]" /> Melhor e pior mês
-              </h3>
-              {data.bestMonth && data.worstMonth ? (
-                <div className="mt-3 space-y-3 text-sm">
-                  <p>
-                    <span className="font-extrabold capitalize">{monthLabel(data.bestMonth.month)}</span>
-                    <span className="num block font-semibold text-[var(--income)]">{fmt(data.bestMonth.saldo)}</span>
-                    <span className="text-xs font-semibold text-[var(--dim)]">maior saldo do ano</span>
-                  </p>
-                  <p>
-                    <span className="font-extrabold capitalize">{monthLabel(data.worstMonth.month)}</span>
-                    <span className={`num block font-semibold ${data.worstMonth.saldo < 0 ? "text-[var(--expense)]" : "text-[var(--income)]"}`}>
-                      {fmt(data.worstMonth.saldo)}
-                    </span>
-                    <span className="text-xs font-semibold text-[var(--dim)]">menor saldo do ano</span>
-                  </p>
-                </div>
-              ) : <p className="py-4 text-sm text-[var(--dim)]">Sem movimento neste ano.</p>}
-            </section>
-
-            <section aria-label="Categorias campeãs" className="card min-w-0 p-4 sm:p-5">
-              <h3 className="inline-flex min-w-0 items-center gap-2 text-base font-black tracking-tight">
-                <Sparkles size={17} className="text-[var(--brand)]" /> Categorias campeãs
-              </h3>
-              <div className="mt-3 space-y-3 text-sm">
-                {data.championExpenseCategory && (
-                  <p>
-                    <span className="font-extrabold">{data.championExpenseCategory.name}</span>
-                    <span className="num block font-semibold text-[var(--expense)]">
-                      {fmt(data.championExpenseCategory.totalCents)}
-                    </span>
-                    <span className="text-xs font-semibold text-[var(--dim)]">
-                      {data.championExpenseCategory.sharePct}% de tudo que saiu
-                    </span>
-                  </p>
-                )}
-                {data.championIncomeCategory && (
-                  <p>
-                    <span className="font-extrabold">{data.championIncomeCategory.name}</span>
-                    <span className="num block font-semibold text-[var(--income)]">
-                      {fmt(data.championIncomeCategory.totalCents)}
-                    </span>
-                    <span className="text-xs font-semibold text-[var(--dim)]">
-                      {data.championIncomeCategory.sharePct}% de tudo que entrou
-                    </span>
-                  </p>
-                )}
-                {!data.championExpenseCategory && !data.championIncomeCategory && (
-                  <p className="text-[var(--dim)]">Sem movimento neste ano.</p>
-                )}
-              </div>
-            </section>
-
-            <section aria-label="Maior despesa do ano" className="card min-w-0 p-4 sm:p-5 md:col-span-2 xl:col-span-2">
-              <h3 className="inline-flex min-w-0 items-center gap-2 text-base font-black tracking-tight">
-                <Receipt size={17} className="text-[var(--brand)]" /> Maior despesa do ano
-              </h3>
-              {data.biggestExpense ? (
-                <p className="mt-3 text-sm">
-                  <span className="font-extrabold">{data.biggestExpense.description}</span>
-                  <span className="num block text-2xl font-semibold text-[var(--expense)]">
-                    {fmt(data.biggestExpense.amountCents)}
-                  </span>
-                  <span className="text-xs font-semibold text-[var(--dim)]">
-                    {data.biggestExpense.categoryName} · {dateLabel(data.biggestExpense.date)}
-                    {data.biggestExpense.status === "pendente" ? " · pendente" : ""}
-                  </span>
-                </p>
-              ) : <p className="py-4 text-sm text-[var(--dim)]">Nenhuma despesa neste ano.</p>}
-            </section>
-          </div>
-
-          <section aria-label="Mês a mês do ano" className="card mt-4 min-w-0 p-4 sm:p-5">
-            <h3 className="text-base font-black tracking-tight">Mês a mês</h3>
-            <div className="mt-1 flex gap-4 text-xs font-bold text-[var(--dim)]">
-              <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-sm bg-[var(--income)]" /> Entrou</span>
-              <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-sm bg-[var(--expense)]" /> Saiu</span>
-            </div>
-            <div className="mt-4 grid grid-cols-12 items-end gap-1 sm:gap-2">
-              {data.months.map((m) => {
-                const [, mm = 1] = m.month.split("-").map(Number);
-                return (
-                  <button key={m.month} type="button" onClick={() => onPickMonth(m.month)}
-                    aria-label={`${monthLabel(m.month)}: entrou ${fmt(m.receitas)}, saiu ${fmt(m.despesas)}, saldo ${fmt(m.saldo)}`}
-                    className="flex min-w-0 flex-col items-center gap-1.5 rounded-lg px-0.5 pb-1 pt-2 hover:bg-[var(--surface-alt)]">
-                    <span className="flex h-32 items-end gap-0.5 sm:gap-1">
-                      <span className="chart-bar w-2 bg-[var(--income)] sm:w-3"
-                        style={{ height: `${Math.max(2, (m.receitas / maxBar) * 128)}px` }} />
-                      <span className="chart-bar w-2 bg-[var(--expense)] sm:w-3"
-                        style={{ height: `${Math.max(2, (m.despesas / maxBar) * 128)}px` }} />
-                    </span>
-                    <span className="text-[11px] font-extrabold capitalize text-[var(--dim)]">
-                      {MESES_CURTOS[mm - 1]}
-                    </span>
-                    <span className={`num hidden text-[10px] min-[560px]:block ${m.saldo < 0 ? "text-[var(--expense)]" : "text-[var(--income)]"}`}>
-                      {m.count === 0 ? "—" : fmtShort(m.saldo)}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-            <p className="mt-2 text-[11px] text-[var(--dim)]">
-              Toque num mês para abrir no painel. Valores realizados (pagos/recebidos).
-            </p>
-          </section>
-
-          <div className="mt-4 grid gap-4 md:grid-cols-2">
-            {ranking("Para onde foi o dinheiro", data.topExpenseCategories, "text-[var(--expense)]")}
-            {ranking("De onde veio o dinheiro", data.topIncomeCategories, "text-[var(--income)]")}
-          </div>
-        </>
-      )}
-    </section>
-  );
-}
-
-/* Relatório formatado para imprimir / salvar em PDF pelo navegador.
-   Junta resumo do período, categorias, caixinhas estimadas e faturas
-   atuais. A prévia aparece no modal; ao imprimir, o CSS de impressão
-   (theme.css) mostra só o relatório, em fundo claro. Valores respeitam
-   o olho de privacidade, como no resto da tela. */
-function ReportDialog({ month, onClose }: { month: string; onClose: () => void }) {
-  const { token, user } = useAuth();
-  usePrivacy();
-  const [period, setPeriod] = useState<"mes" | "ano">("mes");
-  const [year, setYear] = useState(() => Number(month.slice(0, 4)) || new Date().getFullYear());
-  const dash = useQuery({
-    queryKey: ["dashboard", token ? "auth" : "publico", month],
-    queryFn: () => api.getDashboard(token ? { token, month } : { month }),
-  });
-  const review = useQuery({
-    queryKey: ["year-review", user?.id ?? "publico", year],
-    queryFn: () => api.getYearReview(token ? { token, year } : { year }),
-    enabled: period === "ano",
-  });
-  const caixinhas = useQuery({
-    queryKey: ["caixinhas", token ? "auth" : "publico"],
-    queryFn: () => api.listCaixinhas(token ? { token } : {}),
-  });
-  const loading = dash.isPending || caixinhas.isPending || (period === "ano" && review.isPending);
-  const failed = dash.error || caixinhas.error || (period === "ano" && review.error);
-  const periodLabel = period === "mes" ? monthLabel(month) : `Ano de ${year}`;
-  const summary = period === "mes"
-    ? (dash.data ? {
-        receitas: dash.data.summary.receitas, despesas: dash.data.summary.despesas,
-        saldo: dash.data.summary.saldo,
-        invested: dash.data.monthSummary.investedCents,
-      } : null)
-    : (review.data ? {
-        receitas: review.data.totals.receitas, despesas: review.data.totals.despesas,
-        saldo: review.data.totals.saldo, invested: review.data.totals.investedCents,
-      } : null);
-  const expenseCats = period === "mes"
-    ? (dash.data?.categoryTotals.filter((c) => c.type === "despesa") ?? [])
-      .map((c) => ({ name: c.name, totalCents: c.totalCents, count: c.count }))
-    : (review.data?.topExpenseCategories ?? []);
-  const incomeCats = period === "mes"
-    ? (dash.data?.categoryTotals.filter((c) => c.type === "receita") ?? [])
-      .map((c) => ({ name: c.name, totalCents: c.totalCents, count: c.count }))
-    : (review.data?.topIncomeCategories ?? []);
-  const optionCls = (active: boolean) =>
-    `flex-1 rounded-xl border px-3 py-3 text-left text-sm ${active ? "border-[var(--brand)] bg-[var(--surface-alt)]" : "border-[var(--border)]"}`;
-
-  const table = (title: string, rows: { name: string; totalCents: number; count: number }[]) => (
-    <div className="print-block">
-      <h4>{title}</h4>
-      {rows.length === 0 ? <p className="print-dim">Sem lançamentos no período.</p> : (
-        <table>
-          <thead><tr><th>Categoria</th><th>Lançamentos</th><th className="print-right">Total</th></tr></thead>
-          <tbody>
-            {rows.map((r) => (
-              <tr key={r.name}>
-                <td>{r.name}</td><td>{r.count}</td>
-                <td className="print-right print-num">{fmt(r.totalCents)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-    </div>
-  );
-
-  return (
-    <Modal title="Relatório para imprimir (PDF)" onClose={onClose} wide>
-      <div className="print:hidden">
-        <p className="text-sm text-[var(--dim)]">
-          Resumo formatado do período, com categorias, caixinhas e faturas.
-          Na impressão, escolha "Salvar como PDF" para guardar o arquivo.
-        </p>
-        <p className="mt-4 text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">Período</p>
-        <div className="mt-1.5 flex gap-2">
-          <button type="button" aria-pressed={period === "mes"} onClick={() => setPeriod("mes")} className={optionCls(period === "mes")}>
-            <span className="font-black">{monthLabel(month)}</span>
-            <span className="block text-xs text-[var(--dim)]">Só o mês aberto no painel</span>
-          </button>
-          <button type="button" aria-pressed={period === "ano"} onClick={() => setPeriod("ano")} className={optionCls(period === "ano")}>
-            <span className="font-black">Ano inteiro</span>
-            <span className="block text-xs text-[var(--dim)]">Fechamento do ano escolhido</span>
-          </button>
-        </div>
-        {period === "ano" && (
-          <label className="mt-3 inline-flex items-center gap-2 text-sm font-extrabold">
-            Ano
-            <Dropdown ariaLabel="Ano do relatório" value={year}
-              onChange={(v) => setYear(Number(v))}
-              wrapperClassName="inline-block"
-              className="min-h-11 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-2 font-bold text-[var(--text)] outline-none"
-              options={(review.data?.availableYears ?? [year]).map((y) => ({ value: String(y), label: String(y) }))} />
-          </label>
-        )}
-      </div>
-
-      {loading && <p className="py-10 text-center text-sm text-[var(--dim)] print:hidden">Montando o relatório…</p>}
-      {failed && !loading && (
-        <p role="alert" className="mt-4 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)] print:hidden">
-          Não foi possível montar o relatório. Feche e tente de novo.
-        </p>
-      )}
-
-      {!loading && !failed && summary && dash.data && caixinhas.data && (
-        <>
-          <article id="print-report" className="print-report mt-5">
-            <header>
-              <h3>Meryw — {periodLabel}</h3>
-              <p className="print-dim">
-                Finanças de {dash.data.ownerName} · gerado em {dateLabel(todayStr())}
-              </p>
-            </header>
-            <div className="print-summary">
-              <div><span>Entrou</span><strong className="print-num">{fmt(summary.receitas)}</strong></div>
-              <div><span>Saiu</span><strong className="print-num">{fmt(summary.despesas)}</strong></div>
-              <div><span>Saldo realizado</span><strong className="print-num">{fmt(summary.saldo)}</strong></div>
-              <div><span>Investido líquido</span><strong className="print-num">{fmt(summary.invested)}</strong></div>
-            </div>
-            {period === "ano" && review.data && (
-              <div className="print-block">
-                <h4>Mês a mês</h4>
-                <table>
-                  <thead>
-                    <tr><th>Mês</th><th className="print-right">Entrou</th>
-                      <th className="print-right">Saiu</th><th className="print-right">Saldo</th></tr>
-                  </thead>
-                  <tbody>
-                    {review.data.months.map((m) => (
-                      <tr key={m.month}>
-                        <td className="capitalize">{monthLabel(m.month)}</td>
-                        <td className="print-right print-num">{fmt(m.receitas)}</td>
-                        <td className="print-right print-num">{fmt(m.despesas)}</td>
-                        <td className="print-right print-num">{fmt(m.saldo)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-            {table("Despesas por categoria", expenseCats)}
-            {table("Receitas por categoria", incomeCats)}
-            <div className="print-block">
-              <h4>Caixinhas (estimativa de hoje)</h4>
-              {caixinhas.data.caixinhas.length === 0
-                ? <p className="print-dim">Nenhuma caixinha cadastrada.</p>
-                : (
-                  <table>
-                    <thead>
-                      <tr><th>Caixinha</th><th>Tipo</th>
-                        <th className="print-right">Bruto estimado</th>
-                        <th className="print-right">Líquido estimado</th></tr>
-                    </thead>
-                    <tbody>
-                      {caixinhas.data.caixinhas.map((c) => (
-                        <tr key={c.id}>
-                          <td>{c.name}</td><td>{c.kind}</td>
-                          <td className="print-right print-num">{fmt(c.estimatedGrossCents)}</td>
-                          <td className="print-right print-num">{fmt(c.estimatedNetCents)}</td>
-                        </tr>
-                      ))}
-                      <tr>
-                        <td><strong>Total</strong></td><td />
-                        <td className="print-right print-num"><strong>{fmt(caixinhas.data.totals.grossCents)}</strong></td>
-                        <td className="print-right print-num"><strong>{fmt(caixinhas.data.totals.netCents)}</strong></td>
-                      </tr>
-                    </tbody>
-                  </table>
-                )}
-            </div>
-            <div className="print-block">
-              <h4>Faturas dos cartões (valores aproximados)</h4>
-              {dash.data.cardInvoices.length === 0
-                ? <p className="print-dim">Nenhum cartão cadastrado.</p>
-                : (
-                  <table>
-                    <thead>
-                      <tr><th>Cartão</th><th>Fecha</th><th>Vence</th>
-                        <th className="print-right">A pagar (aprox.)</th></tr>
-                    </thead>
-                    <tbody>
-                      {dash.data.cardInvoices.map((inv) => (
-                        <tr key={inv.id}>
-                          <td>{inv.name}</td>
-                          <td>{dateLabel(inv.payableCycleEnd)}</td>
-                          <td>{dateLabel(inv.payableDueDate)}</td>
-                          <td className="print-right print-num">{fmt(inv.approxPayableCents)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-            </div>
-            <footer>
-              <p className="print-dim">
-                Saldo acumulado do painel: {fmt(dash.data.totalBalance.saldo)} ·
-                patrimônio (saldo do painel, com {fmt(dash.data.patrimony.caixinhasCents)} guardados em caixinhas): {fmt(dash.data.patrimony.totalCents)}.
-                Valores de caixinha são estimativas pelo CDI; faturas são aproximadas.
-              </p>
-            </footer>
-          </article>
-          <button type="button" onClick={() => window.print()}
-            className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-full bg-[var(--accent)] py-3.5 text-sm font-black text-[var(--on-accent)] print:hidden">
-            <Printer size={16} /> Imprimir / salvar em PDF
-          </button>
-        </>
-      )}
-    </Modal>
-  );
-}
-
-/* Lançamento rápido por texto: digita a frase, o painel detecta valor,
-   descrição, categoria, forma de pagamento, qual cartão/banco e até a
-   caixinha — e abre o formulário normal já preenchido para revisar. */
-function QuickEntryDialog({ categories, suggestions, onClose, onReview }: {
-  categories: Category[];
-  suggestions: Dashboard["descriptionSuggestions"];
-  onClose: () => void;
-  onReview: (parsed: QuickEntryResult) => void;
-}) {
-  const { token } = useAuth();
-  const [text, setText] = useState("");
-  const caixinhasQuery = useQuery({
-    queryKey: ["caixinhas", token ? "auth" : "publico"],
-    queryFn: () => api.listCaixinhas({ token }),
-  });
-  const caixinhas = caixinhasQuery.data?.caixinhas ?? [];
-  const parsed = useMemo(
-    () => (text.trim()
-      ? parseQuickEntry(text, { categories, suggestions, caixinhas, today: todayStr() })
-      : null),
-    [text, categories, suggestions, caixinhas],
-  );
-  const categoryName = parsed?.categoryId
-    ? categories.find((c) => c.id === parsed.categoryId)?.name : null;
-  const examples = [
-    "99 food 45,90 pix",
-    "mercado 230 cartão nubank",
-    "salário 3500 transferência itaú",
-    "aporte 500 caixinha sonho",
-  ];
-  return (
-    <Modal title="Lançamento rápido por texto" onClose={onClose}>
-      <p className="text-sm text-[var(--dim)]">
-        Digite como você falaria: o painel detecta valor, categoria, forma de
-        pagamento, qual cartão ou banco e a caixinha — e abre o formulário
-        preenchido para você conferir e ajustar antes de salvar.
-      </p>
-      <label className="mt-4 block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
-        O que foi?
-        <input aria-label="Lançamento em texto livre" value={text} autoFocus
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && parsed?.amountCents) { e.preventDefault(); onReview(parsed); }
-          }}
-          placeholder="Ex.: mercado 230 cartão nubank"
-          className="mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-3 text-base font-semibold outline-none focus:border-[var(--brand)]" />
-      </label>
-      <div className="mt-2 flex flex-wrap gap-1.5">
-        {examples.map((ex) => (
-          <button key={ex} type="button" onClick={() => setText(ex)}
-            className="rounded-full border border-[var(--border)] px-2.5 py-1.5 text-xs font-bold text-[var(--dim)] hover:border-[var(--brand)] hover:text-[var(--text)]">
-            {ex}
-          </button>
-        ))}
-      </div>
-
-      {parsed && (
-        <div className="mt-4 rounded-2xl bg-[var(--surface-alt)] p-4" aria-live="polite">
-          <p className="text-sm">
-            <span className={`font-black ${parsed.type === "receita" ? "text-[var(--income)]" : "text-[var(--expense)]"}`}>
-              {parsed.type === "receita" ? "Receita" : "Despesa"}
-            </span>
-            {" · "}
-            <span className="font-extrabold">{parsed.description || "sem descrição"}</span>
-            {" · "}
-            <span className="num font-semibold">
-              {parsed.amountCents !== null ? fmt(parsed.amountCents) : "valor não detectado"}
-            </span>
-          </p>
-          <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
-            {categoryName ? `Categoria ${categoryName}` : "Categoria a escolher no formulário"}
-            {parsed.paymentMethod ? ` · ${parsed.paymentMethod}${parsed.cardLabel ? ` (${parsed.cardLabel})` : ""}` : ""}
-            {parsed.date ? ` · ${dateLabel(parsed.date)}` : " · hoje"}
-            {parsed.status === "pendente" ? " · pendente" : ""}
-          </p>
-          {parsed.detected.length > 0 && (
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {parsed.detected.map((d) => (
-                <span key={d} className="inline-flex max-w-full items-center gap-1 rounded-full bg-[var(--surface)] px-2 py-1 text-[11px] font-extrabold text-[var(--brand)]">
-                  <Sparkles size={11} /> {d}
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      <button type="button" disabled={!parsed}
-        onClick={() => { if (parsed) onReview(parsed); }}
-        className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-full bg-[var(--accent)] py-3.5 text-sm font-black text-[var(--on-accent)] disabled:opacity-60">
-        <Zap size={16} /> Revisar no formulário
-      </button>
-      <p className="mt-2 text-center text-[11px] text-[var(--dim)]">
-        Nada é salvo aqui — a revisão final é no formulário, com tudo editável.
-      </p>
-    </Modal>
-  );
-}
-
-function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => void }) {
-  const { token, user, requireLogin } = useAuth();
-  usePrivacy(); // idem: valores somem/aparecem com o olho
-  const readOnly = !user;
-  const queryClient = useQueryClient();
-  const [formOpen, setFormOpen] = useState(false);
-  const [editing, setEditing] = useState<CaixinhaOut | null>(null);
-  const [deleting, setDeleting] = useState<CaixinhaOut | null>(null);
-
-  const query = useQuery({
-    queryKey: ["caixinhas", token ? "auth" : "publico"],
-    queryFn: () => api.listCaixinhas(token ? { token } : {}),
-  });
-  const invalidate = () => {
-    queryClient.invalidateQueries({ queryKey: ["caixinhas"] });
-    queryClient.invalidateQueries({ queryKey: ["dashboard"] });
-  };
-  const openAdd = () => { if (readOnly) { requireLogin(); return; } setEditing(null); setFormOpen(true); };
-  const openEdit = (c: CaixinhaOut) => { if (readOnly) { requireLogin(); return; } setEditing(c); setFormOpen(true); };
-  const openDelete = (c: CaixinhaOut) => { if (readOnly) { requireLogin(); return; } setDeleting(c); };
-
-  const data = query.data;
-
-  return (
-    <section aria-label="Caixinhas">
-      <div className="flex flex-wrap items-center gap-3">
-        <div>
-          <h2 className="inline-flex min-w-0 items-center gap-2 text-lg font-black sm:text-xl tracking-tight">
-            <PiggyBank size={22} className="text-[var(--brand)]" /> Caixinhas
-          </h2>
-          <p className="text-sm text-[var(--dim)]">
-            {readOnly
-              ? "Dinheiro guardado nas caixinhas do banco, com rendimento diário estimado pelo CDI · visualização pública, somente leitura"
-              : "Lance o bruto e o líquido de cada caixinha como aparecem no banco; o rendimento diário é estimado pelo CDI."}
-          </p>
-        </div>
-        <button type="button" onClick={openAdd}
-          className="ml-auto inline-flex min-h-11 items-center gap-2 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-extrabold text-[var(--on-accent)]">
-          <Plus size={16} /> {readOnly ? "Entrar para adicionar" : "Nova caixinha"}
-        </button>
-      </div>
-
-      {query.isPending && <div className="mt-6"><PanelSkeleton label="Carregando suas caixinhas" /></div>}
-      {query.error && (
-        <ErrorCard title="Não foi possível carregar as caixinhas."
-          onRetry={() => query.refetch()} />
-      )}
-
-      {data && (
-        <>
-          <div className="hero-panel mt-6 overflow-hidden rounded-[calc(var(--radius)+10px)]">
-            <div className="px-5 py-7 sm:px-9 sm:py-9">
-              <div className="flex flex-wrap items-start gap-x-8 gap-y-4">
-                <div>
-                  <p className="eyebrow opacity-75">Total bruto nas caixinhas · estimativa de hoje</p>
-                  <p className="num mt-1 break-words text-4xl font-semibold leading-none min-[420px]:text-[2.6rem] sm:text-5xl">{fmt(data.totals.grossCents)}</p>
-                  <p className="mt-2 text-sm font-semibold opacity-90">
-                    líquido estimado {fmt(data.totals.netCents)}
-                    {data.totals.diffCents !== 0 && <> · diferença de {fmt(data.totals.diffCents)} (impostos ao resgatar)</>}
-                  </p>
-                  <p className="mt-1 text-xs font-semibold opacity-80">
-                    informado: {fmt(data.totalsInformed.grossCents)} bruto · {fmt(data.totalsInformed.netCents)} líquido
-                  </p>
-                </div>
-                <div className="grid w-full grid-cols-1 gap-3 min-[420px]:grid-cols-2 lg:ml-auto lg:w-auto">
-                  <div className="min-w-0 rounded-2xl border border-white/10 bg-white/[0.07] px-4 py-3.5 backdrop-blur-sm">
-                    <p className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wide opacity-80">
-                      <Wallet size={13} /> Saldo acumulado do painel
-                    </p>
-                    <p className="num mt-0.5 break-words text-xl font-semibold sm:text-2xl">{fmt(data.panelBalanceCents)}</p>
-                    <p className="text-[11px] font-semibold opacity-80">todos os meses, só realizados</p>
-                  </div>
-                </div>
-              </div>
-              <p className="mt-2 text-xs font-semibold opacity-80">
-                Rendimento diário estimado pelo CDI de {fmtRate(data.cdi.dailyRatePercent, 4)} ao dia
-                {" "}(≈ {fmtRate(data.cdi.annualRatePercent, 2)} ao ano
-                {data.cdi.fallback
-                  ? ", taxa reserva — Banco Central indisponível no momento"
-                  : data.cdi.sourceDate
-                    ? `, Banco Central em ${dateKeyLabel(data.cdi.sourceDate)}`
-                    : ", Banco Central"}
-                ), só dias úteis, sem feriados; o líquido desconta um IR estimado de 22,5% sobre o rendimento novo.
-                Confira no app e edite os valores de vez em quando para recalibrar a estimativa.
-              </p>
-            </div>
-          </div>
-
-          {data.caixinhas.length > 0 && (
-            <section aria-label="Projeção das caixinhas" className="card mt-4 min-w-0 p-4 sm:p-5">
-              <h3 className="inline-flex min-w-0 items-center gap-2 text-base font-black tracking-tight">
-                <TrendingUp size={17} className="text-[var(--brand)]" /> Projeção só com rendimento
-              </h3>
-              <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
-                Sem aportes novos, mantendo o CDI de hoje e o percentual de cada caixinha.
-              </p>
-              <div className="mt-3 grid grid-cols-1 gap-2.5 min-[420px]:grid-cols-3 sm:gap-3">
-                {([
-                  ["Em 6 meses", data.projectionTotals.months6Cents],
-                  ["Em 12 meses", data.projectionTotals.months12Cents],
-                  ["Em 24 meses", data.projectionTotals.months24Cents],
-                ] as const).map(([label, cents]) => (
-                  <div key={label} className="min-w-0 rounded-2xl bg-[var(--surface-alt)] px-3 py-3 text-center">
-                    <p className="text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">{label}</p>
-                    <p className="num mt-1 break-words text-base font-semibold sm:text-xl">{fmt(cents)}</p>
-                    <p className="num text-[11px] font-semibold text-[var(--income)]">
-                      +{fmt(cents - data.totals.grossCents)}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
-
-          {data.realYieldTotals && (
-            <section aria-label="Rendimento real das caixinhas" className="card mt-4 min-w-0 p-4 sm:p-5">
-              <h3 className="inline-flex min-w-0 items-center gap-2 text-base font-black tracking-tight">
-                <TrendingUp size={17} className="text-[var(--brand)]" /> Rendimento real (acima da inflação)
-              </h3>
-              <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
-                IPCA acumulado de 12 meses: <span className="num font-bold text-[var(--text)]">{fmtRate(data.ipca.rate12mPercent, 2)}</span>
-                {data.ipca.fallback
-                  ? " (taxa reserva — Banco Central indisponível no momento)"
-                  : data.ipca.sourceMonth
-                    ? ` (Banco Central, até ${monthLabel(data.ipca.sourceMonth).toLowerCase()})`
-                    : " (Banco Central)"}
-                . Estimativa em 12 meses sobre o líquido atual das caixinhas com % do CDI,
-                já descontando um IR estimado de 22,5% sobre o rendimento.
-              </p>
-              <div className="mt-3 grid grid-cols-1 gap-2.5 min-[420px]:grid-cols-3 sm:gap-3">
-                <div className="min-w-0 rounded-2xl bg-[var(--surface-alt)] px-3 py-3 text-center">
-                  <p className="text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">Rende líquido</p>
-                  <p className="num mt-1 break-words text-base font-semibold sm:text-xl">
-                    {fmtRate(data.realYieldTotals.nominalNetPercent, 2)} a.a.
-                  </p>
-                  <p className="num text-[11px] font-semibold text-[var(--income)]">
-                    +{fmt(data.realYieldTotals.nominalGain12Cents)} em 12 meses
-                  </p>
-                </div>
-                <div className="min-w-0 rounded-2xl bg-[var(--surface-alt)] px-3 py-3 text-center">
-                  <p className="text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">Inflação corrói</p>
-                  <p className="num mt-1 break-words text-base font-semibold sm:text-xl">
-                    {fmtRate(data.ipca.rate12mPercent, 2)} a.a.
-                  </p>
-                  <p className="num text-[11px] font-semibold text-[var(--expense)]">
-                    −{fmt(data.realYieldTotals.inflationErosion12Cents)} em 12 meses
-                  </p>
-                </div>
-                <div className="min-w-0 rounded-2xl bg-[var(--brand-soft)] px-3 py-3 text-center">
-                  <p className="text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">Ganho real</p>
-                  <p className={`num mt-1 break-words text-base font-semibold sm:text-xl ${data.realYieldTotals.realPercent < 0 ? "text-[var(--expense)]" : "text-[var(--income)]"}`}>
-                    {data.realYieldTotals.realPercent >= 0 ? "+" : ""}{fmtRate(data.realYieldTotals.realPercent, 2)} a.a.
-                  </p>
-                  <p className="num text-[11px] font-semibold">
-                    {data.realYieldTotals.realGain12Cents >= 0 ? "+" : ""}{fmt(data.realYieldTotals.realGain12Cents)} em 12 meses
-                  </p>
-                </div>
-              </div>
-              <p className="mt-2 text-[11px] font-semibold text-[var(--dim)]">
-                {data.realYieldTotals.realPercent >= 0
-                  ? "Suas caixinhas estão ganhando da inflação: o dinheiro guardado compra mais daqui a um ano."
-                  : "No ritmo atual, a inflação está ganhando das caixinhas: o dinheiro guardado perde poder de compra."}
-              </p>
-            </section>
-          )}
-
-          {data.caixinhas.length === 0 ? (
-            <div className="card mt-6 border-dashed p-8 text-center">
-              <PiggyBank size={32} className="mx-auto text-[var(--brand)]" />
-              <p className="mt-3 font-bold">Nenhuma caixinha ainda.</p>
-              <p className="mx-auto mt-1 max-w-md text-sm text-[var(--dim)]">
-                {readOnly
-                  ? "Quando o dono do painel cadastrar as caixinhas, elas aparecem aqui."
-                  : "Adicione suas caixinhas do Nubank com o valor bruto e o líquido. Depois, lançamentos de Investimentos vinculados a uma caixinha ajustam o saldo dela sozinhos: aporte soma, resgate subtrai."}
-              </p>
-              <button type="button" onClick={openAdd}
-                className="mt-4 inline-flex items-center gap-2 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-extrabold text-[var(--on-accent)]">
-                <Plus size={16} /> {readOnly ? "Entrar para adicionar" : "Adicionar a primeira"}
-              </button>
-            </div>
-          ) : (
-            <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {data.caixinhas.map((c) => (
-                <article key={c.id} className="card flex min-w-0 flex-col p-4 sm:p-5">
-                  <div className="flex items-start gap-2">
-                    <span className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-[var(--brand-soft)] text-[var(--brand)]">
-                      <PiggyBank size={20} />
-                    </span>
-                    <div className="min-w-0">
-                      <h3 className="truncate font-black tracking-tight" title={c.name}>{c.name}</h3>
-                      <p className="text-xs font-semibold text-[var(--dim)]">
-                        {c.kind}{c.cdiPercent !== null ? ` · ${fmtPercent(c.cdiPercent)}` : ""}
-                      </p>
-                    </div>
-                    <div className="ml-auto flex shrink-0 gap-1">
-                      <button type="button" onClick={() => openEdit(c)} aria-label={`Editar caixinha ${c.name}`}
-                        className="grid h-10 w-10 place-items-center rounded-full border border-[var(--border)] hover:border-[var(--brand)]">
-                        <Pencil size={15} />
-                      </button>
-                      <button type="button" onClick={() => openDelete(c)} aria-label={`Excluir caixinha ${c.name}`}
-                        className="grid h-10 w-10 place-items-center rounded-full border border-[var(--border)] hover:border-[var(--expense)] hover:text-[var(--expense)]">
-                        <Trash2 size={15} />
-                      </button>
-                    </div>
-                  </div>
-                  <p className="num mt-4 break-words text-[1.7rem] font-semibold leading-tight sm:text-3xl">{fmt(c.estimatedGrossCents)}</p>
-                  <p className="text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
-                    valor bruto estimado hoje
-                  </p>
-                  <dl className="mt-4 space-y-1.5 border-t border-[var(--border)] pt-3 text-sm">
-                    <div className="flex items-baseline justify-between gap-2">
-                      <dt className="font-semibold text-[var(--dim)]">Líquido estimado</dt>
-                      <dd className="num font-bold">{fmt(c.estimatedNetCents)}</dd>
-                    </div>
-                    <div className="flex items-baseline justify-between gap-2">
-                      <dt className="font-semibold text-[var(--dim)]">Diferença</dt>
-                      <dd className="num font-semibold">{fmt(c.estimatedGrossCents - c.estimatedNetCents)}</dd>
-                    </div>
-                    {c.estimatedDailyGainCents > 0 && (
-                      <div className="flex items-baseline justify-between gap-2">
-                        <dt className="font-semibold text-[var(--dim)]">Rendimento</dt>
-                        <dd className="num font-semibold text-[var(--income)]">
-                          ≈ +{fmt(c.estimatedDailyGainCents)}/dia útil
-                        </dd>
-                      </div>
-                    )}
-                    {c.realYield && (
-                      <div className="flex items-baseline justify-between gap-2">
-                        <dt className="font-semibold text-[var(--dim)]">Rendimento real</dt>
-                        <dd className={`num text-right font-semibold ${c.realYield.realPercent < 0 ? "text-[var(--expense)]" : "text-[var(--income)]"}`}>
-                          {c.realYield.realPercent >= 0 ? "+" : ""}{fmtRate(c.realYield.realPercent, 2)} a.a.
-                          <span className="block text-[11px] font-semibold text-[var(--dim)]">
-                            líquido {fmtRate(c.realYield.nominalNetPercent, 2)} − IPCA {fmtRate(data.ipca.rate12mPercent, 2)} ·{" "}
-                            {c.realYield.realGain12Cents >= 0 ? "+" : ""}{fmt(c.realYield.realGain12Cents)} em 12 meses
-                          </span>
-                        </dd>
-                      </div>
-                    )}
-                    <div className="flex items-baseline justify-between gap-2">
-                      <dt className="font-semibold text-[var(--dim)]">
-                        Informado em {dateKeyLabel(c.baseDate)}
-                      </dt>
-                      <dd className="num text-right font-semibold">
-                        {fmt(c.grossCents)}
-                        <span className="block text-[11px] font-semibold text-[var(--dim)]">
-                          líquido {fmt(c.netCents)}
-                          {c.businessDaysElapsed > 0
-                            ? ` · ${c.businessDaysElapsed} ${c.businessDaysElapsed === 1 ? "dia útil" : "dias úteis"} de rendimento estimado`
-                            : " · sem dias úteis desde então"}
-                        </span>
-                      </dd>
-                    </div>
-                    {c.maturityDate && (
-                      <div className="flex items-baseline justify-between gap-2">
-                        <dt className="font-semibold text-[var(--dim)]">Vencimento</dt>
-                        <dd className="text-right font-bold">
-                          <span className="num">{maturityLabel(c.maturityDate).main}</span>
-                          {maturityLabel(c.maturityDate).detail && (
-                            <span className="block text-[11px] font-semibold text-[var(--dim)]">
-                              {maturityLabel(c.maturityDate).detail}
-                            </span>
-                          )}
-                        </dd>
-                      </div>
-                    )}
-                  </dl>
-                  {c.goalCents !== null && c.goalCents > 0 && (
-                    <CaixinhaGoalProgress grossCents={c.estimatedGrossCents} goalCents={c.goalCents} />
-                  )}
-                  {c.goalPlan && c.goalCents !== null && c.estimatedGrossCents < c.goalCents && (
-                    <div className="mt-3 rounded-2xl bg-[var(--surface-alt)] px-3.5 py-3 text-sm">
-                      <p className="text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
-                        Plano para bater a meta
-                      </p>
-                      <ul className="mt-1.5 space-y-1 font-semibold">
-                        <li>Em 12 meses: guardar <span className="num font-extrabold">{fmt(c.goalPlan.monthlyAporte12Cents)}/mês</span></li>
-                        <li>Em 24 meses: guardar <span className="num font-extrabold">{fmt(c.goalPlan.monthlyAporte24Cents)}/mês</span></li>
-                        <li>Em 36 meses: guardar <span className="num font-extrabold">{fmt(c.goalPlan.monthlyAporte36Cents)}/mês</span></li>
-                      </ul>
-                      <p className="mt-1.5 text-xs font-semibold text-[var(--dim)]">
-                        Já contando o rendimento do CDI sobre o saldo e os aportes.
-                        {c.goalPlan.paceMonthlyCents !== null && c.goalPlan.estimatedGoalDate
-                          ? ` No seu ritmo atual de aportes (${fmt(c.goalPlan.paceMonthlyCents)}/mês nos últimos 6 meses), a meta chega por volta de ${monthLabel(c.goalPlan.estimatedGoalDate.slice(0, 7)).toLowerCase()}.`
-                          : " Lance aportes vinculados a esta caixinha para ver a data estimada no seu ritmo."}
-                      </p>
-                    </div>
-                  )}
-                  <p className="mt-3 text-xs font-semibold text-[var(--dim)]">
-                    Só rendendo: <span className="num font-bold text-[var(--text)]">{fmt(c.projection.months12Cents)}</span> em
-                    12 meses · <span className="num font-bold text-[var(--text)]">{fmt(c.projection.months24Cents)}</span> em 24 meses.
-                  </p>
-                  <p className="mt-3 text-[11px] font-semibold text-[var(--dim)]">{updatedLabel(c.updatedAt)}</p>
-                </article>
-              ))}
-            </div>
-          )}
-        </>
-      )}
-
-      {formOpen && (
-        <CaixinhaForm editing={editing} onClose={() => setFormOpen(false)}
-          onSaved={(msg) => { setFormOpen(false); invalidate(); showNotice(msg); }} />
-      )}
-      {deleting && (
-        <CaixinhaDeleteConfirm caixinha={deleting} onClose={() => setDeleting(null)}
-          onDone={(msg) => { setDeleting(null); invalidate(); showNotice(msg); }} />
-      )}
-    </section>
-  );
-}
-
-function CaixinhaForm({ editing, onClose, onSaved }: {
-  editing: CaixinhaOut | null; onClose: () => void; onSaved: (msg: string) => void;
-}) {
-  const { token } = useAuth();
-  const [name, setName] = useState(editing?.name ?? "");
-  const [kind, setKind] = useState<CaixinhaKind>(editing?.kind ?? "Caixinha Turbo");
-  const [cdi, setCdi] = useState(
-    editing?.cdiPercent !== null && editing?.cdiPercent !== undefined
-      ? String(editing.cdiPercent).replace(".", ",")
-      : editing ? "" : "115",
-  );
-  const [gross, setGross] = useState(editing ? centsToInput(editing.grossCents) : "");
-  const [net, setNet] = useState(editing ? centsToInput(editing.netCents) : "");
-  const [goal, setGoal] = useState(
-    editing?.goalCents !== null && editing?.goalCents !== undefined
-      ? centsToInput(editing.goalCents) : "",
-  );
-  const [maturity, setMaturity] = useState(
-    editing?.maturityDate
-      ? editing.maturityDate.length === 7
-        ? `${editing.maturityDate}-01` // registro antigo só com mês
-        : editing.maturityDate
-      : "",
-  );
-  const [error, setError] = useState("");
-
-  const grossCents = parseMoneyAllowZero(gross);
-  const netCents = parseMoneyAllowZero(net);
-  const isGoalKind = kind === "Caixinha de objetivo/meta";
-  const goalCents = goal.trim() ? parseMoneyAllowZero(goal) : null;
-
-  const save = useMutation({
-    mutationFn: async () => {
-      const cdiPercent = parsePercent(cdi);
-      if (cdiPercent === undefined) throw new Error("Percentual do CDI inválido, por exemplo 115 ou 103,5.");
-      if (grossCents === null) throw new Error("Informe o valor bruto, por exemplo 4.012,56.");
-      if (netCents === null) throw new Error("Informe o valor líquido, por exemplo 4.001,18.");
-      if (isGoalKind && goal.trim() && (goalCents === null || goalCents <= 0)) {
-        throw new Error("Informe um valor de objetivo maior que zero, por exemplo 50.000,00.");
-      }
-      const payload = {
-        name: name.trim(), kind, cdiPercent, grossCents, netCents,
-        // O objetivo só vale para a caixinha de objetivo/meta; nos outros
-        // tipos o campo nem aparece e o valor vai limpo.
-        goalCents: isGoalKind ? goalCents : null,
-        maturityDate: maturity || null,
-      };
-      if (editing) {
-        await api.updateCaixinha({ token, id: editing.id, ...payload });
-        return "Caixinha atualizada.";
-      }
-      await api.addCaixinha({ token, ...payload });
-      return "Caixinha adicionada.";
-    },
-    onSuccess: (msg) => onSaved(msg),
-    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível salvar. Tente de novo."),
-  });
-
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    if (!name.trim()) { setError("Dê um nome à caixinha."); return; }
-    setError("");
-    save.mutate();
-  };
-
-  const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--brand)]";
-  const labelCls = "block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]";
-
-  return (
-    <Modal title={editing ? "Editar caixinha" : "Nova caixinha"} onClose={onClose}>
-      <form onSubmit={submit} className="space-y-4">
-        <label className={labelCls}>
-          Nome
-          <input {...FIELDS.addCaixinha.name} aria-label="Nome da caixinha" value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Ex.: Caixinha Turbo, Reserva, Viagem…" className={inputCls} />
-        </label>
-        <div className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-2">
-          <label className={labelCls}>
-            Tipo
-            <Dropdown ariaLabel="Tipo de caixinha" value={kind}
-              onChange={(v) => {
-                const next = v as CaixinhaKind;
-                setKind(next);
-                const suggested = CAIXINHA_KINDS.find((k) => k.kind === next)?.suggestedCdi;
-                if (!cdi.trim() && suggested !== null && suggested !== undefined) {
-                  setCdi(String(suggested));
-                }
-              }}
-              className={inputCls}
-              options={CAIXINHA_KINDS.map((k) => ({ value: k.kind, label: k.kind }))} />
-          </label>
-          <label className={labelCls}>
-            % do CDI
-            <input aria-label="Percentual do CDI" value={cdi} inputMode="decimal"
-              onChange={(e) => setCdi(e.target.value)}
-              placeholder="Ex.: 115" className={`${inputCls} num`} />
-          </label>
-        </div>
-        <div className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-2">
-          <label className={labelCls}>
-            Valor bruto (R$)
-            <input aria-label="Valor bruto" value={gross} inputMode="decimal"
-              onChange={(e) => setGross(e.target.value)}
-              placeholder="Ex.: 4.012,56" className={`${inputCls} num`} />
-          </label>
-          <label className={labelCls}>
-            Valor líquido (R$)
-            <input aria-label="Valor líquido" value={net} inputMode="decimal"
-              onChange={(e) => setNet(e.target.value)}
-              placeholder="Ex.: 4.001,18" className={`${inputCls} num`} />
-          </label>
-        </div>
-        <p className="-mt-2 text-xs font-semibold text-[var(--dim)]">
-          Informe os valores como estão hoje no app: eles viram a base da
-          estimativa de rendimento diário pelo CDI.
-        </p>
-        {grossCents !== null && netCents !== null && (
-          <p className="rounded-xl bg-[var(--surface-alt)] px-3.5 py-2.5 text-sm font-semibold" aria-live="polite">
-            Diferença bruto − líquido: <span className="num font-extrabold">{fmt(grossCents - netCents)}</span>
-            {netCents > grossCents && " — o líquido ficou maior que o bruto, confira os valores."}
-          </p>
-        )}
-        {isGoalKind && (
-          <div>
-            <label className={labelCls}>
-              Valor do objetivo/meta (R$)
-              <input aria-label="Valor do objetivo/meta" value={goal} inputMode="decimal"
-                onChange={(e) => setGoal(e.target.value)}
-                placeholder="Ex.: 50.000,00" className={`${inputCls} num`} />
-            </label>
-            {grossCents !== null && goalCents !== null && goalCents > 0 && (
-              <p className="mt-2 rounded-xl bg-[var(--surface-alt)] px-3.5 py-2.5 text-sm font-semibold" aria-live="polite">
-                Você já tem <span className="num font-extrabold">{fmtGoalPercent(grossCents, goalCents)}</span> do objetivo
-                {goalCents > grossCents
-                  ? <> · faltam <span className="num font-extrabold">{fmt(goalCents - grossCents)}</span></>
-                  : " · meta atingida"}
-              </p>
-            )}
-          </div>
-        )}
-        <div>
-          <label className={labelCls}>
-            Data de vencimento (opcional)
-            <input type="date" aria-label="Data de vencimento" value={maturity}
-              onChange={(e) => setMaturity(e.target.value)} className={inputCls} />
-          </label>
-          <p className="mt-1.5 text-xs font-semibold text-[var(--dim)]">
-            Nem toda caixinha tem vencimento — deixe vazio se não tiver.
-            No RDB Planejado, coloque o dia exato.
-          </p>
-        </div>
-        {error && <p role="alert" className="rounded-xl bg-[var(--surface-alt)] px-3.5 py-2.5 text-sm font-semibold text-[var(--expense)]">{error}</p>}
-        <div className="flex gap-2 pt-1">
-          <button type="button" onClick={onClose}
-            className="flex-1 rounded-full border border-[var(--border)] px-4 py-2.5 text-sm font-bold">
-            Cancelar
-          </button>
-          <button type="submit" disabled={save.isPending}
-            className="flex-1 rounded-full bg-[var(--accent)] px-4 py-2.5 text-sm font-extrabold text-[var(--on-accent)] disabled:opacity-50">
-            {save.isPending ? "Salvando…" : editing ? "Salvar alterações" : "Adicionar caixinha"}
-          </button>
-        </div>
-      </form>
-    </Modal>
-  );
-}
-
-function CaixinhaDeleteConfirm({ caixinha, onClose, onDone }: {
-  caixinha: CaixinhaOut; onClose: () => void; onDone: (msg: string) => void;
-}) {
-  const { token } = useAuth();
-  const [error, setError] = useState("");
-  const remove = useMutation({
-    mutationFn: () => api.deleteCaixinha({ token, id: caixinha.id }),
-    onSuccess: () => onDone("Caixinha excluída."),
-    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível excluir. Tente de novo."),
-  });
-  return (
-    <Modal title="Excluir caixinha" onClose={onClose}>
-      <p className="text-sm">
-        Excluir <strong>{caixinha.name}</strong> ({fmt(caixinha.grossCents)} bruto) do painel?
-        Isso não mexe no dinheiro no banco, só remove o registro daqui.
-      </p>
-      {error && <p role="alert" className="mt-3 rounded-xl bg-[var(--surface-alt)] px-3.5 py-2.5 text-sm font-semibold text-[var(--expense)]">{error}</p>}
-      <div className="mt-5 flex gap-2">
-        <button type="button" onClick={onClose}
-          className="flex-1 rounded-full border border-[var(--border)] px-4 py-2.5 text-sm font-bold">
-          Cancelar
-        </button>
-        <button type="button" disabled={remove.isPending} onClick={() => remove.mutate()}
-          className="flex-1 rounded-full bg-[var(--expense)] px-4 py-2.5 text-sm font-extrabold text-[var(--on-expense)] disabled:opacity-50">
-          {remove.isPending ? "Excluindo…" : "Excluir"}
-        </button>
-      </div>
-    </Modal>
-  );
-}
-
-/* ---------------- Backup automático no OneDrive ----------------
-   Só o administrador vê e usa. O arquivo semanal vai criptografado
-   para a pasta do aplicativo no OneDrive (Apps > Painel Financeiro >
-   backups), guardando os 12 mais recentes. A senha de backup é a que
-   abre os arquivos na restauração: se esquecer, os backups antigos
-   ficam ilegíveis. */
-
 function BackupSection({ showNotice }: { showNotice: (m: string) => void }) {
   const { token, user } = useAuth();
   const queryClient = useQueryClient();
@@ -5993,6 +4164,9 @@ function BackupSection({ showNotice }: { showNotice: (m: string) => void }) {
   const [restorePassword, setRestorePassword] = useState("");
   const [restoreFile, setRestoreFile] = useState<{ name: string; content: string } | null>(null);
   const [confirmRestore, setConfirmRestore] = useState(false);
+  // Step-up: conectar/desconectar, senha de backup, backup manual,
+  // download e restauração pedem a senha da conta (10 min de janela).
+  const stepUp = useStepUp();
 
   const status = useQuery({
     queryKey: ["backup", user?.id],
@@ -6004,21 +4178,25 @@ function BackupSection({ showNotice }: { showNotice: (m: string) => void }) {
   const done = (msg: string) => { setError(""); refresh(); showNotice(msg); };
 
   const connect = useMutation({
-    mutationFn: () => api.backupConnectStart({ token }),
+    mutationFn: (stepUpPassword?: string) =>
+      api.backupConnectStart({ token, stepUpPassword }),
     onSuccess: (r) => { window.location.href = r.authorizeUrl; },
     onError: fail,
   });
   const disconnect = useMutation({
-    mutationFn: () => api.backupDisconnect({ token }),
+    mutationFn: (stepUpPassword?: string) =>
+      api.backupDisconnect({ token, stepUpPassword }),
     onSuccess: () => done("OneDrive desconectado."),
     onError: fail,
   });
   const setPasswordMutation = useMutation({
-    mutationFn: (reset: boolean) => api.backupSetPassword({
-      token, password,
-      currentPassword: currentPassword || undefined,
-      reset: reset || undefined,
-    }),
+    mutationFn: (vars: { reset: boolean; stepUpPassword?: string }) =>
+      api.backupSetPassword({
+        token, password,
+        currentPassword: currentPassword || undefined,
+        reset: vars.reset || undefined,
+        stepUpPassword: vars.stepUpPassword,
+      }),
     onSuccess: () => {
       setPassword(""); setCurrentPassword("");
       done("Senha de backup salva. Guarde-a bem: sem ela, os arquivos não abrem.");
@@ -6026,12 +4204,14 @@ function BackupSection({ showNotice }: { showNotice: (m: string) => void }) {
     onError: fail,
   });
   const backupNow = useMutation({
-    mutationFn: () => api.backupNow({ token }),
+    mutationFn: (stepUpPassword?: string) =>
+      api.backupNow({ token, stepUpPassword }),
     onSuccess: (r) => done(`Backup enviado ao OneDrive: ${r.fileName}`),
     onError: fail,
   });
   const download = useMutation({
-    mutationFn: () => api.backupDownload({ token }),
+    mutationFn: (stepUpPassword?: string) =>
+      api.backupDownload({ token, stepUpPassword }),
     onSuccess: (r) => {
       const blob = new Blob([r.content], { type: "application/octet-stream" });
       const url = URL.createObjectURL(blob);
@@ -6042,18 +4222,35 @@ function BackupSection({ showNotice }: { showNotice: (m: string) => void }) {
     },
     onError: fail,
   });
+  const restoreDone = (r: {
+    full: boolean; users: number; transactions: number; categories: number;
+    caixinhas: number; cards: number; tickets: number; news: number; media: number;
+  }) => {
+    setRestoreFile(null); setRestorePassword(""); setConfirmRestore(false);
+    queryClient.invalidateQueries();
+    done(r.full
+      ? `Backup completo restaurado: ${r.users} contas, ${r.transactions} lançamentos, ${r.tickets} tickets, ${r.news} avisos e ${r.media} imagens. Todas as sessões foram encerradas: entre de novo.`
+      : `Backup antigo restaurado: ${r.transactions} lançamentos, ${r.categories} categorias, ${r.caixinhas} caixinhas e ${r.cards} cartões.`);
+  };
   const restore = useMutation({
-    mutationFn: () => api.backupRestore({
+    mutationFn: (stepUpPassword?: string) => api.backupRestore({
       token,
       fileContent: restoreFile?.content ?? "",
       password: restorePassword,
       confirm: true,
+      stepUpPassword,
     }),
-    onSuccess: (r) => {
-      setRestoreFile(null); setRestorePassword(""); setConfirmRestore(false);
-      queryClient.invalidateQueries();
-      done(`Backup restaurado: ${r.transactions} lançamentos, ${r.categories} categorias, ${r.caixinhas} caixinhas e ${r.cards} cartões.`);
-    },
+    onSuccess: restoreDone,
+    onError: fail,
+  });
+  const restoreFromOneDrive = useMutation({
+    mutationFn: (stepUpPassword?: string) => api.backupRestoreFromOneDrive({
+      token,
+      password: restorePassword,
+      confirm: true,
+      stepUpPassword,
+    }),
+    onSuccess: restoreDone,
     onError: fail,
   });
 
@@ -6061,7 +4258,8 @@ function BackupSection({ showNotice }: { showNotice: (m: string) => void }) {
   const btnCls = "rounded-full bg-[var(--accent)] px-5 py-3 text-sm font-black text-[var(--on-accent)] disabled:opacity-60";
   const btnGhostCls = "rounded-full border border-[var(--border)] px-4 py-2.5 text-xs font-extrabold hover:border-[var(--brand)] disabled:opacity-60";
   const busy = connect.isPending || disconnect.isPending || setPasswordMutation.isPending
-    || backupNow.isPending || download.isPending || restore.isPending;
+    || backupNow.isPending || download.isPending || restore.isPending
+    || restoreFromOneDrive.isPending;
 
   return (
     <section aria-label="Backup automático no OneDrive" className="card min-w-0 p-4 sm:p-5">
@@ -6075,10 +4273,12 @@ function BackupSection({ showNotice }: { showNotice: (m: string) => void }) {
         )}
       </div>
       <p className="mt-1 text-sm text-[var(--dim)]">
-        Toda semana (domingo de madrugada) o painel envia uma cópia completa dos seus dados,
-        criptografada com a sua senha de backup, para a pasta do aplicativo no seu OneDrive
+        Toda semana (domingo de madrugada) o painel envia uma cópia completa do site
+        (todas as contas, finanças, tickets, avisos e imagens), criptografada com a sua
+        senha de backup, para a pasta do aplicativo no seu OneDrive
         (Apps → Painel Financeiro → backups), guardando os {data?.retention ?? 12} mais recentes.
-        O painel só enxerga essa pasta, nunca o restante do seu OneDrive.
+        O painel só enxerga essa pasta, nunca o restante do seu OneDrive. Sessões e o
+        token do OneDrive nunca entram no arquivo.
       </p>
 
       {status.isPending && <p className="mt-3 text-sm text-[var(--dim)]">Carregando o status do backup…</p>}
@@ -6110,15 +4310,30 @@ function BackupSection({ showNotice }: { showNotice: (m: string) => void }) {
                     </span>
                   )}
                 </p>
-                <button type="button" disabled={busy} onClick={() => disconnect.mutate()} className={btnGhostCls}>
+                <button type="button" disabled={busy}
+                  onClick={() => stepUp.request(
+                    "Desconectar o OneDrive?",
+                    "O backup automático semanal para de ser enviado até você conectar de novo.",
+                    (pw) => disconnect.mutateAsync(pw),
+                  )} className={btnGhostCls}>
                   Desconectar
                 </button>
               </>
             ) : (
-              <button type="button" disabled={busy || !data.clientConfigured}
-                onClick={() => connect.mutate()} className={btnCls}>
+              <button type="button" disabled={busy || !data.clientConfigured || !data.serverKeyConfigured}
+                onClick={() => stepUp.request(
+                  "Conectar o OneDrive",
+                  "Você será levado à Microsoft para autorizar o acesso só à pasta do aplicativo.",
+                  (pw) => connect.mutateAsync(pw),
+                )} className={btnCls}>
                 {connect.isPending ? "Abrindo a Microsoft…" : "Conectar OneDrive"}
               </button>
+            )}
+            {data.tokenUnreadable && (
+              <p className="w-full text-xs font-bold text-[var(--warn)]">
+                O token do OneDrive guardado não abriu (segredo do servidor ausente ou
+                trocado). Desconecte e reconecte para o backup voltar a funcionar.
+              </p>
             )}
             <p className="text-xs font-semibold text-[var(--dim)]">
               {data.lastBackupAt
@@ -6141,8 +4356,8 @@ function BackupSection({ showNotice }: { showNotice: (m: string) => void }) {
             <div className="mt-2 flex flex-wrap items-end gap-3">
               {data.passwordSet && (
                 <label className="block min-w-0 flex-1 basis-40 text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
-                  Senha atual
-                  <input type="password" autoComplete="current-password" value={currentPassword}
+                  Senha de backup atual
+                  <input type="password" autoComplete="off" value={currentPassword}
                     onChange={(e) => setCurrentPassword(e.target.value)} className={inputCls} />
                 </label>
               )}
@@ -6152,15 +4367,25 @@ function BackupSection({ showNotice }: { showNotice: (m: string) => void }) {
                   onChange={(e) => setPassword(e.target.value)} className={inputCls} />
               </label>
               <button type="button" disabled={busy || password.length < 10}
-                onClick={() => setPasswordMutation.mutate(false)} className={btnCls}>
+                onClick={() => stepUp.request(
+                  data.passwordSet ? "Trocar a senha de backup" : "Definir a senha de backup",
+                  "É a senha que abre os arquivos de backup na restauração.",
+                  (pw) => setPasswordMutation.mutateAsync(
+                    { reset: false, stepUpPassword: pw }),
+                )} className={btnCls}>
                 {data.passwordSet ? "Trocar senha" : "Definir senha"}
               </button>
             </div>
             {data.passwordSet && (
               <button type="button" disabled={busy || password.length < 10}
                 onClick={() => {
-                  if (window.confirm("Redefinir sem a senha atual gera uma chave nova: os backups antigos ficam ilegíveis. Continuar?")) {
-                    setPasswordMutation.mutate(true);
+                  if (window.confirm("Redefinir sem a senha de backup atual gera uma chave nova: os backups antigos ficam ilegíveis. Continuar?")) {
+                    stepUp.request(
+                      "Redefinir a senha de backup",
+                      "Uma chave nova será gerada e os backups antigos deixarão de abrir.",
+                      (pw) => setPasswordMutation.mutateAsync(
+                        { reset: true, stepUpPassword: pw }),
+                    );
                   }
                 }}
                 className="mt-2 text-xs font-extrabold text-[var(--expense)] underline">
@@ -6171,11 +4396,19 @@ function BackupSection({ showNotice }: { showNotice: (m: string) => void }) {
 
           <div className="flex flex-wrap gap-3">
             <button type="button" disabled={busy || !data.connected || !data.passwordSet}
-              onClick={() => backupNow.mutate()} className={btnCls}>
+              onClick={() => stepUp.request(
+                "Fazer backup agora",
+                "Uma cópia criptografada dos seus dados será enviada ao OneDrive.",
+                (pw) => backupNow.mutateAsync(pw),
+              )} className={btnCls}>
               {backupNow.isPending ? "Enviando…" : "Fazer backup agora"}
             </button>
             <button type="button" disabled={busy || !data.passwordSet}
-              onClick={() => download.mutate()} className={btnGhostCls}>
+              onClick={() => stepUp.request(
+                "Baixar arquivo de backup",
+                "O arquivo baixado continua criptografado com a senha de backup.",
+                (pw) => download.mutateAsync(pw),
+              )} className={btnGhostCls}>
               Baixar arquivo de backup
             </button>
           </div>
@@ -6183,9 +4416,11 @@ function BackupSection({ showNotice }: { showNotice: (m: string) => void }) {
           <div>
             <h3 className="text-sm font-black">Restaurar um backup</h3>
             <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
-              Escolha um arquivo painel-backup-AAAA-MM-DD.json.enc do OneDrive e informe a senha
-              de backup da época dele. A restauração substitui lançamentos, categorias,
-              orçamentos, caixinhas e cartões atuais pelos do arquivo.
+              Informe a senha de backup da época do arquivo e restaure o mais recente direto
+              do OneDrive, ou escolha um arquivo painel-backup-AAAA-MM-DD.json.enc baixado
+              (até 3,8 MB pelo navegador). Backup completo substitui TODOS os dados do site
+              (contas, finanças, tickets, avisos e imagens) e encerra todas as sessões;
+              backup antigo substitui só as suas finanças. A conexão atual do OneDrive é mantida.
             </p>
             <div className="mt-2 flex flex-wrap items-end gap-3">
               <label className="block min-w-0 flex-1 basis-52 text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
@@ -6194,7 +4429,7 @@ function BackupSection({ showNotice }: { showNotice: (m: string) => void }) {
                   onChange={async (e) => {
                     const file = e.target.files?.[0];
                     if (!file) { setRestoreFile(null); return; }
-                    if (file.size > 3_500_000) { setError("Arquivo de backup grande demais."); return; }
+                    if (file.size > 3_800_000) { setError("Arquivo grande demais para restaurar pelo navegador. Use \"Restaurar o mais recente do OneDrive\"."); return; }
                     setRestoreFile({ name: file.name, content: await file.text() });
                   }} />
               </label>
@@ -6204,28 +4439,45 @@ function BackupSection({ showNotice }: { showNotice: (m: string) => void }) {
                   onChange={(e) => setRestorePassword(e.target.value)} className={inputCls} />
               </label>
             </div>
-            {restoreFile && (
-              <label className="mt-3 flex cursor-pointer items-start gap-3 rounded-xl bg-[var(--surface-alt)] px-4 py-3">
-                <input type="checkbox" checked={confirmRestore}
-                  onChange={(e) => setConfirmRestore(e.target.checked)}
-                  aria-label="Confirmar restauração" className="mt-0.5 h-5 w-5 accent-[#D97706]" />
-                <span className="text-sm font-black">
-                  Substituir os dados atuais pelos de {restoreFile.name}
-                  <span className="block text-xs font-semibold text-[var(--dim)]">
-                    Lançamentos, categorias, orçamentos, caixinhas e cartões atuais serão apagados e trocados pelos do backup. Não dá para desfazer.
-                  </span>
+            <label className="mt-3 flex cursor-pointer items-start gap-3 rounded-xl bg-[var(--surface-alt)] px-4 py-3">
+              <input type="checkbox" checked={confirmRestore}
+                onChange={(e) => setConfirmRestore(e.target.checked)}
+                aria-label="Confirmar restauração" className="mt-0.5 h-5 w-5 accent-[#D97706]" />
+              <span className="text-sm font-black">
+                Substituir os dados atuais pelos do backup
+                {restoreFile ? ` (${restoreFile.name})` : ""}
+                <span className="block text-xs font-semibold text-[var(--dim)]">
+                  Os dados atuais serão apagados e trocados pelos do backup, e todas as
+                  sessões serão encerradas. Não dá para desfazer.
                 </span>
-              </label>
-            )}
-            <button type="button"
-              disabled={busy || !restoreFile || !restorePassword || !confirmRestore}
-              onClick={() => restore.mutate()}
-              className="mt-3 rounded-full bg-[var(--expense)] px-5 py-3 text-sm font-black text-[var(--on-expense)] disabled:opacity-60">
-              {restore.isPending ? "Restaurando…" : "Restaurar backup"}
-            </button>
+              </span>
+            </label>
+            <div className="mt-3 flex flex-wrap gap-3">
+              <button type="button"
+                disabled={busy || !data.connected || data.tokenUnreadable || !restorePassword || !confirmRestore}
+                onClick={() => stepUp.request(
+                  "Restaurar backup do OneDrive",
+                  "Os dados atuais serão substituídos pelos do backup mais recente e todas as sessões serão encerradas. Não dá para desfazer.",
+                  (pw) => restoreFromOneDrive.mutateAsync(pw),
+                )}
+                className="rounded-full bg-[var(--expense)] px-5 py-3 text-sm font-black text-[var(--on-expense)] disabled:opacity-60">
+                {restoreFromOneDrive.isPending ? "Restaurando…" : "Restaurar o mais recente do OneDrive"}
+              </button>
+              <button type="button"
+                disabled={busy || !restoreFile || !restorePassword || !confirmRestore}
+                onClick={() => stepUp.request(
+                  "Restaurar backup",
+                  "Os dados atuais serão substituídos pelos do arquivo escolhido. Não dá para desfazer.",
+                  (pw) => restore.mutateAsync(pw),
+                )}
+                className={btnGhostCls}>
+                {restore.isPending ? "Restaurando…" : "Restaurar arquivo escolhido"}
+              </button>
+            </div>
           </div>
         </div>
       )}
+      {stepUp.element}
     </section>
   );
 }
@@ -6233,24 +4485,34 @@ function BackupSection({ showNotice }: { showNotice: (m: string) => void }) {
 /* QR code desenhado localmente (biblioteca leve, sem serviço externo:
    a CSP continua fechada e o segredo não sai do navegador). */
 function QrCodeSvg({ value }: { value: string }) {
-  const { count, path } = useMemo(() => {
-    const qr = qrcode(0, "M");
-    qr.addData(value, "Byte");
-    qr.make();
-    const n = qr.getModuleCount();
-    let d = "";
-    for (let r = 0; r < n; r++) {
-      for (let c = 0; c < n; c++) {
-        if (qr.isDark(r, c)) d += `M${c} ${r}h1v1h-1z`;
+  // qrcode-generator só é baixado quando o QR do 2FA aparece.
+  const [qr, setQr] = useState<{ count: number; path: string } | null>(null);
+  useEffect(() => {
+    let alive = true;
+    import("qrcode-generator").then((mod) => {
+      if (!alive) return;
+      const gen = mod.default(0, "M");
+      gen.addData(value, "Byte");
+      gen.make();
+      const n = gen.getModuleCount();
+      let d = "";
+      for (let r = 0; r < n; r++) {
+        for (let c = 0; c < n; c++) {
+          if (gen.isDark(r, c)) d += `M${c} ${r}h1v1h-1z`;
+        }
       }
-    }
-    return { count: n, path: d };
+      setQr({ count: n, path: d });
+    }).catch(() => { /* sem QR: a chave manual continua visível ao lado */ });
+    return () => { alive = false; };
   }, [value]);
+  if (!qr) {
+    return <div aria-hidden className="h-44 w-44 rounded-xl bg-white p-1" />;
+  }
   return (
     <svg role="img" aria-label="QR code para o aplicativo autenticador"
-      viewBox={`-2 -2 ${count + 4} ${count + 4}`}
+      viewBox={`-2 -2 ${qr.count + 4} ${qr.count + 4}`}
       className="h-44 w-44 rounded-xl bg-white p-1">
-      <path d={path} fill="#0E2A47" />
+      <path d={qr.path} fill="#0E2A47" />
     </svg>
   );
 }
@@ -6601,6 +4863,8 @@ function SecuritySection({ showNotice }: { showNotice?: (m: string) => void }) {
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
   const [copyOk, setCopyOk] = useState<boolean | null>(null);
   const [downloaded, setDownloaded] = useState(false);
+  // Step-up: registrar/remover passkey pede a senha da conta.
+  const stepUp = useStepUp();
 
   const fail = (e: unknown) =>
     setError(e instanceof Error ? e.message : "Não foi possível concluir.");
@@ -6657,8 +4921,8 @@ function SecuritySection({ showNotice }: { showNotice?: (m: string) => void }) {
     onError: fail,
   });
   const addPasskey = useMutation({
-    mutationFn: async () => {
-      const opts = await api.passkeyRegisterOptions({ token });
+    mutationFn: async (stepUpPassword?: string) => {
+      const opts = await api.passkeyRegisterOptions({ token, stepUpPassword });
       const cred = await navigator.credentials.create({
         publicKey: {
           challenge: b64urlToBytes(opts.challenge).buffer as ArrayBuffer,
@@ -6703,7 +4967,10 @@ function SecuritySection({ showNotice }: { showNotice?: (m: string) => void }) {
       "Registro da passkey cancelado. Tente de novo quando quiser.")),
   });
   const removePasskey = useMutation({
-    mutationFn: (passkeyId: number) => api.passkeyRemove({ token, passkeyId }),
+    mutationFn: (vars: { passkeyId: number; stepUpPassword?: string }) =>
+      api.passkeyRemove({
+        token, passkeyId: vars.passkeyId, stepUpPassword: vars.stepUpPassword,
+      }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["passkeys"] });
       ok("Passkey removida.");
@@ -6880,7 +5147,12 @@ function SecuritySection({ showNotice }: { showNotice?: (m: string) => void }) {
               </p>
             </div>
             <button type="button" disabled={removePasskey.isPending}
-              onClick={() => removePasskey.mutate(pk.id)}
+              onClick={() => stepUp.request(
+                "Remover esta passkey?",
+                `A passkey "${pk.label}" deixará de entrar na sua conta. A senha e o 2FA continuam valendo.`,
+                (pw) => removePasskey.mutateAsync(
+                  { passkeyId: pk.id, stepUpPassword: pw }),
+              )}
               aria-label={`Remover passkey ${pk.label}`}
               className="rounded-full border border-[var(--expense)] px-3.5 py-2 text-xs font-extrabold text-[var(--expense)] disabled:opacity-60">
               Remover
@@ -6890,7 +5162,14 @@ function SecuritySection({ showNotice }: { showNotice?: (m: string) => void }) {
       </ul>
       {passkeySupported() ? (
         <button type="button" disabled={addPasskey.isPending}
-          onClick={() => { setError(""); addPasskey.mutate(); }}
+          onClick={() => {
+            setError("");
+            stepUp.request(
+              "Registrar passkey neste aparelho",
+              "Uma passkey nova é uma chave permanente da conta: depois de confirmar a senha, o aparelho pede a biometria/PIN.",
+              (pw) => addPasskey.mutateAsync(pw),
+            );
+          }}
           className={`${btnCls} mt-2 inline-flex items-center gap-2`}>
           <Fingerprint size={15} />
           {addPasskey.isPending ? "Aguardando o aparelho…" : "Registrar passkey neste aparelho"}
@@ -6900,6 +5179,7 @@ function SecuritySection({ showNotice }: { showNotice?: (m: string) => void }) {
           Este navegador não oferece passkey. Use a senha e o 2FA normalmente.
         </p>
       )}
+      {stepUp.element}
     </section>
   );
 }
@@ -6913,6 +5193,8 @@ const AUDIT_LABELS: Record<string, string> = {
   codigos_recuperacao_conta: "Códigos de recuperação da conta gerados",
   passkey_registrada: "Passkey registrada", passkey_removida: "Passkey removida",
   passkey_suspeita: "Passkey suspeita recusada",
+  confirmacao_senha: "Senha confirmada (ação sensível)",
+  confirmacao_senha_falhou: "Confirmação de senha falhou",
   config_registros: "Configuração de registros",
   usuario_papel: "Papel de usuário alterado",
   usuario_suspenso: "Usuário suspenso", usuario_reativado: "Usuário reativado",
@@ -9242,7 +7524,10 @@ type ExtraApi = {
   adminCopyImage: (a: { token: string; url: string }) =>
     Promise<{ ok: boolean; imageUrl: string | null; imageWarning?: string | null }>;
   adminLocalizeImages: (a: { token: string }) =>
-    Promise<{ ok: boolean; copied: number; failed: number }>;
+    Promise<{
+      ok: boolean; copied: number; failed: number;
+      mediaRemoved?: number; mediaBytesRemoved?: number;
+    }>;
   reportCreate: (a: { token: string; username: string; reason: string; detail: string }) =>
     Promise<{ ok: boolean; id?: number }>;
   myReports: (a: { token: string }) => Promise<{ reports: ReportOut[] }>;
@@ -11048,9 +9333,13 @@ function AdminNewsSection({ showNotice, createRequest }: { showNotice: (m: strin
       refresh();
       queryClient.invalidateQueries({ queryKey: ["admin-banners"] });
       queryClient.invalidateQueries({ queryKey: ["banners"] });
-      showNotice(r.copied === 0 && r.failed === 0
+      const orphanNote = r.mediaRemoved
+        ? ` ${r.mediaRemoved} imagem(ns) órfã(s) sem uso foram removidas.`
+        : "";
+      showNotice((r.copied === 0 && r.failed === 0
         ? "Nenhuma imagem externa restante — tudo já é cópia interna."
-        : `${r.copied} imagem(ns) copiada(s) para dentro do site${r.failed ? `; ${r.failed} não puderam ser copiadas e foram removidas` : ""}.`);
+        : `${r.copied} imagem(ns) copiada(s) para dentro do site${r.failed ? `; ${r.failed} não puderam ser copiadas e foram removidas` : ""}.`)
+        + orphanNote);
     },
     onError: (e) => setError(errText(e, "Não foi possível copiar as imagens.")),
   });
@@ -12463,7 +10752,17 @@ export function App() {
   }, [auth.data?.user?.id]);
 
   if (legalPage) {
-    return <LegalPage kind={legalPage} />;
+    return (
+      <Suspense fallback={(
+        <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
+          <div className="mx-auto w-full max-w-3xl px-4 pt-8 sm:px-6">
+            <PanelSkeleton label="Carregando a página" />
+          </div>
+        </div>
+      )}>
+        <LegalPage kind={legalPage} />
+      </Suspense>
+    );
   }
 
   if (unknownPath) {

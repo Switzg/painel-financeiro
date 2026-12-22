@@ -1,6 +1,7 @@
 import { useEffect, type ReactNode } from "react";
 import { ArrowLeft, Cookie, ShieldCheck } from "lucide-react";
-import { BrandLogo, BrandName } from "./Brand";
+import { BrandName } from "./Brand";
+import { LegalFooter, type LegalPageKind } from "./LegalFooter";
 import {
   COOKIES_POLICY_VERSION,
   LEGAL_CHANGELOG,
@@ -14,37 +15,6 @@ import {
    mudou" (data e versões) e abaixo o texto completo. As versões
    vêm de server/legal.ts — a mesma fonte que o cadastro registra
    no aceite, para a página nunca divergir do que foi aceito. */
-
-export type LegalPageKind = "privacidade" | "cookies";
-
-export function legalPageFromPath(pathname: string): LegalPageKind | null {
-  const path = pathname.replace(/\/+$/, "") || "/";
-  if (path === "/privacidade") return "privacidade";
-  if (path === "/cookies") return "cookies";
-  return null;
-}
-
-/** Rodapé visível com ou sem login (painel, entrada e páginas legais). */
-export function LegalFooter({ className = "" }: { className?: string }) {
-  return (
-    <footer className={`border-t border-[var(--border)] pt-4 text-center text-xs font-semibold text-[var(--dim)] ${className}`}>
-      <p className="mb-2 flex items-center justify-center gap-2 text-sm font-black text-[var(--text)]">
-        <BrandLogo size={24} /> Meryw
-      </p>
-      <nav aria-label="Documentos legais" className="mx-auto flex w-full max-w-full flex-col items-stretch justify-center gap-2 px-2 min-[480px]:flex-row min-[480px]:flex-wrap min-[480px]:items-center min-[480px]:gap-x-4">
-        <a href="/privacidade" className="mx-auto inline-flex min-h-11 w-full max-w-[20rem] min-w-0 items-center justify-center gap-1.5 px-3 text-center font-extrabold leading-tight text-[var(--brand)] underline-offset-2 hover:underline min-[480px]:w-auto">
-          <ShieldCheck size={14} aria-hidden className="shrink-0" /> <span className="min-w-0">Política de Privacidade</span>
-        </a>
-        <a href="/cookies" className="mx-auto inline-flex min-h-11 w-full max-w-[20rem] min-w-0 items-center justify-center gap-1.5 px-3 text-center font-extrabold leading-tight text-[var(--brand)] underline-offset-2 hover:underline min-[480px]:w-auto">
-          <Cookie size={14} aria-hidden className="shrink-0" /> <span className="min-w-0">Política de Cookies</span>
-        </a>
-      </nav>
-      <p className="mt-1">
-        Privacidade v{PRIVACY_POLICY_VERSION} · Cookies v{COOKIES_POLICY_VERSION} · vigentes desde {LEGAL_EFFECTIVE_DATE}
-      </p>
-    </footer>
-  );
-}
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -123,7 +93,7 @@ function PrivacyText() {
           <><strong>Plano e assinatura:</strong> plano atual, validade, situação da assinatura (gratuita, paga ou atrasada), cupons e licenças resgatados e pagamentos de assinatura registrados pelo administrador (valor, forma e observação). Não há cobrança automática nem coleta de dados de cartão de pagamento pelo site.</>,
           <><strong>Registros de segurança:</strong> sessões ativas (rótulo aproximado do aparelho/navegador, último uso e um hash do endereço IP — o IP em texto puro não fica gravado nesses registros), eventos de login, tentativas de login/registro (para bloquear força bruta, a chave da tentativa pode conter o e-mail/@ ou IP usado) e o log de auditoria de ações relevantes (quem fez, o quê, quando e o hash do IP). Servem para proteger as contas e investigar abuso.</>,
           <><strong>Conteúdo publicado pelo administrador:</strong> avisos, banners e imagens. Imagens informadas por link externo são copiadas para dentro do site (bytes da imagem e o endereço de origem ficam guardados), para os membros não carregarem imagem de fora.</>,
-          <><strong>Backup (somente administrador):</strong> se o administrador conectar o OneDrive, ficam guardados o nome da conta Microsoft conectada, o token de acesso protegido no servidor e o histórico dos backups. O arquivo de backup é criptografado e contém os dados financeiros do administrador (lançamentos, categorias, orçamentos, caixinhas e cartões) — não contém senhas, segredos de 2FA nem dados das outras contas.</>,
+          <><strong>Backup (somente administrador):</strong> se o administrador conectar o OneDrive, ficam guardados o nome da conta Microsoft conectada, o token de acesso protegido no servidor e o histórico dos backups. O arquivo de backup é criptografado (só abre com a senha de backup do administrador) e é uma cópia completa do site: todas as contas (nome, @, e-mail, hash de senha — nunca a senha em texto puro —, segredo de 2FA ativo, códigos de recuperação como hash e chave pública de passkey), os dados financeiros de todas as contas, tickets e mensagens, avisos, banners, imagens, planos, cupons, licenças, notificações, denúncias, seguidores, metas, preferências, pagamentos de assinatura e registros de segurança (eventos de login e log de auditoria). Não contém sessões ativas, desafios temporários, tentativas de login nem o token do OneDrive — e esse token fica criptografado também no banco de dados do site.</>,
         ]} />
       </Section>
 
@@ -175,7 +145,7 @@ function PrivacyText() {
           <><strong>Tentativas de login/registro:</strong> usadas nas janelas de bloqueio (15 minutos no login, 1 hora no registro) e limpas quando uma nova verificação da mesma chave acontece após 24 horas.</>,
           <><strong>Log de auditoria:</strong> mantém apenas os registros mais recentes (cerca de 1.000); os antigos são apagados automaticamente.</>,
           <><strong>Eventos de login, notificações, tickets, denúncias e registros de visualização:</strong> enquanto a conta existir, para histórico de segurança, suporte e contagem correta — e são apagados com a conta.</>,
-          <><strong>Backups no OneDrive:</strong> os 12 arquivos mais recentes são mantidos; os mais antigos são apagados na limpeza automática. Um backup antigo pode conter dados financeiros do administrador da época em que foi gerado, até sair da retenção.</>,
+          <><strong>Backups no OneDrive:</strong> os 12 arquivos mais recentes são mantidos; os mais antigos são apagados na limpeza automática. Um backup antigo pode conter os dados do site da época em que foi gerado (inclusive de contas depois excluídas), até sair da retenção.</>,
           <><strong>Imagens copiadas:</strong> enquanto o aviso/banner que as usa existir.</>,
         ]} />
         <p>

@@ -503,6 +503,8 @@ export type BackupStatusOut = {
   cronConfigured: boolean;
   redirectUri: string;
   connected: boolean;
+  /** Token guardado não abriu (segredo do servidor ausente/trocado). */
+  tokenUnreadable: boolean;
   accountName: string | null;
   connectedAt: string | null;
   passwordSet: boolean;
@@ -512,6 +514,14 @@ export type BackupStatusOut = {
   lastBackupStatus: string | null;
   lastBackupError: string | null;
   retention: number;
+};
+
+/** Resultado da restauração: full = backup completo (site inteiro);
+    sem full, é backup antigo (só finanças do administrador). */
+export type BackupRestoreOut = {
+  ok: boolean; full: boolean; users: number; transactions: number;
+  categories: number; caixinhas: number; cards: number;
+  tickets: number; news: number; media: number;
 };
 
 /** Mapa ação -> { args, result }, espelhando o servidor em api/index.ts. */
@@ -608,7 +618,9 @@ export interface Actions {
     };
   };
   passkeyRegisterOptions: {
-    args: { token: string };
+    // stepUpPassword: senha da conta confirmando a ação sensível
+    // (ou confirmação recente na sessão, válida por 10 min).
+    args: { token: string; stepUpPassword?: string };
     result: {
       challenge: string; rpId: string; userId: string;
       userName: string; userDisplayName: string;
@@ -619,11 +631,12 @@ export interface Actions {
     args: {
       token: string; credentialId: string; clientDataJSON: string;
       attestationObject: string; label?: string;
+      stepUpPassword?: string;
     };
     result: { ok: boolean };
   };
   passkeyRemove: {
-    args: { token: string; passkeyId: number };
+    args: { token: string; passkeyId: number; stepUpPassword?: string };
     result: { ok: boolean };
   };
   passkeyLoginOptions: {
@@ -910,31 +923,43 @@ export interface Actions {
   };
   backupStatus: { args: { token: string }; result: BackupStatusOut };
   backupConnectStart: {
-    args: { token: string };
+    args: { token: string; stepUpPassword?: string };
     result: { authorizeUrl: string };
   };
-  backupDisconnect: { args: { token: string }; result: { ok: boolean } };
+  backupDisconnect: {
+    args: { token: string; stepUpPassword?: string };
+    result: { ok: boolean };
+  };
   backupSetPassword: {
     args: {
       token: string; password: string;
       currentPassword?: string; reset?: boolean;
+      // Senha DA CONTA (step-up), separada da senha de backup.
+      stepUpPassword?: string;
     };
     result: { ok: boolean; newKey: boolean };
   };
   backupNow: {
-    args: { token: string };
+    args: { token: string; stepUpPassword?: string };
     result: { ok: boolean; fileName: string; sizeBytes: number; deletedOld: number };
   };
   backupDownload: {
-    args: { token: string };
+    args: { token: string; stepUpPassword?: string };
     result: { fileName: string; content: string };
   };
   backupRestore: {
-    args: { token: string; fileContent: string; password: string; confirm: true };
-    result: {
-      ok: boolean; transactions: number; categories: number;
-      caixinhas: number; cards: number;
+    args: {
+      token: string; fileContent: string; password: string; confirm: true;
+      stepUpPassword?: string;
     };
+    result: BackupRestoreOut;
+  };
+  backupRestoreFromOneDrive: {
+    args: {
+      token: string; password: string; confirm: true;
+      stepUpPassword?: string;
+    };
+    result: BackupRestoreOut & { fileName: string };
   };
   getDashboard: { args: { token?: string; month: string }; result: DashboardOut };
   getYearReview: { args: { token?: string; year: number }; result: YearReviewOut };
@@ -1165,7 +1190,10 @@ export interface Actions {
   };
   adminLocalizeImages: {
     args: { token: string };
-    result: { ok: boolean; copied: number; failed: number };
+    result: {
+      ok: boolean; copied: number; failed: number;
+      mediaRemoved?: number; mediaBytesRemoved?: number;
+    };
   };
   reportCreate: {
     args: { token: string; username: string; reason: string; detail?: string };
