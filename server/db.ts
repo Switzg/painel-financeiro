@@ -105,12 +105,34 @@ const SCHEMA_STATEMENTS = [
     device_label TEXT,
     ip_hash TEXT,
     last_seen_at INTEGER,
+    -- Aparelho confiável vinculado (schema v17); NULL em sessões
+    -- anteriores ao reconhecimento de aparelho.
+    trusted_device_id INTEGER,
     -- Step-up: instante da última confirmação da senha da conta
     -- nesta sessão (ações sensíveis de passkey/backup exigem senha
     -- atual ou reautenticação recente; ver server/actions.ts).
     reauthenticated_at INTEGER
   )`,
   `CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)`,
+  // Aparelhos confiáveis por conta (schema v17): o navegador/app
+  // guarda um identificador aleatório persistente (cookie httpOnly
+  // pf_device + cópia em localStorage); no banco fica só o SHA-256.
+  // Celular e PC têm identificadores próprios e cada um é fixado uma
+  // vez: login de aparelho conhecido não gera alerta de novo acesso;
+  // aparelho desconhecido gera alerta e passa a ser reconhecido.
+  `CREATE TABLE IF NOT EXISTS trusted_devices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    device_hash TEXT NOT NULL,
+    label TEXT NOT NULL,
+    first_seen_at INTEGER NOT NULL,
+    last_seen_at INTEGER NOT NULL,
+    login_count INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    UNIQUE(user_id, device_hash)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_trusted_devices_user
+     ON trusted_devices(user_id, last_seen_at DESC)`,
   `CREATE TABLE IF NOT EXISTS app_settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -278,6 +300,7 @@ const SCHEMA_STATEMENTS = [
     method TEXT NOT NULL,
     device_label TEXT,
     ip_hash TEXT,
+    trusted_device_id INTEGER,
     created_at INTEGER NOT NULL,
     acknowledged_at INTEGER
   )`,
@@ -556,6 +579,9 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: "sessions", column: "last_seen_at", definition: "INTEGER" },
   // Step-up (schema v16): última confirmação de senha na sessão.
   { table: "sessions", column: "reauthenticated_at", definition: "INTEGER" },
+  // Aparelhos confiáveis (schema v17).
+  { table: "sessions", column: "trusted_device_id", definition: "INTEGER" },
+  { table: "login_events", column: "trusted_device_id", definition: "INTEGER" },
   // Nickname (@) e assinatura (schema v7). Contas existentes ficam
   // com username NULL (entram pelo e-mail) e assinatura 'gratuita'.
   { table: "users", column: "username", definition: "TEXT" },
@@ -733,7 +759,7 @@ async function finishSchemaSetup() {
 // maior parte do atraso ao abrir o painel. Com o marcador, a instância
 // fria faz 1 consulta e segue. Ao mudar o schema, suba a versão do
 // marcador para a preparação completa rodar de novo uma vez.
-const SCHEMA_MARKER = "schema_ready_v16";
+const SCHEMA_MARKER = "schema_ready_v17";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {

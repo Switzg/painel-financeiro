@@ -629,6 +629,10 @@ const BACKUP_TABLES: BackupTable[] = [
   spec("media", "sha256:text content_type:text byte_size:int bytes:blob source_url:text? created_at:int"),
   spec("passkey_credentials", `id:int user_id:int credential_id:text
     public_key_jwk:text sign_count:int label:text? created_at:int last_used_at:int?`),
+  // Aparelhos confiáveis: só o hash do identificador (o valor fica
+  // no aparelho), para a restauração não gerar alerta em todo mundo.
+  spec("trusted_devices", `id:int user_id:int device_hash:text label:text
+    first_seen_at:int last_seen_at:int login_count:int created_at:int`),
   spec("totp_recovery_codes", "id:int user_id:int code_hash:text used_at:int? created_at:int"),
   spec("account_recovery_codes", "id:int user_id:int code_hash:text used_at:int? created_at:int"),
   spec("login_events", `id:int user_id:int session_id:int? method:text
@@ -1113,6 +1117,7 @@ const BACKUP_REFS: Record<string, Record<string, string>> = {
   subscription_payments: { user_id: "users", recorded_by: "users" },
   content_engagement: { user_id: "users" },
   passkey_credentials: { user_id: "users" },
+  trusted_devices: { user_id: "users" },
   totp_recovery_codes: { user_id: "users" },
   account_recovery_codes: { user_id: "users" },
   login_events: { user_id: "users" },
@@ -1132,6 +1137,7 @@ const BACKUP_UNIQUES: Record<string, string[]> = {
   licenses: ["code"],
   ticket_categories: ["slug"],
   passkey_credentials: ["credential_id"],
+  trusted_devices: ["user_id+device_hash"],
 };
 
 function invalidBackup(): Error {
@@ -1158,7 +1164,10 @@ async function validatePayloadV2(
   const tables: Record<string, BackupRow[]> = {};
   let totalRows = 0;
   for (const table of BACKUP_TABLES) {
-    const rawRows = rawTables[table.name];
+    const rawRows = rawTables[table.name]
+      // Backup v2 anterior aos aparelhos confiáveis: tabela ausente
+      // vale como vazia (os aparelhos são fixados de novo no login).
+      ?? (table.name === "trusted_devices" ? [] : undefined);
     if (!Array.isArray(rawRows) || rawRows.length > MAX_ROWS_PER_TABLE) {
       throw invalidBackup();
     }

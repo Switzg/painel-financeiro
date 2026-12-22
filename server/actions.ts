@@ -622,6 +622,7 @@ async function sha256Hex(text: string): Promise<string> {
 
 async function createSession(
   userId: number, ctx?: ActionContext,
+  trustedDeviceId: number | null = null,
   // true só quando a senha da conta acabou de ser conferida
   // (login com senha, login com senha+2FA, registro): a sessão já
   // nasce com a confirmação de step-up válida. Login por passkey
@@ -632,13 +633,13 @@ async function createSession(
   const now = Date.now();
   const rows = await query(
     `INSERT INTO sessions
-       (user_id, token_hash, expires_at, created_at, device_label, ip_hash, last_seen_at, reauthenticated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+       (user_id, token_hash, expires_at, created_at, device_label, ip_hash, last_seen_at, reauthenticated_at, trusted_device_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
     [userId, await sha256Hex(token),
      now + SESSION_DAYS * 24 * 60 * 60 * 1000, now,
      ctx ? deviceLabel(ctx.userAgent) : null,
      ctx ? await ipHash(ctx.ip) : null, now,
-     passwordConfirmed ? now : null],
+     passwordConfirmed ? now : null, trustedDeviceId],
     (r) => num(r.id),
   );
   return { token, sessionId: rows[0] ?? 0 };
@@ -690,20 +691,122 @@ async function logAudit(
   } catch { /* auditoria é registro, não pode derrubar o login */ }
 }
 
-/** Registra a entrada para o alerta "novo acesso" e na auditoria. */
+/* Aparelhos confiáveis: cada navegador/app (celular, PC, outro
+   navegador) guarda um identificador aleatório persistente; no
+   banco fica só o hash, por conta. Aparelho conhecido entra sem
+   alerta; desconhecido gera o alerta de novo acesso uma vez e fica
+   fixado para as próximas entradas. Revogar apaga o registro (e as
+   sessões dele): se ele entrar de novo, volta a ser desconhecido. */
+type TrustedDevice = { id: number | null; known: boolean; label: string };
+const DEVICE_ID_RE = /^[A-Za-z0-9_-]{32,128}$/;
+const MAX_TRUSTED_DEVICES = 20;
+
+async function deviceHash(deviceId: string): Promise<string> {
+  return sha256Hex(`device:${deviceId}`);
+}
+
+async function resolveTrustedDevice(
+  userId: number, ctx: ActionContext,
+  opts: { countLogin?: boolean } = {},
+): Promise<TrustedDevice> {
+  const label = deviceLabel(ctx.userAgent);
+  const deviceId = ctx.deviceId;
+  if (!deviceId || !DEVICE_ID_RE.test(deviceId)) {
+    return { id: null, known: false, label };
+  }
+  const hash = await deviceHash(deviceId);
+  const now = Date.now();
+  const existing = await queryOne(
+    `SELECT id, label, last_seen_at FROM trusted_devices
+     WHERE user_id = ? AND device_hash = ?`,
+    [userId, hash],
+    (r) => ({ id: num(r.id), label: String(r.label), lastSeenAt: num(r.last_seen_at) }),
+  );
+  if (existing) {
+    // Último acesso/login: escreve no login ou se passou 1 h (o
+    // getAuthState de toda abertura não martela o banco).
+    if (opts.countLogin || now - existing.lastSeenAt > 60 * 60 * 1000) {
+      await exec(
+        `UPDATE trusted_devices
+         SET last_seen_at = ?, login_count = login_count + ?
+         WHERE id = ?`,
+        [now, opts.countLogin ? 1 : 0, existing.id],
+      );
+    }
+    return { id: existing.id, known: true, label: existing.label };
+  }
+  // Teto por conta: aparelho novo além do teto aposenta o mais
+  // antigo sem uso (e as sessões dele), para a lista não crescer
+  // sem fim com navegadores descartáveis.
+  const total = await count(
+    "SELECT count(*) AS n FROM trusted_devices WHERE user_id = ?", [userId],
+  );
+  if (total >= MAX_TRUSTED_DEVICES) {
+    const oldest = await queryOne(
+      `SELECT id FROM trusted_devices WHERE user_id = ?
+       ORDER BY last_seen_at ASC LIMIT 1`,
+      [userId], (r) => num(r.id),
+    );
+    if (oldest) {
+      await batchExec([
+        { sql: "DELETE FROM sessions WHERE trusted_device_id = ?", args: [oldest] },
+        { sql: "UPDATE login_events SET trusted_device_id = NULL WHERE trusted_device_id = ?", args: [oldest] },
+        { sql: "DELETE FROM trusted_devices WHERE id = ?", args: [oldest] },
+      ]);
+    }
+  }
+  const rows = await query(
+    `INSERT INTO trusted_devices
+       (user_id, device_hash, label, first_seen_at, last_seen_at, login_count, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(user_id, device_hash) DO UPDATE SET last_seen_at = excluded.last_seen_at
+     RETURNING id`,
+    [userId, hash, label, now, now, opts.countLogin ? 1 : 0, now],
+    (r) => num(r.id),
+  );
+  return { id: rows[0] ?? null, known: false, label };
+}
+
+/** Sessão já aberta (antes desta versão ou sem vínculo): fixa o
+    aparelho atual sem alerta, para celular e PC já logados não
+    receberem "novo acesso" na próxima entrada. */
+async function ensureCurrentDeviceTrusted(
+  user: UserRow, token: string | undefined, ctx: ActionContext,
+) {
+  if (!token || !ctx.deviceId || !DEVICE_ID_RE.test(ctx.deviceId)) return;
+  try {
+    const device = await resolveTrustedDevice(user.id, ctx);
+    if (device.id) {
+      await exec(
+        `UPDATE sessions SET trusted_device_id = ?
+         WHERE token_hash = ? AND user_id = ?
+           AND (trusted_device_id IS NULL OR trusted_device_id <> ?)`,
+        [device.id, await sha256Hex(token), user.id, device.id],
+      );
+    }
+  } catch { /* reconhecimento é conforto, não pode quebrar o painel */ }
+}
+
+/** Registra a entrada: alerta "novo acesso" só para aparelho
+    desconhecido (conhecido já nasce confirmado) + auditoria. */
 async function recordLogin(
   user: UserRow, sessionId: number, method: string, ctx: ActionContext,
+  device: TrustedDevice = { id: null, known: false, label: deviceLabel(ctx.userAgent) },
+  forceKnown = false,
 ) {
+  const now = Date.now();
   try {
     await exec(
       `INSERT INTO login_events
-         (user_id, session_id, method, device_label, ip_hash, created_at, acknowledged_at)
-       VALUES (?, ?, ?, ?, ?, ?, NULL)`,
-      [user.id, sessionId || null, method, deviceLabel(ctx.userAgent),
-       await ipHash(ctx.ip), Date.now()],
+         (user_id, session_id, method, device_label, ip_hash, trusted_device_id, created_at, acknowledged_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [user.id, sessionId || null, method, device.label,
+       await ipHash(ctx.ip), device.id, now,
+       device.known || forceKnown ? now : null],
     );
   } catch { /* idem */ }
-  await logAudit(user, "login", method, ctx);
+  await logAudit(user, "login",
+    device.known || forceKnown ? method : `${method}; aparelho novo`, ctx);
 }
 
 const COMMON_PASSWORDS = new Set([
@@ -1165,6 +1268,9 @@ type ActionContext = {
   host?: string;
   /** Token da sessão vindo do cookie httpOnly (api/index.ts). */
   sessionToken?: string;
+  /** Identificador persistente do aparelho/navegador (cookie
+      httpOnly pf_device ou cabeçalho x-device-id; api/index.ts). */
+  deviceId?: string;
 };
 async function countRecentAttempts(key: string, windowMs: number): Promise<number> {
   const cutoff = Date.now() - windowMs;
@@ -2890,6 +2996,7 @@ async function deleteUserCascade(target: UserRow) {
     stmt("DELETE FROM cards WHERE user_id = ?"),
     stmt("DELETE FROM card_configs WHERE user_id = ?"),
     stmt("DELETE FROM sessions WHERE user_id = ?"),
+    stmt("DELETE FROM trusted_devices WHERE user_id = ?"),
     stmt("DELETE FROM login_challenges WHERE user_id = ?"),
     stmt("DELETE FROM login_events WHERE user_id = ?"),
     stmt("DELETE FROM totp_recovery_codes WHERE user_id = ?"),
@@ -2941,12 +3048,13 @@ export const actions: Record<string, Handler> = {
 
   getAuthState: defineAction(
     z.object({ token: z.string().max(200).optional() }),
-    async (args) => {
+    async (args, ctx) => {
       const [user, config, total, publicView, maintenance, site] = await Promise.all([
         userFromToken(args.token), registrationConfig(), countUsers(),
         publicViewEnabled(), maintenanceEnabled(), siteSettings(),
       ]);
       const isFirstSetup = total === 0;
+      if (user) await ensureCurrentDeviceTrusted(user, args.token, ctx);
       return {
         user: user ? await toUserOut(user) : null,
         isFirstSetup,
@@ -3048,11 +3156,12 @@ export const actions: Record<string, Handler> = {
         await exec("UPDATE caixinhas SET user_id = ? WHERE user_id IS NULL", [inserted.id]);
       }
       await ensureDefaults(inserted.id);
-      const { token, sessionId } = await createSession(inserted.id, ctx, true);
+      const device = await resolveTrustedDevice(inserted.id, ctx, { countLogin: true });
+      const { token, sessionId } = await createSession(inserted.id, ctx, device.id, true);
       await logAudit(inserted, "registro",
         `${inserted.role}; aceite privacidade v${PRIVACY_POLICY_VERSION}`
         + ` e cookies v${COOKIES_POLICY_VERSION}`, ctx);
-      await recordLogin(inserted, sessionId, "registro", ctx);
+      await recordLogin(inserted, sessionId, "registro", ctx, device, true);
       return { token, user: await toUserOut(inserted) };
     },
   ),
@@ -3111,8 +3220,9 @@ export const actions: Record<string, Handler> = {
       }
       await clearAttempts(emailKey);
       await exec("DELETE FROM sessions WHERE expires_at < ?", [Date.now()]);
-      const { token, sessionId } = await createSession(user.id, ctx, true);
-      await recordLogin(user, sessionId, "senha", ctx);
+      const device = await resolveTrustedDevice(user.id, ctx, { countLogin: true });
+      const { token, sessionId } = await createSession(user.id, ctx, device.id, true);
+      await recordLogin(user, sessionId, "senha", ctx, device);
       return { requiresTotp: false as const, token, user: await toUserOut(user) };
     },
   ),
@@ -3183,8 +3293,9 @@ export const actions: Record<string, Handler> = {
         clearAttempts(emailKey), clearAttempts(totpEmailKey),
       ]);
       await exec("DELETE FROM sessions WHERE expires_at < ?", [Date.now()]);
-      const { token, sessionId } = await createSession(user.id, ctx, true);
-      await recordLogin(user, sessionId, "senha + 2FA", ctx);
+      const device = await resolveTrustedDevice(user.id, ctx, { countLogin: true });
+      const { token, sessionId } = await createSession(user.id, ctx, device.id, true);
+      await recordLogin(user, sessionId, "senha + 2FA", ctx, device);
       return { token, user: await toUserOut(user) };
     },
   ),
@@ -3378,7 +3489,7 @@ export const actions: Record<string, Handler> = {
         [await sha256Hex(args.token)], (r) => num(r.id),
       );
       const rows = await query(
-        `SELECT id, session_id, method, device_label, created_at
+        `SELECT id, session_id, method, device_label, trusted_device_id, created_at
          FROM login_events
          WHERE user_id = ? AND acknowledged_at IS NULL
            AND (session_id IS NULL OR session_id <> ?)
@@ -3388,6 +3499,7 @@ export const actions: Record<string, Handler> = {
           id: num(r.id),
           method: String(r.method),
           deviceLabel: r.device_label ? String(r.device_label) : "Aparelho desconhecido",
+          trustedDeviceId: numOrNull(r.trusted_device_id),
           createdAt: new Date(num(r.created_at)).toISOString(),
         }),
       );
@@ -3404,6 +3516,83 @@ export const actions: Record<string, Handler> = {
         [Date.now(), user.id],
       );
       return { ok: true };
+    },
+  ),
+
+  /* Aparelhos confiáveis (celular e PC, cada navegador/app fixado
+     uma vez): lista com primeiro/último acesso, renomear e revogar.
+     Revogar encerra as sessões daquele aparelho; se ele entrar de
+     novo, é tratado como desconhecido e gera alerta. */
+  listTrustedDevices: defineAction(
+    z.object({ token: tokenField }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      await ensureCurrentDeviceTrusted(user, args.token, ctx);
+      const currentHash = ctx.deviceId && DEVICE_ID_RE.test(ctx.deviceId)
+        ? await deviceHash(ctx.deviceId) : null;
+      const rows = await query(
+        `SELECT d.id, d.device_hash, d.label, d.first_seen_at,
+                d.last_seen_at, d.login_count,
+                (SELECT count(*) FROM sessions s
+                 WHERE s.trusted_device_id = d.id AND s.expires_at >= ?) AS active_sessions
+         FROM trusted_devices d
+         WHERE d.user_id = ?
+         ORDER BY d.last_seen_at DESC`,
+        [Date.now(), user.id],
+        (r) => ({
+          id: num(r.id),
+          current: currentHash !== null && String(r.device_hash) === currentHash,
+          label: String(r.label),
+          firstSeenAt: new Date(num(r.first_seen_at)).toISOString(),
+          lastSeenAt: new Date(num(r.last_seen_at)).toISOString(),
+          loginCount: num(r.login_count),
+          activeSessions: num(r.active_sessions),
+        }),
+      );
+      return { devices: rows };
+    },
+  ),
+
+  renameTrustedDevice: defineAction(
+    z.object({
+      token: tokenField,
+      deviceId: z.number().int().positive(),
+      label: z.string().trim().min(1, "Informe um nome para o aparelho.").max(60),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const rows = await query(
+        "UPDATE trusted_devices SET label = ? WHERE id = ? AND user_id = ? RETURNING id",
+        [args.label, args.deviceId, user.id], (r) => num(r.id),
+      );
+      if (rows.length === 0) throw new Error("Aparelho não encontrado.");
+      return { ok: true };
+    },
+  ),
+
+  revokeTrustedDevice: defineAction(
+    z.object({ token: tokenField, deviceId: z.number().int().positive() }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      const device = await queryOne(
+        "SELECT id, label FROM trusted_devices WHERE id = ? AND user_id = ?",
+        [args.deviceId, user.id],
+        (r) => ({ id: num(r.id), label: String(r.label) }),
+      );
+      if (!device) throw new Error("Aparelho não encontrado.");
+      const ended = await query(
+        "DELETE FROM sessions WHERE trusted_device_id = ? AND user_id = ? RETURNING id",
+        [device.id, user.id], (r) => num(r.id),
+      );
+      await batchExec([
+        { sql: "UPDATE login_events SET trusted_device_id = NULL WHERE trusted_device_id = ?",
+          args: [device.id] },
+        { sql: "DELETE FROM trusted_devices WHERE id = ? AND user_id = ?",
+          args: [device.id, user.id] },
+      ]);
+      await logAudit(user, "aparelho_revogado",
+        `${device.label}; ${ended.length} sessão(ões) encerrada(s)`, ctx);
+      return { ok: true, revokedSessions: ended.length };
     },
   ),
 
@@ -3966,8 +4155,9 @@ export const actions: Record<string, Handler> = {
         );
         return { requiresTotp: true as const, challengeToken };
       }
-      const { token, sessionId } = await createSession(user.id, ctx);
-      await recordLogin(user, sessionId, "passkey", ctx);
+      const device = await resolveTrustedDevice(user.id, ctx, { countLogin: true });
+      const { token, sessionId } = await createSession(user.id, ctx, device.id);
+      await recordLogin(user, sessionId, "passkey", ctx, device);
       return { requiresTotp: false as const, token, user: await toUserOut(user) };
     },
   ),
