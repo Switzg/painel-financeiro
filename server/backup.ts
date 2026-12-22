@@ -26,13 +26,49 @@ import { db, ensureSchema } from "./db.js";
  * Files.ReadWrite.AppFolder — o painel só enxerga a própria pasta do
  * aplicativo (Apps > Painel Financeiro), nunca o restante do OneDrive.
  * O refresh token fica só no servidor, nunca vai para o cliente nem
- * para logs. */
+ * para logs, e no banco fica criptografado com AES-256-GCM (chave
+ * derivada por HKDF do mesmo BACKUP_ENCRYPTION_KEY, com domínio
+ * próprio — separada da chave que protege a chave de backup).
+ * Registros antigos com o token em texto puro são lidos uma vez e
+ * regravados criptografados na primeira leitura (migração
+ * compatível, sem precisar reconectar o OneDrive).
+ *
+ * Conteúdo (payload v2): backup COMPLETO do site — todas as contas
+ * (inclusive hash de senha, segredo de 2FA ativo, códigos de
+ * recuperação como hash e chaves públicas de passkey, para as contas
+ * voltarem funcionando numa restauração), finanças de todas as
+ * contas, tickets/mensagens, avisos, banners, mídia (bytes em
+ * base64), planos/cupons/licenças, notificações, denúncias,
+ * seguidores, metas, preferências, pagamentos de assinatura,
+ * engajamento, eventos de login, log de auditoria e configurações
+ * do site. Tudo isso só existe dentro do arquivo AES-256-GCM aberto
+ * pela senha de backup — nenhum segredo vai em claro no arquivo.
+ * FORA do backup, de propósito (efêmero ou sensível demais):
+ * sessões, desafios de login/passkey, states de OAuth, tentativas
+ * de login, segredo de 2FA pendente (não confirmado) e a tabela
+ * backup_config inteira (refresh token do OneDrive e chaves
+ * protegidas nunca entram no arquivo). Consequências: restaurar um
+ * backup v2 substitui TODOS os dados do site pelos do arquivo,
+ * encerra todas as sessões (todo mundo entra de novo) e preserva a
+ * conexão atual do OneDrive/senha de backup deste servidor; num
+ * servidor novo, é preciso reconectar o OneDrive e definir a senha
+ * de backup de novo depois de restaurar (os arquivos antigos
+ * continuam abrindo com a senha da época deles).
+ * Backups antigos (payload v1, só finanças do administrador)
+ * continuam restauráveis pelo caminho antigo. */
 
 const RETENTION = 12; // backups guardados no OneDrive
 const STATE_TTL_MS = 10 * 60 * 1000;
 const PBKDF2_ITERATIONS = 600_000;
 const MAX_CENTS = 10_000_000_000;
 const FILE_RE = /^painel-backup-\d{4}-\d{2}-\d{2}\.json\.enc$/;
+/** Teto do arquivo aceito na restauração (o caminho pelo navegador
+    tem teto menor, do transporte; pelo OneDrive vale este). */
+export const MAX_BACKUP_FILE_CHARS = 64_000_000;
+/** Teto para baixar o arquivo pela resposta da ação (limite de
+    payload da função serverless); acima disso, o arquivo fica no
+    OneDrive e a restauração é feita direto de lá. */
+export const MAX_BACKUP_DOWNLOAD_CHARS = 3_800_000;
 
 function env(name: string): string {
   return (process.env[name] ?? "").trim();
@@ -90,18 +126,29 @@ async function pbkdf2Key(password: string, salt: Uint8Array, iterations: number)
   );
   return new Uint8Array(bits);
 }
-async function aesEncrypt(keyBytes: Uint8Array, plain: Uint8Array): Promise<{ iv: string; data: string }> {
+async function aesEncrypt(
+  keyBytes: Uint8Array, plain: Uint8Array, aad?: string,
+): Promise<{ iv: string; data: string }> {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await crypto.subtle.importKey("raw", keyBytes.buffer as ArrayBuffer, "AES-GCM", false, ["encrypt"]);
   const cipher = await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv: iv.buffer as ArrayBuffer }, key, plain.buffer as ArrayBuffer,
+    {
+      name: "AES-GCM", iv: iv.buffer as ArrayBuffer,
+      ...(aad ? { additionalData: new TextEncoder().encode(aad).buffer as ArrayBuffer } : {}),
+    },
+    key, plain.buffer as ArrayBuffer,
   );
   return { iv: toBase64(iv), data: toBase64(new Uint8Array(cipher)) };
 }
-async function aesDecrypt(keyBytes: Uint8Array, ivB64: string, dataB64: string): Promise<Uint8Array> {
+async function aesDecrypt(
+  keyBytes: Uint8Array, ivB64: string, dataB64: string, aad?: string,
+): Promise<Uint8Array> {
   const key = await crypto.subtle.importKey("raw", keyBytes.buffer as ArrayBuffer, "AES-GCM", false, ["decrypt"]);
   const plain = await crypto.subtle.decrypt(
-    { name: "AES-GCM", iv: fromBase64(ivB64).buffer as ArrayBuffer },
+    {
+      name: "AES-GCM", iv: fromBase64(ivB64).buffer as ArrayBuffer,
+      ...(aad ? { additionalData: new TextEncoder().encode(aad).buffer as ArrayBuffer } : {}),
+    },
     key, fromBase64(dataB64).buffer as ArrayBuffer,
   );
   return new Uint8Array(plain);
@@ -122,6 +169,47 @@ async function serverKey(): Promise<Uint8Array> {
   return new Uint8Array(digest);
 }
 
+/* ---------------- refresh token criptografado no banco ----------------
+ * Formato gravado em backup_config.refresh_token:
+ *   enc:v1:<iv base64>:<ciphertext base64>
+ * Qualquer outro valor não vazio é tratado como token antigo em
+ * texto puro (migração: lê, usa e regrava neste formato).
+ * A chave é derivada por HKDF-SHA256 do segredo do servidor já
+ * existente (BACKUP_ENCRYPTION_KEY via serverKey()), com info
+ * própria: comprometer esta chave não abre a chave de backup, e
+ * vice-versa. O AAD amarra o ciphertext a esta coluna/versão. */
+const TOKEN_ENC_PREFIX = "enc:v1:";
+const TOKEN_AAD = "meryw:backup_config.refresh_token:v1";
+
+async function refreshTokenKey(): Promise<Uint8Array> {
+  const base = await crypto.subtle.importKey(
+    "raw", (await serverKey()).buffer as ArrayBuffer, "HKDF", false, ["deriveBits"],
+  );
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: "HKDF", hash: "SHA-256",
+      salt: new TextEncoder().encode("meryw-backup").buffer as ArrayBuffer,
+      info: new TextEncoder().encode("onedrive-refresh-token-v1").buffer as ArrayBuffer,
+    },
+    base, 256,
+  );
+  return new Uint8Array(bits);
+}
+
+async function encryptRefreshToken(token: string): Promise<string> {
+  const { iv, data } = await aesEncrypt(
+    await refreshTokenKey(), new TextEncoder().encode(token), TOKEN_AAD,
+  );
+  return `${TOKEN_ENC_PREFIX}${iv}:${data}`;
+}
+
+async function decryptRefreshToken(stored: string): Promise<string> {
+  const [iv, data, ...rest] = stored.slice(TOKEN_ENC_PREFIX.length).split(":");
+  if (!iv || !data || rest.length > 0) throw new Error("token ilegível");
+  const plain = await aesDecrypt(await refreshTokenKey(), iv, data, TOKEN_AAD);
+  return new TextDecoder().decode(plain);
+}
+
 function saoPauloDateKey(ts: number): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit",
@@ -133,7 +221,11 @@ function saoPauloDateKey(ts: number): string {
 /* ---------------- configuração guardada no banco ---------------- */
 
 type BackupConfig = {
+  /** Refresh token já aberto (nunca o valor gravado no banco). */
   refreshToken: string | null;
+  /** Há token gravado, mas ele não abriu (segredo do servidor
+      ausente/trocado ou valor danificado): reconectar resolve. */
+  refreshTokenUnreadable: boolean;
   accountName: string | null;
   connectedAt: number | null;
   wrappedKeyPassword: string | null; // JSON {salt, iv, data}
@@ -153,8 +245,37 @@ const strOrNull = (v: unknown): string | null =>
 async function loadConfig(): Promise<BackupConfig> {
   const res = await db().execute("SELECT * FROM backup_config WHERE id = 1");
   const r = (res.rows[0] ?? {}) as unknown as Record<string, unknown>;
+  const storedToken = strOrNull(r.refresh_token);
+  let refreshToken: string | null = null;
+  let refreshTokenUnreadable = false;
+  if (storedToken?.startsWith(TOKEN_ENC_PREFIX)) {
+    try {
+      refreshToken = await decryptRefreshToken(storedToken);
+    } catch {
+      // Segredo ausente/trocado ou valor danificado: não derruba o
+      // painel; o status mostra conectado e o backup pede reconexão.
+      refreshTokenUnreadable = true;
+    }
+  } else if (storedToken) {
+    // Migração compatível: token antigo em texto puro. Usa o valor
+    // e regrava criptografado — só se o valor no banco ainda for
+    // exatamente este (não ressuscita token desconectado/girado por
+    // outra requisição no meio do caminho). Se o segredo do
+    // servidor ainda não estiver configurado, mantém como está e
+    // tenta de novo na próxima leitura.
+    refreshToken = storedToken;
+    try {
+      const encrypted = await encryptRefreshToken(storedToken);
+      await db().execute({
+        sql: `UPDATE backup_config SET refresh_token = ?, updated_at = ?
+              WHERE id = 1 AND refresh_token = ?`,
+        args: [encrypted, Date.now(), storedToken],
+      });
+    } catch { /* sem segredo configurado: migra quando houver */ }
+  }
   return {
-    refreshToken: strOrNull(r.refresh_token),
+    refreshToken,
+    refreshTokenUnreadable,
     accountName: strOrNull(r.account_name),
     connectedAt: numOrNull(r.connected_at),
     wrappedKeyPassword: strOrNull(r.wrapped_key_password),
@@ -195,7 +316,8 @@ export async function getBackupStatus() {
   const cfg = await loadConfig();
   return {
     ...backupEnvStatus(),
-    connected: Boolean(cfg.refreshToken),
+    connected: Boolean(cfg.refreshToken) || cfg.refreshTokenUnreadable,
+    tokenUnreadable: cfg.refreshTokenUnreadable,
     accountName: cfg.accountName,
     connectedAt: cfg.connectedAt ? new Date(cfg.connectedAt).toISOString() : null,
     passwordSet: Boolean(cfg.wrappedKeyPassword),
@@ -215,6 +337,9 @@ export async function startOneDriveConnect(): Promise<{ authorizeUrl: string }> 
   if (!clientId() || !clientSecret()) {
     throw new Error("OneDrive ainda não configurado no servidor (faltam as credenciais do aplicativo Microsoft).");
   }
+  // O token só é guardado criptografado: sem o segredo do servidor
+  // não há onde guardar a conexão com segurança, então nem começa.
+  await serverKey();
   const state = toHex(crypto.getRandomValues(new Uint8Array(32)));
   const now = Date.now();
   await db().batch([
@@ -298,7 +423,7 @@ export async function handleOneDriveCallback(
       }
     } catch { /* nome é opcional */ }
     await saveConfig({
-      refresh_token: tokens.refreshToken,
+      refresh_token: await encryptRefreshToken(tokens.refreshToken),
       account_name: accountName,
       connected_at: Date.now(),
     });
@@ -317,6 +442,9 @@ export async function disconnectOneDrive() {
 }
 
 async function accessTokenFromRefresh(cfg: BackupConfig): Promise<string> {
+  if (cfg.refreshTokenUnreadable) {
+    throw new Error("Não foi possível abrir o token do OneDrive guardado (segredo do servidor ausente ou trocado). Desconecte e reconecte no painel admin.");
+  }
   if (!cfg.refreshToken) {
     throw new Error("OneDrive não conectado. Conecte no painel admin para ativar o backup.");
   }
@@ -329,9 +457,10 @@ async function accessTokenFromRefresh(cfg: BackupConfig): Promise<string> {
   } catch {
     throw new Error("A conexão com o OneDrive expirou ou foi revogada. Reconecte no painel admin.");
   }
-  // A Microsoft pode girar o refresh token: guarda o novo se vier.
+  // A Microsoft pode girar o refresh token: guarda o novo se vier,
+  // sempre criptografado.
   if (tokens.refreshToken && tokens.refreshToken !== cfg.refreshToken) {
-    await saveConfig({ refresh_token: tokens.refreshToken });
+    await saveConfig({ refresh_token: await encryptRefreshToken(tokens.refreshToken) });
   }
   return tokens.accessToken;
 }
@@ -410,52 +539,172 @@ export async function setBackupPassword(
   return { ok: true, newKey: Boolean(reset) || !cfg.wrappedKeyPassword };
 }
 
-/* ---------------- conteúdo do backup ---------------- */
+/* ---------------- conteúdo do backup (payload v2, completo) ----------------
+ * Allowlist explícita de tabelas/colunas: coluna nova no schema só
+ * entra no backup quando for acrescentada aqui (nada vaza por
+ * acidente). Formato da coluna: "nome:tipo" ou "nome:tipo?" (aceita
+ * NULL); tipos int | real | text | blob (blob vai em base64).
+ * A ordem é a de inserção na restauração (pais antes dos filhos) e
+ * os IDs originais são preservados, então as referências entre
+ * tabelas continuam valendo sem remapeamento.
+ * Fora da lista, de propósito: sessions, login_challenges,
+ * webauthn_challenges, oauth_states, login_attempts (efêmeros) e
+ * backup_config (refresh token/chaves nunca entram no arquivo).
+ * Em users, o segredo de 2FA PENDENTE (não confirmado) também fica
+ * fora; o ativo entra, senão a restauração quebraria o 2FA de todo
+ * mundo. Em login_events, session_id vai NULL (sessões não voltam).
+ * Em app_settings, marcadores internos de schema ficam fora e são
+ * preservados na restauração. */
 
-async function collectPayload(userId: number) {
-  const q = async (sql: string, args: (string | number)[]) => {
-    const res = await db().execute({ sql, args });
-    return res.rows.map((r) => ({ ...(r as unknown as Record<string, unknown>) }));
-  };
-  const [categories, budgets, transactions, caixinhas, cards, settings] = await Promise.all([
-    q("SELECT id, type, name, color, is_default, sort, created_at FROM categories WHERE user_id = ? ORDER BY id", [userId]),
-    q(`SELECT b.category_id, b.amount_cents, b.created_at, b.updated_at
-       FROM budgets b JOIN categories c ON c.id = b.category_id WHERE c.user_id = ?`, [userId]),
-    q(`SELECT id, type, amount_cents, date, category_id, description, recurring,
-              series_id, status, installment_current, installment_total,
-              payment_method, card_label, caixinha_id, created_at, updated_at
-       FROM transactions WHERE user_id = ? ORDER BY id`, [userId]),
-    q(`SELECT id, name, kind, cdi_percent, gross_cents, net_cents, goal_cents,
-              maturity_month, created_at, updated_at
-       FROM caixinhas WHERE user_id = ? ORDER BY id`, [userId]),
-    q(`SELECT id, name, match_text, closing_day, due_day, limit_cents,
-              pending_previous_cents, closing_day_next_invoice, created_at, updated_at
-       FROM cards WHERE user_id = ? ORDER BY id`, [userId]),
-    q("SELECT key, value FROM app_settings WHERE key IN ('registration_open', 'max_users')", []),
-  ]);
-  // Sem hash de senha, sessões nem tentativas de login: backup é dos
-  // dados financeiros, não das credenciais.
+type BackupColumn = { name: string; type: "int" | "real" | "text" | "blob"; nullable: boolean };
+type BackupTable = { name: string; columns: BackupColumn[] };
+
+function spec(name: string, cols: string): BackupTable {
   return {
-    format: "painel-financeiro-dados",
-    version: 1,
-    exportedAt: new Date().toISOString(),
-    categories, budgets, transactions, caixinhas, cards,
-    settings: Object.fromEntries(settings.map((s) => [String(s.key), String(s.value)])),
+    name,
+    columns: cols.trim().split(/\s+/).map((c) => {
+      const nullable = c.endsWith("?");
+      const [colName, type] = (nullable ? c.slice(0, -1) : c).split(":");
+      return { name: colName ?? "", type: type as BackupColumn["type"], nullable };
+    }),
   };
 }
 
-async function buildEncryptedBackup(userId: number): Promise<{ fileName: string; content: string }> {
+const BACKUP_TABLES: BackupTable[] = [
+  spec("plans", `id:int name:text price_cents:int features:text active:int sort:int
+    created_at:int updated_at:int support_priority:text`),
+  spec("ticket_categories", `id:int slug:text name:text description:text
+    base_priority:text active:int suspended:int sort:int created_at:int updated_at:int`),
+  spec("users", `id:int name:text username:text? email:text password_hash:text
+    role:text suspended:int subscription_status:text subscription_updated_at:int?
+    plan_id:int? plan_expires_at:int? totp_secret:text? totp_enabled:int
+    totp_last_counter:int? totp_enabled_at:int? profile_visibility:text bio:text?
+    verified:int social_links:text? legal_accepted_at:int?
+    privacy_policy_version:text? cookies_policy_version:text? created_at:int`),
+  spec("app_settings", "key:text value:text"),
+  spec("categories", `id:int user_id:int? type:text name:text color:text
+    is_default:int sort:int created_at:int`),
+  spec("budgets", "id:int category_id:int amount_cents:int created_at:int updated_at:int"),
+  spec("caixinhas", `id:int user_id:int? name:text kind:text cdi_percent:real?
+    gross_cents:int net_cents:int goal_cents:int? maturity_month:text?
+    created_at:int updated_at:int`),
+  spec("cards", `id:int user_id:int name:text match_text:text? closing_day:int
+    due_day:int limit_cents:int? pending_previous_cents:int
+    closing_day_next_invoice:int created_at:int updated_at:int`),
+  spec("card_configs", `user_id:int closing_day:int due_day:int limit_cents:int?
+    created_at:int updated_at:int`),
+  spec("transactions", `id:int user_id:int? type:text amount_cents:int date:text
+    category_id:int description:text recurring:int series_id:text? status:text
+    installment_current:int? installment_total:int? payment_method:text?
+    card_label:text? caixinha_id:int? created_at:int updated_at:int`),
+  spec("user_goals", `id:int user_id:int title:text target_cents:int
+    current_cents:int deadline:text? created_at:int updated_at:int`),
+  spec("tickets", `id:int user_id:int subject:text category:text priority:text
+    status:text assigned_admin_id:int? created_at:int updated_at:int
+    closed_at:int? category_id:int? category_name:text? priority_source:text?
+    resolution:text?`),
+  spec("ticket_messages", `id:int ticket_id:int author_user_id:int
+    author_role:text body:text created_at:int is_internal:int`),
+  spec("coupons", `id:int code:text percent:int plan_id:int? max_uses:int?
+    used_count:int expires_at:int? active:int created_at:int updated_at:int`),
+  spec("licenses", `id:int code:text plan_id:int duration_days:int? status:text
+    redeemed_by:int? redeemed_at:int? created_by:int? created_at:int`),
+  spec("notifications", `id:int user_id:int type:text title:text message:text
+    link_kind:text? link_id:int? read_at:int? created_at:int`),
+  spec("news", `id:int title:text summary:text body:text category:text
+    image_url:text? published:int suspended:int featured:int views:int
+    author_id:int? created_at:int updated_at:int`),
+  spec("banners", `id:int title:text description:text image_url:text?
+    link_url:text? active:int sort:int views:int clicks:int created_at:int
+    updated_at:int suspended:int`),
+  spec("reports", `id:int reporter_id:int reported_user_id:int reason:text
+    detail:text? status:text assigned_admin_id:int? resolution:text?
+    created_at:int updated_at:int`),
+  spec("follows", "follower_id:int followed_id:int created_at:int"),
+  spec("user_preferences", `user_id:int notify_tickets:int notify_news:int
+    notify_broadcast:int updated_at:int`),
+  spec("subscription_payments", `id:int user_id:int amount_cents:int method:text
+    note:text? months:int? recorded_by:int? created_at:int`),
+  spec("content_engagement", "kind:text item_id:int user_id:int action:text created_at:int"),
+  spec("media", "sha256:text content_type:text byte_size:int bytes:blob source_url:text? created_at:int"),
+  spec("passkey_credentials", `id:int user_id:int credential_id:text
+    public_key_jwk:text sign_count:int label:text? created_at:int last_used_at:int?`),
+  spec("totp_recovery_codes", "id:int user_id:int code_hash:text used_at:int? created_at:int"),
+  spec("account_recovery_codes", "id:int user_id:int code_hash:text used_at:int? created_at:int"),
+  spec("login_events", `id:int user_id:int session_id:int? method:text
+    device_label:text? ip_hash:text? created_at:int acknowledged_at:int?`),
+  spec("audit_log", `id:int actor_user_id:int? actor_email:text? action:text
+    detail:text? ip_hash:text? created_at:int`),
+];
+
+/** Tabelas efêmeras apagadas numa restauração completa (nenhuma
+    sessão/desafio antigo sobrevive à troca das contas). */
+const EPHEMERAL_TABLES = [
+  "sessions", "login_challenges", "webauthn_challenges",
+  "oauth_states", "login_attempts",
+];
+
+/** Chaves internas de app_settings: fora do backup e preservadas
+    na restauração (marcador de schema, migração antiga de cartões). */
+function isInternalSettingKey(key: string): boolean {
+  return key.startsWith("schema_ready_") || key === "cards_migrated_v1";
+}
+
+type BackupRow = Record<string, string | number | null>;
+
+function normalizeValue(col: BackupColumn, value: unknown): string | number | null {
+  if (value === null || value === undefined) return null;
+  if (col.type === "blob") {
+    if (value instanceof Uint8Array) return toBase64(value);
+    if (value instanceof ArrayBuffer) return toBase64(new Uint8Array(value));
+    return String(value);
+  }
+  if (typeof value === "bigint") return Number(value);
+  if (typeof value === "number" || typeof value === "string") return value;
+  return String(value);
+}
+
+async function collectPayload() {
+  const tables: Record<string, BackupRow[]> = {};
+  await Promise.all(BACKUP_TABLES.map(async (table) => {
+    const cols = table.columns.map((c) => c.name).join(", ");
+    const res = await db().execute(`SELECT ${cols} FROM ${table.name}`);
+    let rows = res.rows.map((r) => {
+      const raw = r as unknown as Record<string, unknown>;
+      const row: BackupRow = {};
+      for (const col of table.columns) row[col.name] = normalizeValue(col, raw[col.name]);
+      return row;
+    });
+    if (table.name === "app_settings") {
+      rows = rows.filter((row) => !isInternalSettingKey(String(row.key)));
+    }
+    if (table.name === "login_events") {
+      for (const row of rows) row.session_id = null;
+    }
+    tables[table.name] = rows;
+  }));
+  return {
+    format: "painel-financeiro-dados",
+    version: 2,
+    exportedAt: new Date().toISOString(),
+    tables,
+  };
+}
+
+async function buildEncryptedBackup(): Promise<{ fileName: string; content: string }> {
   const cfg = await loadConfig();
   if (!cfg.wrappedKeyPassword) {
     throw new Error("Defina a senha de backup no painel admin antes do primeiro backup.");
   }
   const key = await currentBackupKey(cfg);
-  const payload = await collectPayload(userId);
+  const payload = await collectPayload();
   const plain = new TextEncoder().encode(JSON.stringify(payload));
   const cipher = await aesEncrypt(key, plain);
   const envelope = {
     format: "painel-financeiro-backup",
-    version: 1,
+    // v2 = payload completo (todas as contas/conteúdo). A restauração
+    // aceita v1 (só finanças do admin) e v2.
+    version: 2,
     createdAt: new Date().toISOString(),
     // Cópia da chave protegida pela senha: é o que permite restaurar
     // só com o arquivo + a senha, sem depender do servidor.
@@ -525,19 +774,21 @@ async function uploadAndPrune(
 
 /** Backup completo agora (manual ou semanal): gera, criptografa,
     envia para a pasta do aplicativo no OneDrive e registra o status. */
-export async function runBackup(userId: number, trigger: "manual" | "automatico") {
+export async function runBackup(trigger: "manual" | "automatico") {
   await ensureSchema();
   try {
     const cfg = await loadConfig();
-    if (!cfg.refreshToken) {
+    if (!cfg.refreshToken && !cfg.refreshTokenUnreadable) {
       throw new Error("OneDrive não conectado. Conecte no painel admin para ativar o backup.");
     }
+    // Token ilegível/expirado aparece antes da trava de repetição:
+    // o erro que importa é o de reconectar, não o de aguardar.
+    const accessToken = await accessTokenFromRefresh(cfg);
     if (trigger === "manual" && cfg.lastBackupStatus === "ok" && cfg.lastBackupAt
       && Date.now() - cfg.lastBackupAt < 2 * 60 * 1000) {
       throw new Error("Um backup acabou de ser feito. Aguarde um pouco para fazer outro.");
     }
-    const accessToken = await accessTokenFromRefresh(cfg);
-    const { fileName, content } = await buildEncryptedBackup(userId);
+    const { fileName, content } = await buildEncryptedBackup();
     const { deletedOld } = await uploadAndPrune(accessToken, fileName, content);
     await recordStatus("ok", fileName, null);
     return { ok: true, fileName, sizeBytes: content.length, deletedOld };
@@ -561,15 +812,17 @@ export async function runScheduledBackup() {
   const skip = !adminId ? "Sem conta de administrador."
     : !envStatus.clientConfigured || !envStatus.serverKeyConfigured
       ? "Backup ainda não configurado no servidor."
-      : !cfg.refreshToken ? "OneDrive não conectado."
-        : !cfg.wrappedKeyPassword ? "Senha de backup não definida."
-          : null;
+      : cfg.refreshTokenUnreadable
+        ? "Token do OneDrive ilegível (segredo do servidor ausente ou trocado); reconecte."
+          : !cfg.refreshToken ? "OneDrive não conectado."
+            : !cfg.wrappedKeyPassword ? "Senha de backup não definida."
+              : null;
   if (skip || !adminId) {
     await recordStatus("ignorado", null, skip).catch(() => {});
     return { ok: false, skipped: true, reason: skip };
   }
   try {
-    const result = await runBackup(adminId, "automatico");
+    const result = await runBackup("automatico");
     return { ok: true, skipped: false, fileName: result.fileName };
   } catch (err) {
     return {
@@ -581,9 +834,13 @@ export async function runScheduledBackup() {
 
 /** Gera o mesmo arquivo criptografado para baixar na hora (plano B
     quando o OneDrive estiver fora do ar). */
-export async function downloadBackup(userId: number) {
+export async function downloadBackup() {
   await ensureSchema();
-  return buildEncryptedBackup(userId);
+  const backup = await buildEncryptedBackup();
+  if (backup.content.length > MAX_BACKUP_DOWNLOAD_CHARS) {
+    throw new Error("O backup completo ficou grande demais para baixar pelo painel (mídia incluída). Faça o backup para o OneDrive e restaure direto de lá, ou baixe o arquivo da pasta do aplicativo no OneDrive.");
+  }
+  return backup;
 }
 
 /* ---------------- restauração ---------------- */
@@ -653,13 +910,33 @@ const payloadSchema = z.object({
   settings: z.record(z.string(), z.string().max(50)).optional(),
 });
 
-/** Restaura um arquivo de backup substituindo os dados da conta do
-    administrador (lançamentos, categorias, orçamentos, caixinhas e
-    cartões). Tudo numa transação: ou entra tudo, ou nada muda.
-    A senha confere a chave dentro do próprio arquivo. */
-export async function restoreBackup(userId: number, content: string, password: string) {
+export type RestoreResult = {
+  ok: true;
+  /** true = backup completo v2 (site inteiro); false = v1 antigo
+      (só finanças do administrador). */
+  full: boolean;
+  users: number;
+  transactions: number;
+  categories: number;
+  caixinhas: number;
+  cards: number;
+  tickets: number;
+  news: number;
+  media: number;
+};
+
+/** Restaura um arquivo de backup. A senha confere a chave dentro do
+    próprio arquivo. Payload v2 (atual): substitui TODOS os dados do
+    site pelos do arquivo, encerra todas as sessões e preserva a
+    conexão do OneDrive/senha de backup deste servidor
+    (backup_config não entra no arquivo). Payload v1 (antigo):
+    substitui só as finanças da conta do administrador, como antes.
+    Tudo numa transação: ou entra tudo, ou nada muda. */
+export async function restoreBackup(
+  userId: number, content: string, password: string,
+): Promise<RestoreResult> {
   await ensureSchema();
-  if (content.length > 3_500_000) {
+  if (content.length > MAX_BACKUP_FILE_CHARS) {
     throw new Error("Arquivo de backup grande demais.");
   }
   let envelope: {
@@ -672,7 +949,8 @@ export async function restoreBackup(userId: number, content: string, password: s
   } catch {
     throw new Error("Arquivo de backup inválido.");
   }
-  if (envelope.format !== "painel-financeiro-backup" || envelope.version !== 1
+  if (envelope.format !== "painel-financeiro-backup"
+    || (envelope.version !== 1 && envelope.version !== 2)
     || !envelope.keyByPassword || !envelope.cipher?.iv || !envelope.data) {
     throw new Error("Arquivo de backup inválido.");
   }
@@ -684,6 +962,16 @@ export async function restoreBackup(userId: number, content: string, password: s
   } catch {
     throw new Error("Senha de backup incorreta ou arquivo danificado.");
   }
+  const version = (payloadRaw as { version?: unknown } | null)?.version;
+  if (version === 2) return restorePayloadV2(payloadRaw);
+  if (version === 1) return restorePayloadV1(userId, payloadRaw);
+  throw new Error("Conteúdo do backup inválido.");
+}
+
+/** Restauração v1 (backups antigos): só as finanças do administrador. */
+async function restorePayloadV1(
+  userId: number, payloadRaw: unknown,
+): Promise<RestoreResult> {
   const parsed = payloadSchema.safeParse(payloadRaw);
   if (!parsed.success) throw new Error("Conteúdo do backup inválido.");
   const p = parsed.data;
@@ -774,9 +1062,349 @@ export async function restoreBackup(userId: number, content: string, password: s
   }
   return {
     ok: true,
+    full: false,
+    users: 0,
     transactions: p.transactions.length,
     categories: p.categories.length,
     caixinhas: p.caixinhas.length,
     cards: p.cards.length,
+    tickets: 0,
+    news: 0,
+    media: 0,
   };
+}
+
+/* ---------------- restauração v2 (backup completo) ----------------
+ * O arquivo já foi aberto pela senha, mas o conteúdo ainda é tratado
+ * como não confiável (arquivo adulterado com a senha, backup de
+ * outra instalação, etc.): cada tabela/coluna é conferida contra a
+ * mesma allowlist da coleta, com tipos, tamanhos, unicidade das
+ * chaves e referências entre tabelas, ANTES de apagar qualquer
+ * coisa. Só depois, numa transação só, apaga o atual e insere o
+ * arquivo com os IDs originais. */
+
+const MAX_TEXT_CHARS = 1_000_000;
+const MAX_BLOB_B64_CHARS = 6_000_000; // imagem de até ~4 MB em base64
+const MAX_ROWS_PER_TABLE = 200_000;
+const MAX_TOTAL_ROWS = 600_000;
+
+/** Referências conferidas na restauração: tabela.coluna -> tabela
+    alvo (pela coluna id, salvo app_settings/media). Coluna NULL não
+    referencia nada. notifications.link_id e audit_log ficam fora:
+    podem apontar para item já excluído sem quebrar nada. */
+const BACKUP_REFS: Record<string, Record<string, string>> = {
+  users: { plan_id: "plans" },
+  categories: { user_id: "users" },
+  budgets: { category_id: "categories" },
+  caixinhas: { user_id: "users" },
+  cards: { user_id: "users" },
+  card_configs: { user_id: "users" },
+  transactions: { user_id: "users", category_id: "categories", caixinha_id: "caixinhas" },
+  user_goals: { user_id: "users" },
+  tickets: { user_id: "users", assigned_admin_id: "users", category_id: "ticket_categories" },
+  ticket_messages: { ticket_id: "tickets", author_user_id: "users" },
+  coupons: { plan_id: "plans" },
+  licenses: { plan_id: "plans", redeemed_by: "users", created_by: "users" },
+  notifications: { user_id: "users" },
+  news: { author_id: "users" },
+  reports: { reporter_id: "users", reported_user_id: "users", assigned_admin_id: "users" },
+  follows: { follower_id: "users", followed_id: "users" },
+  user_preferences: { user_id: "users" },
+  subscription_payments: { user_id: "users", recorded_by: "users" },
+  content_engagement: { user_id: "users" },
+  passkey_credentials: { user_id: "users" },
+  totp_recovery_codes: { user_id: "users" },
+  account_recovery_codes: { user_id: "users" },
+  login_events: { user_id: "users" },
+};
+
+/** Chaves únicas além do id (colunas compostas com "+"). */
+const BACKUP_UNIQUES: Record<string, string[]> = {
+  users: ["email", "username"],
+  app_settings: ["key"],
+  budgets: ["category_id"],
+  card_configs: ["user_id"],
+  user_preferences: ["user_id"],
+  follows: ["follower_id+followed_id"],
+  content_engagement: ["kind+item_id+user_id+action"],
+  media: ["sha256"],
+  coupons: ["code"],
+  licenses: ["code"],
+  ticket_categories: ["slug"],
+  passkey_credentials: ["credential_id"],
+};
+
+function invalidBackup(): Error {
+  return new Error("Conteúdo do backup inválido.");
+}
+
+async function validatePayloadV2(
+  payloadRaw: unknown,
+): Promise<Record<string, BackupRow[]>> {
+  const payload = payloadRaw as {
+    format?: unknown; version?: unknown; tables?: unknown;
+  } | null;
+  if (!payload || payload.format !== "painel-financeiro-dados"
+    || payload.version !== 2
+    || !payload.tables || typeof payload.tables !== "object"
+    || Array.isArray(payload.tables)) {
+    throw invalidBackup();
+  }
+  const rawTables = payload.tables as Record<string, unknown>;
+  const expected = new Set(BACKUP_TABLES.map((t) => t.name));
+  for (const name of Object.keys(rawTables)) {
+    if (!expected.has(name)) throw invalidBackup();
+  }
+  const tables: Record<string, BackupRow[]> = {};
+  let totalRows = 0;
+  for (const table of BACKUP_TABLES) {
+    const rawRows = rawTables[table.name];
+    if (!Array.isArray(rawRows) || rawRows.length > MAX_ROWS_PER_TABLE) {
+      throw invalidBackup();
+    }
+    totalRows += rawRows.length;
+    if (totalRows > MAX_TOTAL_ROWS) throw invalidBackup();
+    const colNames = new Set(table.columns.map((c) => c.name));
+    const rows: BackupRow[] = [];
+    for (const rawRow of rawRows) {
+      if (!rawRow || typeof rawRow !== "object" || Array.isArray(rawRow)) {
+        throw invalidBackup();
+      }
+      const raw = rawRow as Record<string, unknown>;
+      const keys = Object.keys(raw);
+      if (keys.length !== colNames.size || keys.some((k) => !colNames.has(k))) {
+        throw invalidBackup();
+      }
+      const row: BackupRow = {};
+      for (const col of table.columns) {
+        const value = raw[col.name];
+        if (value === null) {
+          if (!col.nullable) throw invalidBackup();
+          row[col.name] = null;
+        } else if (col.type === "int") {
+          if (typeof value !== "number" || !Number.isSafeInteger(value)) {
+            throw invalidBackup();
+          }
+          row[col.name] = value;
+        } else if (col.type === "real") {
+          if (typeof value !== "number" || !Number.isFinite(value)) {
+            throw invalidBackup();
+          }
+          row[col.name] = value;
+        } else if (col.type === "blob") {
+          if (typeof value !== "string" || value.length > MAX_BLOB_B64_CHARS
+            || !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) {
+            throw invalidBackup();
+          }
+          row[col.name] = value;
+        } else {
+          if (typeof value !== "string" || value.length > MAX_TEXT_CHARS) {
+            throw invalidBackup();
+          }
+          row[col.name] = value;
+        }
+      }
+      rows.push(row);
+    }
+    tables[table.name] = rows;
+  }
+
+  // Unicidade das chaves (id e as declaradas em BACKUP_UNIQUES).
+  for (const table of BACKUP_TABLES) {
+    const rows = tables[table.name] ?? [];
+    const uniqueKeys = [
+      ...(table.columns.some((c) => c.name === "id") ? ["id"] : []),
+      ...(BACKUP_UNIQUES[table.name] ?? []),
+    ];
+    for (const uniqueKey of uniqueKeys) {
+      const cols = uniqueKey.split("+");
+      const seen = new Set<string>();
+      for (const row of rows) {
+        const values = cols.map((c) => row[c]);
+        if (values.some((v) => v === null)) continue; // NULL não colide
+        const fingerprint = values
+          .map((v) => (typeof v === "string" ? v.toLowerCase() : String(v)))
+          .join("\u0000");
+        if (seen.has(fingerprint)) throw invalidBackup();
+        seen.add(fingerprint);
+      }
+    }
+  }
+
+  // Referências entre tabelas precisam existir no próprio arquivo.
+  const idSets = new Map<string, Set<number>>();
+  for (const table of BACKUP_TABLES) {
+    if (table.columns.some((c) => c.name === "id")) {
+      idSets.set(table.name, new Set(
+        (tables[table.name] ?? []).map((r) => Number(r.id)),
+      ));
+    }
+  }
+  for (const [tableName, refs] of Object.entries(BACKUP_REFS)) {
+    for (const row of tables[tableName] ?? []) {
+      for (const [col, target] of Object.entries(refs)) {
+        const value = row[col];
+        if (value !== null && !idSets.get(target)?.has(Number(value))) {
+          throw invalidBackup();
+        }
+      }
+    }
+  }
+  // Engajamento aponta para aviso ou banner, conforme o tipo.
+  for (const row of tables.content_engagement ?? []) {
+    const target = row.kind === "news" ? "news"
+      : row.kind === "banner" ? "banners" : null;
+    if (!target || (row.action !== "view" && row.action !== "click")
+      || !idSets.get(target)?.has(Number(row.item_id))) {
+      throw invalidBackup();
+    }
+  }
+
+  // Contas: precisa sobrar pelo menos um administrador ativo, senão
+  // a restauração trancaria todo mundo para fora do painel.
+  const users = tables.users ?? [];
+  if (users.length === 0
+    || !users.some((u) => u.role === "admin" && u.suspended === 0)) {
+    throw invalidBackup();
+  }
+  for (const user of users) {
+    if ((user.role !== "admin" && user.role !== "user")
+      || typeof user.email !== "string" || !user.email.includes("@")
+      || typeof user.password_hash !== "string" || user.password_hash.length === 0
+      || (user.totp_enabled !== 0 && user.totp_enabled !== 1)
+      || (user.totp_enabled === 1 && !user.totp_secret)) {
+      throw invalidBackup();
+    }
+  }
+  // Configurações internas não vêm do arquivo (são do servidor atual).
+  for (const row of tables.app_settings ?? []) {
+    if (isInternalSettingKey(String(row.key))) throw invalidBackup();
+  }
+  // Mídia: tipo permitido, tamanho e SHA-256 conferindo com os bytes.
+  for (const row of tables.media ?? []) {
+    if (!["image/jpeg", "image/png", "image/webp", "image/gif"]
+      .includes(String(row.content_type))) {
+      throw invalidBackup();
+    }
+    let bytes: Uint8Array;
+    try {
+      bytes = fromBase64(String(row.bytes));
+    } catch {
+      throw invalidBackup();
+    }
+    if (bytes.length !== Number(row.byte_size)) throw invalidBackup();
+    const digest = await crypto.subtle.digest(
+      "SHA-256", bytes.buffer as ArrayBuffer,
+    );
+    if (toHex(new Uint8Array(digest)) !== String(row.sha256).toLowerCase()) {
+      throw invalidBackup();
+    }
+  }
+  return tables;
+}
+
+async function restorePayloadV2(payloadRaw: unknown): Promise<RestoreResult> {
+  const tables = await validatePayloadV2(payloadRaw);
+  const tx = await db().transaction("write");
+  try {
+    const deletes: { sql: string; args: (string | number | null)[] }[] = [
+      ...EPHEMERAL_TABLES.map((name) => ({ sql: `DELETE FROM ${name}`, args: [] })),
+      // Filhos antes dos pais (ordem inversa da inserção).
+      ...[...BACKUP_TABLES].reverse()
+        .filter((t) => t.name !== "app_settings")
+        .map((t) => ({ sql: `DELETE FROM ${t.name}`, args: [] })),
+      {
+        // Configurações do site voltam as do arquivo; marcadores
+        // internos do servidor atual ficam.
+        sql: `DELETE FROM app_settings
+              WHERE key NOT LIKE 'schema_ready_%' AND key <> 'cards_migrated_v1'`,
+        args: [],
+      },
+    ];
+    await tx.batch(deletes);
+    for (const table of BACKUP_TABLES) {
+      const rows = tables[table.name] ?? [];
+      if (rows.length === 0) continue;
+      const extraCols = table.name === "users"
+        ? ["totp_pending_secret", "totp_pending_expires_at"] : [];
+      const cols = [...table.columns.map((c) => c.name), ...extraCols];
+      const sql = `INSERT INTO ${table.name} (${cols.join(", ")})
+                   VALUES (${cols.map(() => "?").join(", ")})`;
+      const chunkSize = table.name === "media" ? 10 : 100;
+      for (let i = 0; i < rows.length; i += chunkSize) {
+        await tx.batch(rows.slice(i, i + chunkSize).map((row) => ({
+          sql,
+          args: [
+            ...table.columns.map((col) => {
+              const value = row[col.name] ?? null;
+              // Blob volta como bytes; o restante já é escalar.
+              return col.type === "blob" && typeof value === "string"
+                ? fromBase64(value) : value;
+            }),
+            ...extraCols.map(() => null),
+          ],
+        })));
+      }
+    }
+    await tx.commit();
+  } catch (err) {
+    await tx.rollback().catch(() => {});
+    throw err;
+  }
+  const count = (name: string) => (tables[name] ?? []).length;
+  return {
+    ok: true,
+    full: true,
+    users: count("users"),
+    transactions: count("transactions"),
+    categories: count("categories"),
+    caixinhas: count("caixinhas"),
+    cards: count("cards"),
+    tickets: count("tickets"),
+    news: count("news"),
+    media: count("media"),
+  };
+}
+
+/** Restaura o backup mais recente direto da pasta do aplicativo no
+    OneDrive, sem o arquivo passar pelo navegador — é o caminho para
+    backups grandes (com mídia), acima do teto de upload do painel.
+    A senha de backup continua sendo exigida para abrir o arquivo. */
+export async function restoreLatestFromOneDrive(
+  userId: number, password: string,
+): Promise<RestoreResult & { fileName: string }> {
+  await ensureSchema();
+  const cfg = await loadConfig();
+  const accessToken = await accessTokenFromRefresh(cfg);
+  const list = await graphFetch(
+    accessToken,
+    "/me/drive/special/approot:/backups:/children?$select=id,name,createdDateTime,size&$top=100",
+  );
+  if (!list.ok) {
+    throw new Error("Não foi possível listar os backups no OneDrive. Tente de novo ou reconecte a conta.");
+  }
+  const data = (await list.json().catch(() => null)) as
+    | { value?: { name: string; createdDateTime?: string; size?: number }[] }
+    | null;
+  const files = (data?.value ?? [])
+    .filter((f) => FILE_RE.test(f.name))
+    .sort((a, b) => String(b.createdDateTime ?? b.name)
+      .localeCompare(String(a.createdDateTime ?? a.name)));
+  const latest = files[0];
+  if (!latest) {
+    throw new Error("Nenhum arquivo de backup encontrado na pasta do aplicativo no OneDrive.");
+  }
+  if (typeof latest.size === "number" && latest.size > MAX_BACKUP_FILE_CHARS) {
+    throw new Error("Arquivo de backup grande demais.");
+  }
+  const download = await graphFetch(
+    accessToken,
+    `/me/drive/special/approot:/backups/${encodeURIComponent(latest.name)}:/content`,
+  );
+  if (!download.ok) {
+    throw new Error("Não foi possível baixar o backup do OneDrive. Tente de novo.");
+  }
+  const content = await download.text();
+  const result = await restoreBackup(userId, content, password);
+  return { ...result, fileName: latest.name };
 }

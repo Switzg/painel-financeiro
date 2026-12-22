@@ -8,7 +8,7 @@
  * texto foi apresentado. Este arquivo é puro (sem dependências)
  * para poder ser importado tanto pelo servidor quanto pela página. */
 
-export const PRIVACY_POLICY_VERSION = "1.2";
+export const PRIVACY_POLICY_VERSION = "1.3";
 export const COOKIES_POLICY_VERSION = "1.1";
 export const LEGAL_EFFECTIVE_DATE = "21 de dezembro de 2026";
 
@@ -27,6 +27,15 @@ export const LEGAL_CHANGELOG: LegalChange[] = [
     date: LEGAL_EFFECTIVE_DATE,
     privacyVersion: PRIVACY_POLICY_VERSION,
     cookiesVersion: COOKIES_POLICY_VERSION,
+    summary: [
+      "O backup criptografado no OneDrive do administrador passou a ser completo: além das finanças dele, o arquivo (que só abre com a senha de backup) guarda todas as contas e o conteúdo do site — dados financeiros de todas as contas, tickets, avisos, banners, imagens, planos/licenças e registros de segurança, incluindo hash de senha e segredo de 2FA ativo, para uma restauração recuperar o site inteiro. Sessões ativas, desafios temporários, tentativas de login e o token do OneDrive continuam fora do arquivo, e esse token agora fica criptografado também no banco de dados.",
+      "A Política de Cookies não mudou (segue na versão 1.1): nenhum cookie ou armazenamento novo no seu aparelho.",
+    ],
+  },
+  {
+    date: LEGAL_EFFECTIVE_DATE,
+    privacyVersion: "1.2",
+    cookiesVersion: "1.1",
     summary: [
       "Nova verificação manual de atualização do aplicativo Android (Mais ações → Conta → Verificar atualização do app): ao tocar nela, seu aparelho consulta a versão mais recente publicada no GitHub, sem enviar dado nenhum da sua conta; o GitHub pode registrar dados técnicos dessa requisição (como endereço IP e navegador), e o mesmo vale se você baixar o APK por lá, conforme a política do GitHub.",
       "A Política de Cookies não mudou (segue na versão 1.1): nenhum cookie ou armazenamento novo no seu aparelho.",

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { db, ensureSchema } from "./db.js";
+import { db, ensureSchema, withDbTimeout } from "./db.js";
 import { richTextPlain, sanitizeRichHtml } from "./richText.js";
 import {
   COOKIES_POLICY_VERSION, PRIVACY_POLICY_VERSION,
@@ -9,7 +9,8 @@ import {
 } from "./media.js";
 import {
   disconnectOneDrive, downloadBackup, getBackupStatus, restoreBackup,
-  runBackup, setBackupPassword, startOneDriveConnect,
+  restoreLatestFromOneDrive, runBackup, setBackupPassword,
+  startOneDriveConnect,
 } from "./backup.js";
 
 // Ações do Meryw (antes Painel Financeiro) (mesma semântica da versão original):
@@ -98,6 +99,13 @@ const amountField = (msg: string) =>
 const tokenField = z.string({ error: "Sessão inválida. Entre novamente." })
   .min(1, "Sessão inválida. Entre novamente.").max(200);
 const emailField = z.string().trim().toLowerCase().email("Informe um e-mail válido.").max(160);
+// Step-up: senha atual da conta confirmando uma ação sensível
+// (passkey/backup). Opcional no schema porque uma confirmação
+// recente na mesma sessão (10 min) também vale — quem decide é
+// requireStepUp, não o schema.
+const stepUpPasswordField = z.string()
+  .min(1, "Informe a senha da sua conta para confirmar.")
+  .max(200).optional();
 const passwordField = z.string().min(8, "A senha precisa de pelo menos 8 caracteres.").max(200);
 // Senhas NOVAS (registro, troca, recuperação): mínimo de 10 e nada de
 // senha óbvia. A senha atual de quem já tem conta não é invalidada —
@@ -497,24 +505,54 @@ function projectCaixinha(r: CaixinhaRow, cdi: CdiInfo, todayKey: string) {
   };
 }
 
+/* Timeouts de consulta: toda ida ao banco por estes helpers tem
+   prazo. Consulta comum: 10 s (o normal é dezenas de ms; 10 s já é
+   banco travado). Consulta grande conhecida (histórico inteiro,
+   ano em revista, exportação, importação, busca em massa): 20 s,
+   ainda abaixo do timeout do cliente (30 s) e da função (60 s),
+   para o erro chegar tratável em vez de a tela pendurar. O timeout
+   abandona a espera no servidor; não cancela a consulta no Turso
+   (ver withDbTimeout em server/db.ts). Escrita que estoura o prazo
+   pode ainda assim ter sido aplicada — mesmo risco de qualquer
+   falha de rede no meio de uma escrita; os prazos são folgados
+   para isso ser exceção, não rotina. */
+const DB_TIMEOUT_MS = 10_000;
+const LARGE_QUERY_TIMEOUT_MS = 20_000;
+
 async function query<T>(
   sql: string, args: (string | number | null)[], map: (r: Record<string, unknown>) => T,
+  timeoutMs: number = DB_TIMEOUT_MS,
 ): Promise<T[]> {
-  const res = await db().execute({ sql, args });
+  const res = await withDbTimeout(db().execute({ sql, args }), timeoutMs);
   return res.rows.map((r) => map(r as unknown as Record<string, unknown>));
 }
 async function queryOne<T>(
   sql: string, args: (string | number | null)[], map: (r: Record<string, unknown>) => T,
+  timeoutMs: number = DB_TIMEOUT_MS,
 ): Promise<T | null> {
-  const rows = await query(sql, args, map);
+  const rows = await query(sql, args, map, timeoutMs);
   return rows[0] ?? null;
 }
-async function exec(sql: string, args: (string | number | null | Uint8Array)[] = []) {
-  return db().execute({ sql, args });
+async function exec(
+  sql: string, args: (string | number | null | Uint8Array)[] = [],
+  timeoutMs: number = DB_TIMEOUT_MS,
+) {
+  return withDbTimeout(db().execute({ sql, args }), timeoutMs);
 }
-async function count(sql: string, args: (string | number | null)[] = []): Promise<number> {
-  const row = await queryOne(sql, args, (r) => num(r.n));
+async function count(
+  sql: string, args: (string | number | null)[] = [],
+  timeoutMs: number = DB_TIMEOUT_MS,
+): Promise<number> {
+  const row = await queryOne(sql, args, (r) => num(r.n), timeoutMs);
   return row ?? 0;
+}
+/** Lote de escritas com o mesmo timeout das consultas (antes os
+    db().batch diretos escapavam de qualquer prazo). */
+async function batchExec(
+  writes: { sql: string; args: (string | number | null | Uint8Array)[] }[],
+  timeoutMs: number = DB_TIMEOUT_MS,
+) {
+  return withDbTimeout(db().batch(writes, "write"), timeoutMs);
 }
 
 /* ---------------- Autenticação ---------------- */
@@ -584,17 +622,23 @@ async function sha256Hex(text: string): Promise<string> {
 
 async function createSession(
   userId: number, ctx?: ActionContext,
+  // true só quando a senha da conta acabou de ser conferida
+  // (login com senha, login com senha+2FA, registro): a sessão já
+  // nasce com a confirmação de step-up válida. Login por passkey
+  // NÃO carimba — ação sensível continua pedindo a senha.
+  passwordConfirmed = false,
 ): Promise<{ token: string; sessionId: number }> {
   const token = toHex(crypto.getRandomValues(new Uint8Array(32)));
   const now = Date.now();
   const rows = await query(
     `INSERT INTO sessions
-       (user_id, token_hash, expires_at, created_at, device_label, ip_hash, last_seen_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+       (user_id, token_hash, expires_at, created_at, device_label, ip_hash, last_seen_at, reauthenticated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
     [userId, await sha256Hex(token),
      now + SESSION_DAYS * 24 * 60 * 60 * 1000, now,
      ctx ? deviceLabel(ctx.userAgent) : null,
-     ctx ? await ipHash(ctx.ip) : null, now],
+     ctx ? await ipHash(ctx.ip) : null, now,
+     passwordConfirmed ? now : null],
     (r) => num(r.id),
   );
   return { token, sessionId: rows[0] ?? 0 };
@@ -989,8 +1033,10 @@ async function checkAuthData(
    (RFC 6238): código de 6 dígitos a cada 30 s, HMAC-SHA1, janela de
    ±1 período para relógio levemente dessincronizado. O segredo fica
    só no servidor: é mostrado uma única vez na ativação (QR/chave
-   manual) e nunca mais retorna — nem em backup/exportação, que não
-   incluem dados de conta. Códigos de recuperação de uso único são
+   manual) e nunca mais retorna ao cliente nem entra em exportação;
+   só vai dentro do backup completo criptografado (que só abre com a
+   senha de backup), para o 2FA sobreviver a uma restauração.
+   Códigos de recuperação de uso único são
    guardados só como SHA-256. */
 
 const TOTP_PERIOD_S = 30;
@@ -1091,7 +1137,7 @@ async function issueRecoveryCodes(userId: number): Promise<string[]> {
       args: [userId, await sha256Hex(normalizeRecoveryCode(code)), now],
     });
   }
-  await db().batch(writes, "write");
+  await batchExec(writes);
   return codes;
 }
 
@@ -1203,6 +1249,62 @@ async function requireAdmin(token: string): Promise<UserRow> {
   return user;
 }
 
+/* Step-up (confirmação de senha) para ações sensíveis de passkey e
+   backup: uma sessão roubada/esquecida aberta não basta para
+   registrar/remover passkey, conectar/desconectar o OneDrive,
+   trocar a senha de backup, baixar/restaurar backup ou disparar um
+   backup manual. Vale a senha atual da conta informada na ação OU
+   uma confirmação feita nesta mesma sessão há no máximo 10 minutos
+   (sessions.reauthenticated_at) — é o que permite, por exemplo,
+   confirmar uma vez e concluir o registro da passkey (opções +
+   registro) sem digitar a senha duas vezes.
+   Senha errada conta no limite de tentativas (por conta e por IP,
+   mesma tabela do login) e NUNCA cai para o carimbo recente: quem
+   digitou errado tenta de novo. */
+const STEP_UP_TTL_MS = 10 * 60 * 1000;
+const STEP_UP_REQUIRED_MESSAGE =
+  "Confirme a senha da sua conta para continuar com esta ação sensível.";
+
+async function requireStepUp(
+  user: UserRow, token: string,
+  stepUpPassword: string | undefined,
+  purpose: string, ctx: ActionContext,
+): Promise<void> {
+  const tokenHash = await sha256Hex(token);
+  if (stepUpPassword) {
+    const userKey = `stepup:user:${user.id}`;
+    const ipKey = `stepup:ip:${ctx.ip}`;
+    const [userFails, ipFails] = await Promise.all([
+      countRecentAttempts(userKey, 15 * 60 * 1000),
+      countRecentAttempts(ipKey, 15 * 60 * 1000),
+    ]);
+    if (userFails >= 10 || ipFails >= 30) {
+      throw new Error(
+        "Muitas tentativas de confirmação. Aguarde 15 minutos e tente de novo.",
+      );
+    }
+    if (!(await verifyPassword(stepUpPassword, user.passwordHash))) {
+      await Promise.all([recordAttempt(userKey), recordAttempt(ipKey)]);
+      await logAudit(user, "confirmacao_senha_falhou", purpose, ctx);
+      throw new Error("Senha da conta incorreta. Confira e tente de novo.");
+    }
+    await clearAttempts(userKey);
+    await exec(
+      "UPDATE sessions SET reauthenticated_at = ? WHERE token_hash = ? AND user_id = ?",
+      [Date.now(), tokenHash, user.id],
+    );
+    await logAudit(user, "confirmacao_senha", purpose, ctx);
+    return;
+  }
+  const row = await queryOne(
+    "SELECT reauthenticated_at FROM sessions WHERE token_hash = ? AND user_id = ?",
+    [tokenHash, user.id],
+    (r) => numOrNull(r.reauthenticated_at),
+  );
+  if (row !== null && Date.now() - row <= STEP_UP_TTL_MS) return;
+  throw new Error(STEP_UP_REQUIRED_MESSAGE);
+}
+
 /* Dono do painel público: o administrador (primeira conta criada).
    Visitante sem sessão enxerga os dados dele, somente leitura. */
 async function publicOwner(): Promise<UserRow | null> {
@@ -1309,7 +1411,7 @@ async function ensureDefaults(userId: number) {
   }
   // Escrita rara (só quando falta categoria padrão), mas em lote para
   // não virar uma fila de idas ao banco.
-  if (writes.length > 0) await db().batch(writes, "write");
+  if (writes.length > 0) await batchExec(writes);
 }
 
 function monthRange(month: string) {
@@ -2550,13 +2652,22 @@ async function localizeImage(
   rawUrl: string | null,
 ): Promise<{ imageUrl: string | null; warning: string | null }> {
   if (!rawUrl) return { imageUrl: null, warning: null };
-  if (MEDIA_PATH_RE.test(rawUrl)) return { imageUrl: rawUrl, warning: null };
+  const internal = MEDIA_PATH_RE.exec(rawUrl);
+  if (internal) {
+    // Toque: media.created_at é o "último uso conhecido" para o GC
+    // de órfãs (ver collectOrphanMedia). Reusar/pré-visualizar uma
+    // cópia interna renova a carência dela, para uma imagem ainda em
+    // edição (rascunho não salvo) nunca ser coletada no meio.
+    await exec("UPDATE media SET created_at = ? WHERE sha256 = ?",
+      [Date.now(), internal[1] ?? ""]);
+    return { imageUrl: rawUrl, warning: null };
+  }
   try {
     const img = await fetchImageCopy(rawUrl);
     await exec(
       `INSERT INTO media (sha256, content_type, byte_size, bytes, source_url, created_at)
        VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT(sha256) DO NOTHING`,
+       ON CONFLICT(sha256) DO UPDATE SET created_at = excluded.created_at`,
       [img.sha256, img.contentType, img.bytes.length, img.bytes,
        img.finalUrl.slice(0, 500), Date.now()],
     );
@@ -2579,6 +2690,17 @@ async function localizeBodyImages(
   const srcs = [...html.matchAll(/<img\b[^>]*\bsrc="([^"]+)"/gi)]
     .map((m) => m[1] as string);
   const external = [...new Set(srcs.filter((u) => !MEDIA_PATH_RE.test(u)))];
+  // Imagens internas já no corpo: toque em lote (carência do GC).
+  const internalHashes = [...new Set(
+    srcs.map((u) => MEDIA_PATH_RE.exec(u)?.[1]).filter(Boolean),
+  )] as string[];
+  if (internalHashes.length > 0) {
+    await exec(
+      `UPDATE media SET created_at = ?
+       WHERE sha256 IN (${internalHashes.map(() => "?").join(", ")})`,
+      [Date.now(), ...internalHashes],
+    );
+  }
   if (external.length === 0) return { html, warning: null };
   let out = html;
   const failed: string[] = [];
@@ -2601,6 +2723,61 @@ async function localizeBodyImages(
       ? `${removed} imagem(ns) do texto não puderam ser copiadas e foram removidas do aviso.`
       : null,
   };
+}
+
+/* GC de mídia pública órfã: cópia interna que nenhum aviso/banner
+   referencia mais (imagem trocada, aviso/banner excluído, prévia
+   abandonada no editor) continuava servida em /api/media?h=<hash>
+   para quem tivesse o link, para sempre. A coleta apaga em lote
+   (máx. 100 por rodada) só o que está sem referência em
+   news.image_url, news.body e banners.image_url E sem toque há
+   mais de 7 dias (carência: protege rascunho em edição e página
+   em cache; o hash é de 256 bits, não enumerável nesse período).
+   Roda de forma oportunista ao salvar/excluir aviso/banner e ao
+   copiar imagem (no máximo 1x/hora por instância) e forçada na
+   ação "copiar imagens externas". Falha do GC nunca quebra o
+   salvamento que o disparou. */
+const MEDIA_GC_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
+const MEDIA_GC_BATCH = 100;
+const MEDIA_GC_MIN_INTERVAL_MS = 60 * 60 * 1000;
+let lastMediaGcAt = 0;
+
+async function collectOrphanMedia(
+  force = false,
+): Promise<{ removed: number; bytesRemoved: number }> {
+  const now = Date.now();
+  if (!force && now - lastMediaGcAt < MEDIA_GC_MIN_INTERVAL_MS) {
+    return { removed: 0, bytesRemoved: 0 };
+  }
+  // Marca antes da consulta: chamadas simultâneas na mesma
+  // instância não disparam coletas em paralelo.
+  lastMediaGcAt = now;
+  try {
+    const rows = await query(
+      `DELETE FROM media WHERE sha256 IN (
+         SELECT m.sha256 FROM media m
+         WHERE m.created_at < ?
+           AND NOT EXISTS (
+             SELECT 1 FROM news n
+             WHERE n.image_url = '/api/media?h=' || m.sha256
+                OR instr(n.body, m.sha256) > 0)
+           AND NOT EXISTS (
+             SELECT 1 FROM banners b
+             WHERE b.image_url = '/api/media?h=' || m.sha256)
+         ORDER BY m.created_at ASC LIMIT ${MEDIA_GC_BATCH})
+       RETURNING byte_size`,
+      [now - MEDIA_GC_GRACE_MS],
+      (r) => num(r.byte_size),
+      LARGE_QUERY_TIMEOUT_MS,
+    );
+    return {
+      removed: rows.length,
+      bytesRemoved: rows.reduce((sum, n) => sum + n, 0),
+    };
+  } catch (err) {
+    console.warn("[media-gc] coleta de órfãs falhou:", err);
+    return { removed: 0, bytesRemoved: 0 };
+  }
 }
 
 const REPORT_STATUSES = ["pendente", "em_analise", "resolvida", "rejeitada"] as const;
@@ -2742,7 +2919,7 @@ async function deleteUserCascade(target: UserRow) {
     ...(isOwnerAdmin ? [stmt("DELETE FROM backup_config", [])] : []),
     stmt("DELETE FROM users WHERE id = ?"),
   ];
-  await db().batch(writes, "write");
+  await batchExec(writes);
 }
 
 /** Trava compartilhada: não apagar/rebaixar/suspender o último admin. */
@@ -2871,7 +3048,7 @@ export const actions: Record<string, Handler> = {
         await exec("UPDATE caixinhas SET user_id = ? WHERE user_id IS NULL", [inserted.id]);
       }
       await ensureDefaults(inserted.id);
-      const { token, sessionId } = await createSession(inserted.id, ctx);
+      const { token, sessionId } = await createSession(inserted.id, ctx, true);
       await logAudit(inserted, "registro",
         `${inserted.role}; aceite privacidade v${PRIVACY_POLICY_VERSION}`
         + ` e cookies v${COOKIES_POLICY_VERSION}`, ctx);
@@ -2934,7 +3111,7 @@ export const actions: Record<string, Handler> = {
       }
       await clearAttempts(emailKey);
       await exec("DELETE FROM sessions WHERE expires_at < ?", [Date.now()]);
-      const { token, sessionId } = await createSession(user.id, ctx);
+      const { token, sessionId } = await createSession(user.id, ctx, true);
       await recordLogin(user, sessionId, "senha", ctx);
       return { requiresTotp: false as const, token, user: await toUserOut(user) };
     },
@@ -3006,7 +3183,7 @@ export const actions: Record<string, Handler> = {
         clearAttempts(emailKey), clearAttempts(totpEmailKey),
       ]);
       await exec("DELETE FROM sessions WHERE expires_at < ?", [Date.now()]);
-      const { token, sessionId } = await createSession(user.id, ctx);
+      const { token, sessionId } = await createSession(user.id, ctx, true);
       await recordLogin(user, sessionId, "senha + 2FA", ctx);
       return { token, user: await toUserOut(user) };
     },
@@ -3114,7 +3291,7 @@ export const actions: Record<string, Handler> = {
       const counter = await verifyTotpCode(user.totpSecret, args.code, user.totpLastCounter);
       const ok = counter !== null || (await consumeRecoveryCode(user.id, args.code));
       if (!ok) throw new Error("Código incorreto. Confira o código e tente de novo.");
-      await db().batch([
+      await batchExec([
         {
           sql: `UPDATE users SET totp_secret = NULL, totp_enabled = 0,
                   totp_pending_secret = NULL, totp_pending_expires_at = NULL,
@@ -3130,7 +3307,7 @@ export const actions: Record<string, Handler> = {
           sql: "DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?",
           args: [user.id, await sha256Hex(args.token)],
         },
-      ], "write");
+      ]);
       await logAudit(user, "2fa_desativado", null, ctx);
       return { ok: true };
     },
@@ -3258,6 +3435,10 @@ export const actions: Record<string, Handler> = {
       await exec(
         "DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?",
         [user.id, await sha256Hex(args.token)],
+      );
+      await exec(
+        "UPDATE sessions SET reauthenticated_at = ? WHERE token_hash = ? AND user_id = ?",
+        [Date.now(), await sha256Hex(args.token), user.id],
       );
       await logAudit(user, "senha_trocada", null, ctx);
       return { ok: true };
@@ -3448,7 +3629,7 @@ export const actions: Record<string, Handler> = {
           args: [user.id, await sha256Hex(normalizeRecoveryCode(code)), now],
         });
       }
-      await db().batch(writes, "write");
+      await batchExec(writes);
       await logAudit(user, "codigos_recuperacao_conta", "gerados (5)", ctx);
       return { codes };
     },
@@ -3516,10 +3697,10 @@ export const actions: Record<string, Handler> = {
       );
       await exec("UPDATE users SET password_hash = ? WHERE id = ?",
         [await hashPassword(args.newPassword), user.id]);
-      await db().batch([
+      await batchExec([
         { sql: "DELETE FROM sessions WHERE user_id = ?", args: [user.id] },
         { sql: "DELETE FROM login_challenges WHERE user_id = ?", args: [user.id] },
-      ], "write");
+      ]);
       await clearAttempts(emailKey);
       await logAudit(user, "senha_recuperada", "código de recuperação da conta", ctx);
       return { ok: true };
@@ -3527,7 +3708,10 @@ export const actions: Record<string, Handler> = {
   ),
 
   /* ---------- Passkey (WebAuthn) ----------
-     Registrar exige sessão; entrar com passkey dispensa a senha,
+     Registrar/remover exige sessão + step-up (senha da conta ou
+     confirmação recente): passkey nova é uma chave permanente da
+     conta, não pode nascer de uma sessão esquecida aberta. Entrar
+     com passkey dispensa a senha,
      mas se o 2FA estiver ativo ele continua sendo pedido depois.
      Desafios de uso único com 5 minutos; só a chave pública fica
      guardada. A passkey vale para este domínio (RP ID). */
@@ -3553,9 +3737,11 @@ export const actions: Record<string, Handler> = {
   ),
 
   passkeyRegisterOptions: defineAction(
-    z.object({ token: tokenField }),
+    z.object({ token: tokenField, stepUpPassword: stepUpPasswordField }),
     async (args, ctx) => {
       const user = await requireUser(args.token);
+      await requireStepUp(user, args.token, args.stepUpPassword,
+        "registrar passkey", ctx);
       const challenge = await newWebauthnChallenge(user.id, "registro");
       const existing = await query(
         "SELECT credential_id FROM passkey_credentials WHERE user_id = ?",
@@ -3579,9 +3765,15 @@ export const actions: Record<string, Handler> = {
       clientDataJSON: z.string().min(1).max(4000),
       attestationObject: z.string().min(1).max(20000),
       label: z.string().trim().max(60).optional(),
+      stepUpPassword: stepUpPasswordField,
     }),
     async (args, ctx) => {
       const user = await requireUser(args.token);
+      // Normalmente vale o carimbo das opções (confirmado segundos
+      // antes); a senha também é aceita aqui, para o registro não
+      // depender só do carimbo se ele tiver vencido no caminho.
+      await requireStepUp(user, args.token, args.stepUpPassword,
+        "registrar passkey", ctx);
       const consumed = await consumeWebauthnChallenge("registro", args.clientDataJSON, ctx);
       if (!consumed || consumed.userId !== user.id) {
         throw new Error("O registro da passkey expirou. Tente de novo.");
@@ -3637,9 +3829,14 @@ export const actions: Record<string, Handler> = {
   ),
 
   passkeyRemove: defineAction(
-    z.object({ token: tokenField, passkeyId: z.number().int().positive() }),
+    z.object({
+      token: tokenField, passkeyId: z.number().int().positive(),
+      stepUpPassword: stepUpPasswordField,
+    }),
     async (args, ctx) => {
       const user = await requireUser(args.token);
+      await requireStepUp(user, args.token, args.stepUpPassword,
+        "remover passkey", ctx);
       const rows = await query(
         "DELETE FROM passkey_credentials WHERE id = ? AND user_id = ? RETURNING id",
         [args.passkeyId, user.id], (r) => num(r.id),
@@ -4078,9 +4275,9 @@ export const actions: Record<string, Handler> = {
           }),
         ),
         query("SELECT created_at FROM login_events WHERE created_at >= ?",
-          [now - 14 * day], (r) => num(r.created_at)),
+          [now - 14 * day], (r) => num(r.created_at), LARGE_QUERY_TIMEOUT_MS),
         query("SELECT created_at FROM transactions WHERE created_at >= ?",
-          [now - 14 * day], (r) => num(r.created_at)),
+          [now - 14 * day], (r) => num(r.created_at), LARGE_QUERY_TIMEOUT_MS),
       ]);
       const subCount = (st: string) => subs.find((x) => x.st === st)?.n ?? 0;
       // Atividade dia a dia (14 dias, fuso de São Paulo).
@@ -4323,7 +4520,7 @@ export const actions: Record<string, Handler> = {
           args: [code, args.planId, args.durationDays, admin.id, now],
         });
       }
-      await db().batch(writes, "write");
+      await batchExec(writes);
       await logAudit(admin, "licencas_geradas",
         `${args.quantity} x ${plan.name} (${args.durationDays ? args.durationDays + " dias" : "vitalícia"})`, ctx);
       return { codes };
@@ -5248,9 +5445,13 @@ export const actions: Record<string, Handler> = {
 
   /* ---------- Backup automático no OneDrive (só admin) ----------
      Arquivo semanal criptografado na pasta do aplicativo no OneDrive
-     do administrador. Nada aqui é público: status, conexão, senha,
-     backup manual e restauração exigem sessão de administrador.
-     Detalhes da criptografia em server/backup.ts. */
+     do administrador. Nada aqui é público: status exige sessão de
+     administrador; conexão, desconexão, senha de backup, backup
+     manual, download e restauração exigem também step-up (senha da
+     conta ou confirmação recente) — são as ações que mexem no
+     destino/chave/cópia dos dados. O backup semanal agendado (cron)
+     não passa por aqui e não é afetado. Detalhes da criptografia em
+     server/backup.ts. */
 
   backupStatus: defineAction(
     z.object({ token: tokenField }),
@@ -5261,18 +5462,22 @@ export const actions: Record<string, Handler> = {
   ),
 
   backupConnectStart: defineAction(
-    z.object({ token: tokenField }),
+    z.object({ token: tokenField, stepUpPassword: stepUpPasswordField }),
     async (args, ctx) => {
       const admin = await requireAdmin(args.token);
+      await requireStepUp(admin, args.token, args.stepUpPassword,
+        "conectar OneDrive do backup", ctx);
       await logAudit(admin, "backup_conectar_inicio", null, ctx);
       return startOneDriveConnect();
     },
   ),
 
   backupDisconnect: defineAction(
-    z.object({ token: tokenField }),
+    z.object({ token: tokenField, stepUpPassword: stepUpPasswordField }),
     async (args, ctx) => {
       const admin = await requireAdmin(args.token);
+      await requireStepUp(admin, args.token, args.stepUpPassword,
+        "desconectar OneDrive do backup", ctx);
       const result = await disconnectOneDrive();
       await logAudit(admin, "backup_desconectado", null, ctx);
       return result;
@@ -5285,9 +5490,15 @@ export const actions: Record<string, Handler> = {
       password: z.string().min(10, "A senha de backup precisa de pelo menos 10 caracteres.").max(200),
       currentPassword: z.string().max(200).optional(),
       reset: z.boolean().optional(),
+      // Senha DA CONTA (step-up), separada da senha de backup acima:
+      // inclusive na redefinição sem a senha de backup atual, quem
+      // pede precisa provar que é o dono da conta.
+      stepUpPassword: stepUpPasswordField,
     }),
     async (args, ctx) => {
       const admin = await requireAdmin(args.token);
+      await requireStepUp(admin, args.token, args.stepUpPassword,
+        "definir senha de backup", ctx);
       const result = await setBackupPassword(args.password, args.currentPassword, args.reset);
       await logAudit(admin, "backup_senha_definida", args.reset ? "redefinição" : null, ctx);
       return result;
@@ -5295,20 +5506,24 @@ export const actions: Record<string, Handler> = {
   ),
 
   backupNow: defineAction(
-    z.object({ token: tokenField }),
+    z.object({ token: tokenField, stepUpPassword: stepUpPasswordField }),
     async (args, ctx) => {
       const admin = await requireAdmin(args.token);
-      const result = await runBackup(admin.id, "manual");
+      await requireStepUp(admin, args.token, args.stepUpPassword,
+        "backup manual", ctx);
+      const result = await runBackup("manual");
       await logAudit(admin, "backup_manual", result.fileName, ctx);
       return result;
     },
   ),
 
   backupDownload: defineAction(
-    z.object({ token: tokenField }),
+    z.object({ token: tokenField, stepUpPassword: stepUpPasswordField }),
     async (args, ctx) => {
       const admin = await requireAdmin(args.token);
-      const result = await downloadBackup(admin.id);
+      await requireStepUp(admin, args.token, args.stepUpPassword,
+        "baixar backup", ctx);
+      const result = await downloadBackup();
       await logAudit(admin, "backup_baixado", result.fileName, ctx);
       return result;
     },
@@ -5317,15 +5532,41 @@ export const actions: Record<string, Handler> = {
   backupRestore: defineAction(
     z.object({
       token: tokenField,
-      fileContent: z.string().min(1, "Escolha o arquivo de backup.").max(3_500_000),
+      fileContent: z.string().min(1, "Escolha o arquivo de backup.").max(3_800_000),
       password: z.string().min(1, "Informe a senha de backup.").max(200),
       confirm: z.literal(true, { error: "Confirme a restauração para continuar." }),
+      stepUpPassword: stepUpPasswordField,
     }),
     async (args, ctx) => {
       const admin = await requireAdmin(args.token);
+      await requireStepUp(admin, args.token, args.stepUpPassword,
+        "restaurar backup", ctx);
       const result = await restoreBackup(admin.id, args.fileContent, args.password);
       await logAudit(admin, "backup_restaurado",
-        `${result.transactions} lançamentos`, ctx);
+        result.full
+          ? `completo: ${result.users} contas, ${result.transactions} lançamentos`
+          : `${result.transactions} lançamentos (backup antigo)`, ctx);
+      return result;
+    },
+  ),
+
+  // Restaura o arquivo mais recente direto do OneDrive (sem passar
+  // pelo navegador): caminho para backup completo grande, com mídia.
+  backupRestoreFromOneDrive: defineAction(
+    z.object({
+      token: tokenField,
+      password: z.string().min(1, "Informe a senha de backup.").max(200),
+      confirm: z.literal(true, { error: "Confirme a restauração para continuar." }),
+      stepUpPassword: stepUpPasswordField,
+    }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      await requireStepUp(admin, args.token, args.stepUpPassword,
+        "restaurar backup do OneDrive", ctx);
+      const result = await restoreLatestFromOneDrive(admin.id, args.password);
+      await logAudit(admin, "backup_restaurado",
+        `${result.fileName}: ${result.users} contas, ${result.transactions} lançamentos`,
+        ctx);
       return result;
     },
   ),
@@ -5380,7 +5621,7 @@ export const actions: Record<string, Handler> = {
           `SELECT * FROM transactions
            WHERE user_id = ? AND date >= ? AND date <= ?
            ORDER BY date DESC, id DESC`,
-          [user.id, rangeStart, rangeEnd], toTxRow,
+          [user.id, rangeStart, rangeEnd], toTxRow, LARGE_QUERY_TIMEOUT_MS,
         ),
         query(
           `SELECT * FROM transactions
@@ -5407,6 +5648,7 @@ export const actions: Record<string, Handler> = {
             date: String(r.date), amountCents: num(r.amount_cents),
             cardLabel: r.card_label ? String(r.card_label) : null,
           }),
+          LARGE_QUERY_TIMEOUT_MS,
         ),
         query(
           "SELECT * FROM caixinhas WHERE user_id = ? ORDER BY id ASC",
@@ -5421,6 +5663,7 @@ export const actions: Record<string, Handler> = {
            GROUP BY month, type ORDER BY month ASC`,
           [user.id],
           (r) => ({ month: String(r.month), type: String(r.type), total: num(r.total) }),
+          LARGE_QUERY_TIMEOUT_MS,
         ),
         // Sugestões por descrição conhecida (categoria e forma mais usados).
         query(
@@ -5441,6 +5684,7 @@ export const actions: Record<string, Handler> = {
             cardLabel: r.card_label ? String(r.card_label) : null,
             count: num(r.n),
           }),
+          LARGE_QUERY_TIMEOUT_MS,
         ),
         // Parcelas de compras parceladas (todas, para agrupar as em
         // aberto); entra na mesma onda paralela, sem fila nova.
@@ -5448,7 +5692,7 @@ export const actions: Record<string, Handler> = {
           `SELECT * FROM transactions
            WHERE user_id = ? AND type = 'despesa' AND installment_total > 1
            ORDER BY date ASC, installment_current ASC, id ASC`,
-          [user.id], toTxRow,
+          [user.id], toTxRow, LARGE_QUERY_TIMEOUT_MS,
         ),
       ]);
       const cats = await query(
@@ -5965,6 +6209,7 @@ export const actions: Record<string, Handler> = {
            WHERE user_id = ? AND date >= ? AND date <= ?
            ORDER BY date ASC, id ASC`,
           [user.id, `${args.year}-01-01`, `${args.year}-12-31`], toTxRow,
+          LARGE_QUERY_TIMEOUT_MS,
         ),
         query(
           `SELECT DISTINCT substr(date, 1, 4) AS y FROM transactions
@@ -6309,7 +6554,7 @@ export const actions: Record<string, Handler> = {
       const rows = await query(
         `SELECT * FROM transactions WHERE ${conditions.join(" AND ")}
          ORDER BY date ASC, id ASC`,
-        params, toTxRow,
+        params, toTxRow, LARGE_QUERY_TIMEOUT_MS,
       );
       // "Contém" filtrado aqui para respeitar acentos e maiúsculas.
       const needle = args.descriptionContains.trim().toLowerCase();
@@ -6448,12 +6693,12 @@ export const actions: Record<string, Handler> = {
             `SELECT * FROM transactions
              WHERE user_id = ? AND date >= ? AND date <= ?
              ORDER BY date ASC, id ASC`,
-            [user.id, start, end], toTxRow,
+            [user.id, start, end], toTxRow, LARGE_QUERY_TIMEOUT_MS,
           )
         : await query(
             `SELECT * FROM transactions WHERE user_id = ?
              ORDER BY date ASC, id ASC`,
-            [user.id], toTxRow,
+            [user.id], toTxRow, LARGE_QUERY_TIMEOUT_MS,
           );
       return {
         rows: rows.map((r) => ({
@@ -6517,6 +6762,7 @@ export const actions: Record<string, Handler> = {
           paymentMethod: (r.payment_method as string | null) ?? null,
           cardLabel: (r.card_label as string | null) ?? null,
         }),
+        LARGE_QUERY_TIMEOUT_MS,
       );
       const existingByKey = new Map<string, typeof existingRows>();
       for (const r of existingRows) {
@@ -6622,7 +6868,7 @@ export const actions: Record<string, Handler> = {
       ];
       // Em lotes, para não mandar uma requisição por lançamento ao Turso.
       for (let i = 0; i < statements.length; i += 200) {
-        await db().batch(statements.slice(i, i + 200), "write");
+        await batchExec(statements.slice(i, i + 200), LARGE_QUERY_TIMEOUT_MS);
       }
 
       return { imported: toImport.length, updated, skipped, categoriesCreated };
@@ -6679,6 +6925,7 @@ export const actions: Record<string, Handler> = {
             ? (r.payment_method as PaymentMethod) : null,
           cardLabel: r.card_label ? String(r.card_label) : null,
         }),
+        LARGE_QUERY_TIMEOUT_MS,
       );
       // Histórico: descrição conhecida sugere categoria/forma já usadas.
       const historyByDesc = new Map<string, (typeof existing)[number]>();
@@ -7345,6 +7592,7 @@ export const actions: Record<string, Handler> = {
       }
       await logAudit(admin, args.id ? "noticia_editada" : "noticia_criada",
         `${args.title}${isSuspended ? " (suspensa)" : args.published ? " (publicada)" : " (rascunho)"}`, ctx);
+      await collectOrphanMedia();
       return { ok: true, id, notified, imageWarning };
     },
   ),
@@ -7363,6 +7611,7 @@ export const actions: Record<string, Handler> = {
       );
       if (rows.length === 0) throw new Error("Notícia não encontrada.");
       await logAudit(admin, "noticia_excluida", rows[0] ?? null, ctx);
+      await collectOrphanMedia();
       return { ok: true };
     },
   ),
@@ -7468,6 +7717,7 @@ export const actions: Record<string, Handler> = {
         );
         if (rows.length === 0) throw new Error("Banner não encontrado.");
         await logAudit(admin, "banner_editado", args.title, ctx);
+        await collectOrphanMedia();
         return { ok: true, id: args.id, imageWarning };
       }
       const sort = args.sort
@@ -7483,6 +7733,7 @@ export const actions: Record<string, Handler> = {
       );
       if (!created) throw new Error("Não foi possível salvar o banner.");
       await logAudit(admin, "banner_criado", args.title, ctx);
+      await collectOrphanMedia();
       return { ok: true, id: created, imageWarning };
     },
   ),
@@ -7501,6 +7752,7 @@ export const actions: Record<string, Handler> = {
       );
       if (rows.length === 0) throw new Error("Banner não encontrado.");
       await logAudit(admin, "banner_excluido", rows[0] ?? null, ctx);
+      await collectOrphanMedia();
       return { ok: true };
     },
   ),
@@ -7541,6 +7793,7 @@ export const actions: Record<string, Handler> = {
       const external = MEDIA_PATH_RE.test(raw)
         ? raw : cleanUrl(raw, "Imagem");
       const loc = await localizeImage(external);
+      await collectOrphanMedia();
       return { ok: true, imageUrl: loc.imageUrl, imageWarning: loc.warning };
     },
   ),
@@ -7586,9 +7839,16 @@ export const actions: Record<string, Handler> = {
           [loc.imageUrl, Date.now(), b.id],
         );
       }
+      // Aproveita a manutenção manual para forçar o GC de órfãs
+      // (sem esperar o intervalo oportunista de 1 hora).
+      const gc = await collectOrphanMedia(true);
       await logAudit(admin, "imagens_copiadas",
-        `${copied} copiada(s), ${failed} falha(s)`, ctx);
-      return { ok: true, copied, failed };
+        `${copied} copiada(s), ${failed} falha(s), `
+        + `${gc.removed} imagem(ns) órfã(s) removida(s)`, ctx);
+      return {
+        ok: true, copied, failed,
+        mediaRemoved: gc.removed, mediaBytesRemoved: gc.bytesRemoved,
+      };
     },
   ),
 
@@ -8331,7 +8591,7 @@ export async function runAction(
   // (sem isso, actions[action] herdava do protótipo de Object).
   const handler = Object.hasOwn(actions, action) ? actions[action] : undefined;
   if (!handler) throw new Error("Ação desconhecida.");
-  await ensureSchema();
+  await withDbTimeout(ensureSchema(), LARGE_QUERY_TIMEOUT_MS);
   let finalArgs = args;
   if (ctx.sessionToken && args && typeof args === "object" && !Array.isArray(args)) {
     const obj = args as Record<string, unknown>;

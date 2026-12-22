@@ -6,6 +6,33 @@ import { createClient, type Client } from "@libsql/client";
 let client: Client | null = null;
 let schemaReady: Promise<void> | null = null;
 
+/** Timeout de consulta: se o banco não responder no prazo, a ação
+    falha com mensagem clara em vez de pendurar até o limite da
+    função serverless (60 s) / do cliente (30 s). É uma corrida
+    (Promise.race): a consulta subjacente não é cancelada no Turso,
+    mas o handler é liberado e o usuário recebe erro tratável.
+    Não registrar o SQL aqui (pode conter dado pessoal). */
+export async function withDbTimeout<T>(
+  promise: Promise<T>, timeoutMs: number,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          console.warn(`[db] consulta passou de ${timeoutMs} ms e foi abandonada`);
+          reject(new Error(
+            "A consulta demorou demais. Tente de novo em instantes.",
+          ));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 export function db(): Client {
   if (!client) {
     const url = process.env.TURSO_DATABASE_URL;
@@ -45,7 +72,8 @@ const SCHEMA_STATEMENTS = [
     plan_id INTEGER,
     plan_expires_at INTEGER,
     -- 2FA (TOTP) opcional por conta: segredo só no servidor, nunca
-    -- retornado depois da ativação nem incluído em backup/exportação.
+    -- retornado depois da ativação; só entra no backup completo
+    -- criptografado (o pendente, não confirmado, fica fora).
     totp_secret TEXT,
     totp_enabled INTEGER NOT NULL DEFAULT 0,
     totp_pending_secret TEXT,
@@ -76,7 +104,11 @@ const SCHEMA_STATEMENTS = [
     -- em texto puro). Sessões antigas ficam sem rótulo.
     device_label TEXT,
     ip_hash TEXT,
-    last_seen_at INTEGER
+    last_seen_at INTEGER,
+    -- Step-up: instante da última confirmação da senha da conta
+    -- nesta sessão (ações sensíveis de passkey/backup exigem senha
+    -- atual ou reautenticação recente; ver server/actions.ts).
+    reauthenticated_at INTEGER
   )`,
   `CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)`,
   `CREATE TABLE IF NOT EXISTS app_settings (
@@ -188,8 +220,10 @@ const SCHEMA_STATEMENTS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_login_attempts_key ON login_attempts(key, created_at)`,
   // Backup automático no OneDrive: configuração única (id = 1) com o
-  // refresh token da Microsoft e a chave de backup protegida (pela
-  // senha do dono e pelo segredo do servidor) — nunca em texto puro,
+  // refresh token da Microsoft (criptografado, formato enc:v1:...;
+  // registros antigos em texto puro são migrados na primeira leitura)
+  // e a chave de backup protegida (pela senha do dono e pelo segredo
+  // do servidor) — nunca em texto puro,
   // nunca exposta ao cliente. Ver server/backup.ts.
   `CREATE TABLE IF NOT EXISTS backup_config (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -520,6 +554,8 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: "sessions", column: "device_label", definition: "TEXT" },
   { table: "sessions", column: "ip_hash", definition: "TEXT" },
   { table: "sessions", column: "last_seen_at", definition: "INTEGER" },
+  // Step-up (schema v16): última confirmação de senha na sessão.
+  { table: "sessions", column: "reauthenticated_at", definition: "INTEGER" },
   // Nickname (@) e assinatura (schema v7). Contas existentes ficam
   // com username NULL (entram pelo e-mail) e assinatura 'gratuita'.
   { table: "users", column: "username", definition: "TEXT" },
@@ -697,7 +733,7 @@ async function finishSchemaSetup() {
 // maior parte do atraso ao abrir o painel. Com o marcador, a instância
 // fria faz 1 consulta e segue. Ao mudar o schema, suba a versão do
 // marcador para a preparação completa rodar de novo uma vez.
-const SCHEMA_MARKER = "schema_ready_v15";
+const SCHEMA_MARKER = "schema_ready_v16";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {
