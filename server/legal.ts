@@ -8,7 +8,7 @@
  * texto foi apresentado. Este arquivo é puro (sem dependências)
  * para poder ser importado tanto pelo servidor quanto pela página. */
 
-export const PRIVACY_POLICY_VERSION = "1.4";
+export const PRIVACY_POLICY_VERSION = "1.5";
 export const COOKIES_POLICY_VERSION = "1.2";
 export const LEGAL_EFFECTIVE_DATE = "22 de dezembro de 2026";
 
@@ -26,6 +26,15 @@ export const LEGAL_CHANGELOG: LegalChange[] = [
   {
     date: LEGAL_EFFECTIVE_DATE,
     privacyVersion: PRIVACY_POLICY_VERSION,
+    cookiesVersion: COOKIES_POLICY_VERSION,
+    summary: [
+      "Baixar e atualizar o aplicativo Android agora acontece pelo próprio site (/baixar-apk): quem busca o arquivo é o servidor, então seu aparelho não fala mais com o GitHub nessa hora e nenhum dado seu (nem o endereço IP) é enviado para lá. A verificação de atualização dentro do aplicativo também passou a perguntar a versão mais recente ao próprio site.",
+      "A Política de Cookies não mudou (segue na versão 1.2): nenhum cookie ou armazenamento novo no seu aparelho.",
+    ],
+  },
+  {
+    date: LEGAL_EFFECTIVE_DATE,
+    privacyVersion: "1.4",
     cookiesVersion: COOKIES_POLICY_VERSION,
     summary: [
       "Aparelhos confiáveis: cada celular, PC e navegador que entra na conta ganha um identificador aleatório persistente (cookie essencial pf_device, com cópia no armazenamento local), guardado no servidor só como hash, com nome aproximado do aparelho e primeiro/último acesso. Entrar de aparelho conhecido não gera mais alerta de novo acesso; aparelho desconhecido gera o alerta uma vez e fica reconhecido. Você vê, renomeia e esquece aparelhos em Configurações da conta → Segurança; esquecer encerra as sessões dele. O identificador não é senha nem entra sozinho na conta.",
