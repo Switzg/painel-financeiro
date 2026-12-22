@@ -138,12 +138,13 @@ entrou, laranja para o que saiu, âmbar só para atenção/vencimento e
 roxo para fechamento de fatura, com o calendário do mês como mapa de
 calor do movimento de cada dia.
 
-A página inicial é o próprio painel em **visualização pública somente
-leitura**: sem login, qualquer pessoa com o link vê os lançamentos, o resumo
-do mês, os gráficos, o orçamento e as contas a pagar/receber do
-administrador. O login só é pedido para **lançar, editar, excluir e
-exportar** (inclusive criar/editar/excluir caixinhas; a aba Caixinhas
-também é visível na leitura pública). **A primeira conta registrada vira a administradora**, o sistema
+A página inicial mostra os **gastos públicos** de quem optou por isso
+em Configurações da conta (padrão: privado, ninguém aparece): sem login,
+a pessoa escolhe um perfil da lista e vê lançamentos, resumo do mês,
+gráficos, caixinhas e ano em revista dele, somente leitura, com a opção
+de mascarar os valores por conta. A chave geral do admin precisa estar
+ligada para qualquer painel público aparecer. O login só é pedido para
+**lançar, editar, excluir e exportar**. **A primeira conta registrada vira a administradora**, o sistema
 é limitado a **01 conta** por padrão (registros fechados) e só o admin pode
 liberar novos registros, definir o limite de contas, promover/rebaixar e
 suspender/reativar usuários. Logado, cada conta enxerga e altera apenas os
@@ -366,10 +367,11 @@ tudo gratuito, sem serviço externo):
 - **Registro de ações** no painel admin: logins (e falhas), 2FA,
   backup, usuários e configurações, 100 registros mais recentes,
   sem nenhum segredo.
-- **Máscara da visão pública** (opção do admin, padrão desligada):
-  ligada, o visitante vê ••• no lugar dos valores e o servidor nem
-  envia os números; logado, tudo normal. Descrições e categorias
-  continuam visíveis.
+- **Máscara dos gastos públicos**: cada conta que opta pode mascarar os
+  próprios valores, e a máscara geral do admin mascara todos os painéis
+  públicos. Mascarado, o visitante vê ••• e o servidor nem envia os
+  números; logado no próprio painel, tudo normal. Descrições e
+  categorias continuam visíveis.
 - **Dependabot** (`.github/dependabot.yml`): toda semana abre pull
   request com bibliotecas novas; nada é publicado sem revisão.
 
