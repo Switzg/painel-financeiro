@@ -29,6 +29,15 @@ type Res = {
 
 const SESSION_COOKIE = "pf_session";
 const CSRF_COOKIE = "pf_csrf";
+// Aparelho confiável: identificador aleatório persistente por
+// navegador/app (celular e PC têm os seus). Cookie httpOnly de
+// longa duração + cópia em localStorage (cabeçalho x-device-id)
+// para sobreviver à limpeza de um dos dois. Não é credencial de
+// login: só diz "este aparelho já entrou antes" para o alerta de
+// novo acesso não repetir a cada entrada.
+const DEVICE_COOKIE = "pf_device";
+const DEVICE_MAX_AGE_S = 400 * 24 * 60 * 60;
+const DEVICE_ID_RE = /^[A-Za-z0-9_-]{32,128}$/;
 const SESSION_MAX_AGE_S = 7 * 24 * 60 * 60;
 // Ações que criam sessão: a resposta traz o token uma vez para virar
 // cookie aqui; o cliente não guarda token nenhum.
@@ -163,6 +172,11 @@ async function handleRequest(req: Req, res: Res) {
   }
 
   const cookies = parseCookies(req);
+  const cookieDevice = cookies[DEVICE_COOKIE] ?? "";
+  const headerDevice = header(req, "x-device-id") ?? "";
+  const deviceId = DEVICE_ID_RE.test(cookieDevice) ? cookieDevice
+    : DEVICE_ID_RE.test(headerDevice) ? headerDevice
+      : randomBytes(32).toString("hex");
   const cookieToken = cookies[SESSION_COOKIE];
   const argsObj = body.args && typeof body.args === "object" && !Array.isArray(body.args)
     ? body.args as Record<string, unknown> : {};
@@ -196,6 +210,7 @@ async function handleRequest(req: Req, res: Res) {
       userAgent: header(req, "user-agent")?.slice(0, 300),
       host,
       sessionToken: cookieToken,
+      deviceId,
     }) as Record<string, unknown> | null;
 
     const setCookies: string[] = [];
@@ -221,6 +236,16 @@ async function handleRequest(req: Req, res: Res) {
         `${SESSION_COOKIE}=${encodeURIComponent(cookieToken)}; ${cookieAttrs(req, true, SESSION_MAX_AGE_S)}`,
         `${CSRF_COOKIE}=${cookies[CSRF_COOKIE] ?? randomBytes(32).toString("hex")}; ${cookieAttrs(req, false, SESSION_MAX_AGE_S)}`,
       );
+    }
+    // Fixa/renova o aparelho quando há sessão (login, uso logado e
+    // até no sair — é o que reconhece o mesmo celular/PC na próxima
+    // entrada). Visitante sem conta não ganha o cookie.
+    if (cookieToken || bodyToken || action === "logout"
+      || (result && typeof result === "object" && "user" in result && result.user)) {
+      setCookies.push(
+        `${DEVICE_COOKIE}=${encodeURIComponent(deviceId)}; ${cookieAttrs(req, true, DEVICE_MAX_AGE_S)}`,
+      );
+      res.setHeader("x-device-id", deviceId);
     }
     if (setCookies.length > 0) res.setHeader("set-cookie", setCookies);
     res.status(200).json({ result });
