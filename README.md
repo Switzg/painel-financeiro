@@ -1,4 +1,6 @@
-# Painel Financeiro
+# Meryw
+
+> Antes chamado **Painel Financeiro** (rebranding em 2026-12-21). Endereço do site, repositório e banco continuam os mesmos.
 
 Controle de **finanças pessoais** em um painel web: receitas e despesas
 com **forma de pagamento** (Pix, cartão de crédito/débito, dinheiro,
@@ -173,7 +175,7 @@ próprios lançamentos, categorias e orçamentos.
 | `TURSO_AUTH_TOKEN` | Token de acesso desse banco, gerado no painel do Turso |
 | `ONEDRIVE_CLIENT_ID` | (Backup) ID do aplicativo registrado no Microsoft Entra |
 | `ONEDRIVE_CLIENT_SECRET` | (Backup) Segredo desse aplicativo |
-| `BACKUP_ENCRYPTION_KEY` | (Backup) Segredo do servidor que protege a chave de backup |
+| `BACKUP_ENCRYPTION_KEY` | (Backup) Segredo do servidor que protege a chave de backup e o token do OneDrive |
 | `CRON_SECRET` | (Backup) Segredo que a Vercel usa para chamar o backup semanal |
 
 Veja `.env.example`. Sem essas variáveis (desenvolvimento local), o
@@ -206,22 +208,42 @@ produção, pois o disco das funções serverless é temporário.
 ## Backup automático no OneDrive
 
 Toda semana (domingo, 03:00 UTC — meia-noite em Brasília) o painel envia
-uma cópia completa dos dados do administrador (lançamentos, categorias,
-orçamentos, caixinhas, cartões e configurações de registro; **sem** hash
-de senha, sessões ou tentativas de login), criptografada, para a pasta do
-aplicativo no OneDrive dele (**Apps → Painel Financeiro → backups**),
+uma cópia **completa do site**, criptografada, para a pasta do aplicativo
+no OneDrive do administrador (**Apps → Painel Financeiro → backups**),
 guardando os **12 backups mais recentes** e apagando os antigos. O arquivo
-se chama `painel-backup-AAAA-MM-DD.json.enc`. No painel admin também dá
-para conectar/desconectar o OneDrive, definir a senha de backup, fazer
-backup na hora, baixar o arquivo criptografado e **restaurar** um backup
-(substitui os dados atuais, com confirmação explícita, tudo numa
-transação: ou entra tudo, ou nada muda).
+se chama `painel-backup-AAAA-MM-DD.json.enc`. Dentro dele (só abre com a
+senha de backup) vão: todas as contas — inclusive hash de senha, segredo
+de 2FA ativo, códigos de recuperação como hash e chaves públicas de
+passkey, para as contas voltarem funcionando —, as finanças de todas as
+contas, tickets/mensagens, avisos, banners, imagens (mídia), planos,
+cupons, licenças, notificações, denúncias, seguidores, metas,
+preferências, pagamentos de assinatura, eventos de login, log de
+auditoria e configurações do site. **Fora** do arquivo, de propósito:
+sessões, desafios de login/passkey, tentativas de login, segredo de 2FA
+pendente e a configuração do próprio backup (o refresh token do OneDrive
+nunca entra no arquivo). No painel admin também dá para
+conectar/desconectar o OneDrive, definir a senha de backup, fazer backup
+na hora, baixar o arquivo criptografado (até ~3,8 MB pelo navegador) e
+**restaurar**: o mais recente direto do OneDrive (caminho para arquivo
+grande, com mídia) ou um arquivo escolhido. Restaurar backup completo
+substitui **todos** os dados do site pelos do arquivo, encerra todas as
+sessões (todo mundo entra de novo) e preserva a conexão do OneDrive e a
+senha de backup do servidor atual; num servidor novo, reconecte o
+OneDrive e defina a senha de backup de novo depois de restaurar.
+Backups antigos (só finanças do administrador) continuam restauráveis
+pelo caminho antigo. Tudo numa transação: ou entra tudo, ou nada muda.
 
 Acesso mínimo: o aplicativo pede só a permissão delegada
 `Files.ReadWrite.AppFolder` (+ `offline_access` para renovar o acesso) —
 o painel só enxerga a própria pasta no OneDrive, nunca o restante dos
-arquivos. O refresh token fica guardado só no servidor, nunca vai para o
-navegador nem para logs.
+arquivos. O refresh token fica guardado só no servidor, **criptografado
+no banco** (AES-256-GCM, chave derivada por HKDF do
+`BACKUP_ENCRYPTION_KEY`; token antigo em texto puro é migrado sozinho na
+primeira leitura, sem precisar reconectar), nunca vai para o navegador
+nem para logs. Se o `BACKUP_ENCRYPTION_KEY` for trocado, o token guardado
+não abre mais: o painel avisa e basta desconectar/reconectar o OneDrive
+(a senha de backup também precisa ser redefinida nesse caso, e os
+arquivos antigos continuam abrindo com a senha da época deles).
 
 Criptografia: existe uma chave de backup aleatória (32 bytes); cada
 arquivo é criptografado com **AES-256-GCM** usando essa chave. A chave
@@ -311,7 +333,8 @@ login vira duas etapas: e-mail+senha certos devolvem um desafio de
 5 minutos (máx. 5 tentativas, contando também no limite de login) e a
 sessão só nasce após o código do autenticador ou um de recuperação;
 código já usado não vale de novo. O segredo TOTP só aparece na
-ativação — nunca retorna depois, nem em backup/exportação.
+ativação e nunca retorna ao cliente; só vai dentro do backup completo
+criptografado, para o 2FA sobreviver a uma restauração.
 Desativar exige senha + código válido e encerra as outras sessões.
 
 **Mais segurança da conta** (Mais ações → Conta → Segurança da conta,
