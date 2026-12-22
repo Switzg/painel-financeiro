@@ -91,7 +91,7 @@ function PrivacyText() {
           <><strong>Perfil de membro (opcional):</strong> bio, links sociais e e-mail de contato que você informar, selo de verificado, quem você segue e quem segue você. O perfil nasce <strong>privado</strong>; só fica visível para outros membros se você mudar para público. Dados financeiros nunca fazem parte do perfil.</>,
           <><strong>Suporte e comunidade:</strong> tickets e mensagens trocadas com o administrador, denúncias feitas ou recebidas, notificações e suas preferências de notificação, e o registro de quais avisos/banners cada conta já viu ou clicou (para contar visualizações uma vez por conta).</>,
           <><strong>Plano e assinatura:</strong> plano atual, validade, situação da assinatura (gratuita, paga ou atrasada), cupons e licenças resgatados e pagamentos de assinatura registrados pelo administrador (valor, forma e observação). Não há cobrança automática nem coleta de dados de cartão de pagamento pelo site.</>,
-          <><strong>Registros de segurança:</strong> sessões ativas (rótulo aproximado do aparelho/navegador, último uso e um hash do endereço IP — o IP em texto puro não fica gravado nesses registros), eventos de login, tentativas de login/registro (para bloquear força bruta, a chave da tentativa pode conter o e-mail/@ ou IP usado) e o log de auditoria de ações relevantes (quem fez, o quê, quando e o hash do IP). Servem para proteger as contas e investigar abuso.</>,
+          <><strong>Registros de segurança:</strong> sessões ativas (rótulo aproximado do aparelho/navegador, último uso e um hash do endereço IP — o IP em texto puro não fica gravado nesses registros), aparelhos confiáveis (identificador aleatório do navegador/app guardado só como hash, nome aproximado/renomeado por você, primeiro e último acesso e nº de entradas — serve para não repetir o alerta de novo acesso no mesmo celular ou PC; você pode esquecer um aparelho em Configurações da conta → Segurança, o que encerra as sessões dele), eventos de login, tentativas de login/registro (para bloquear força bruta, a chave da tentativa pode conter o e-mail/@ ou IP usado) e o log de auditoria de ações relevantes (quem fez, o quê, quando e o hash do IP). Servem para proteger as contas e investigar abuso.</>,
           <><strong>Conteúdo publicado pelo administrador:</strong> avisos, banners e imagens. Imagens informadas por link externo são copiadas para dentro do site (bytes da imagem e o endereço de origem ficam guardados), para os membros não carregarem imagem de fora.</>,
           <><strong>Backup (somente administrador):</strong> se o administrador conectar o OneDrive, ficam guardados o nome da conta Microsoft conectada, o token de acesso protegido no servidor e o histórico dos backups. O arquivo de backup é criptografado (só abre com a senha de backup do administrador) e é uma cópia completa do site: todas as contas (nome, @, e-mail, hash de senha — nunca a senha em texto puro —, segredo de 2FA ativo, códigos de recuperação como hash e chave pública de passkey), os dados financeiros de todas as contas, tickets e mensagens, avisos, banners, imagens, planos, cupons, licenças, notificações, denúncias, seguidores, metas, preferências, pagamentos de assinatura e registros de segurança (eventos de login e log de auditoria). Não contém sessões ativas, desafios temporários, tentativas de login nem o token do OneDrive — e esse token fica criptografado também no banco de dados do site.</>,
         ]} />
@@ -140,7 +140,7 @@ function PrivacyText() {
       <Section title="6. Por quanto tempo os dados ficam guardados">
         <Bullets items={[
           <><strong>Conta e dados financeiros:</strong> enquanto a conta existir. Você pode excluir lançamentos e, ao excluir a conta, os dados dela são apagados em cascata (veja a seção 8).</>,
-          <><strong>Sessões:</strong> expiram após 7 dias sem uso (renovam com o uso) e podem ser revogadas por você a qualquer momento.</>,
+          <><strong>Sessões:</strong> expiram após 7 dias sem uso (renovam com o uso) e podem ser revogadas por você a qualquer momento. <strong>Aparelhos confiáveis:</strong> ficam reconhecidos até você esquecê-los em Segurança (ou excluir a conta); o cookie do aparelho dura até 400 dias e é renovado pelo uso.</>,
           <><strong>Desafios temporários</strong> (código de login, passkey, conexão do OneDrive): minutos, e são apagados ao expirar ou serem usados.</>,
           <><strong>Tentativas de login/registro:</strong> usadas nas janelas de bloqueio (15 minutos no login, 1 hora no registro) e limpas quando uma nova verificação da mesma chave acontece após 24 horas.</>,
           <><strong>Log de auditoria:</strong> mantém apenas os registros mais recentes (cerca de 1.000); os antigos são apagados automaticamente.</>,
@@ -179,7 +179,7 @@ function PrivacyText() {
         <p>
           Em Configurações da conta você pode <strong>excluir a própria conta</strong>,
           confirmando com a senha. A exclusão apaga em cascata lançamentos,
-          categorias, orçamentos, caixinhas, cartões, sessões, códigos, passkeys,
+          categorias, orçamentos, caixinhas, cartões, sessões, aparelhos confiáveis, códigos, passkeys,
           notificações, metas, preferências, tickets, denúncias, seguidores e o
           registro de aceite. Conteúdo compartilhado que precisa continuar
           existindo perde o vínculo com você (por exemplo, um aviso publicado
@@ -198,7 +198,7 @@ function PrivacyText() {
           As medidas incluem: senha guardada só como hash forte; sessão em cookie
           protegido (veja a Política de Cookies); proteção contra falsificação de
           requisições; limites de tentativas de login e registro; 2FA e passkey
-          opcionais; lista de sessões com revogação; alerta de novo acesso; log de
+          opcionais; lista de sessões e de aparelhos confiáveis com revogação; alerta de novo acesso só para aparelho desconhecido; log de
           auditoria; backup criptografado; e imagens externas copiadas para dentro
           do site com verificações de segurança. Nenhum sistema é 100% seguro: se
           houver incidente relevante com dados pessoais, o administrador adotará as
@@ -244,7 +244,7 @@ function CookiesText() {
         <p>
           Cookies são pequenos arquivos que o site guarda no seu navegador. Este
           site também usa o <strong>armazenamento local</strong> do navegador
-          (localStorage) para duas preferências simples. Esta política lista tudo
+          (localStorage) para preferências simples e para reconhecer o aparelho. Esta política lista tudo
           o que é usado — se algo novo entrar, a lista e a versão são atualizadas
           e a mudança aparece no resumo “O que mudou”, no topo desta página.
         </p>
@@ -269,6 +269,12 @@ function CookiesText() {
                 <td>Essencial, próprio</td>
               </tr>
               <tr>
+                <td className="num font-bold text-[var(--text)]">pf_device</td>
+                <td>Reconhecer este celular/PC/navegador como aparelho já conhecido, para o alerta de novo acesso não repetir a cada entrada. Guarda um identificador aleatório (no servidor fica só o hash dele); <strong>não</strong> é senha e não entra sozinho na conta. É <strong>httpOnly</strong>.</td>
+                <td>Até 400 dias, renovado pelo uso; fica mesmo ao sair da conta</td>
+                <td>Essencial, próprio</td>
+              </tr>
+              <tr>
                 <td className="num font-bold text-[var(--text)]">pf_csrf</td>
                 <td>Proteger contra falsificação de requisições (CSRF): a página repete esse valor em um cabeçalho e o servidor confere se bate.</td>
                 <td>7 dias, renovado pelo uso</td>
@@ -278,17 +284,21 @@ function CookiesText() {
           </table>
         </div>
         <p>
-          Os dois são criados somente ao entrar ou criar a conta, valem só para
-          este site, usam <strong>SameSite=Lax</strong> e, em produção,
-          <strong> Secure</strong> (só via HTTPS). Ao sair da conta, eles são apagados.
-          Sem eles, não é possível manter o login — por isso são essenciais e não
-          dependem de consentimento para publicidade ou medição.
+          Os cookies de sessão são criados somente ao entrar ou criar a conta,
+          valem só para este site, usam <strong>SameSite=Lax</strong> e, em produção,
+          <strong> Secure</strong> (só via HTTPS). Ao sair da conta, os de sessão são
+          apagados; o <strong>pf_device</strong> fica, justamente para reconhecer o
+          mesmo aparelho na próxima entrada (apague os dados do site no navegador
+          ou esqueça o aparelho em Segurança para removê-lo). Sem os essenciais,
+          não é possível manter o login nem o reconhecimento do aparelho — por
+          isso não dependem de consentimento para publicidade ou medição.
         </p>
       </Section>
 
       <Section title="3. Armazenamento local (preferências no seu aparelho)">
         <Bullets items={[
           <><span className="num font-bold text-[var(--text)]">pf-hide-values</span> — lembra se você ligou o “olho de privacidade” que esconde os valores da tela.</>,
+          <><span className="num font-bold text-[var(--text)]">pf-device-id</span> — cópia do identificador do aparelho confiável (o mesmo do cookie pf_device), para o reconhecimento sobreviver se um dos dois for limpo. Não é senha.</>,
           <><span className="num font-bold text-[var(--text)]">pf-alerts-dismissed</span> — lembra quais alertas do painel você já dispensou, para não mostrar de novo.</>,
           <><span className="num font-bold text-[var(--text)]">painel-financeiro-token</span> — resíduo de versões antigas do site: se existir, é usado uma única vez para migrar sua sessão para o cookie protegido e depois é apagado do navegador.</>,
         ]} />
@@ -320,7 +330,8 @@ function CookiesText() {
 
       <Section title="5. Como controlar cookies e preferências">
         <Bullets items={[
-          <>Sair da conta apaga os cookies de sessão deste site.</>,
+          <>Sair da conta apaga os cookies de sessão deste site (o pf_device fica, para reconhecer o aparelho na volta).</>,
+          <>Em Configurações da conta → Segurança você vê os aparelhos confiáveis, renomeia e esquece qualquer um — esquecer encerra as sessões dele e o próximo login dele volta a gerar alerta.</>,
           <>Nas configurações do navegador você pode bloquear ou apagar cookies e dados de sites; bloquear os essenciais impede manter o login.</>,
           <>Apagar os dados do site no navegador remove também as preferências locais (olho de privacidade e alertas dispensados voltam ao padrão).</>,
           <>No aplicativo Android, os cookies são os do próprio app; limpar os dados do app ou desinstalá-lo os remove (seus dados financeiros ficam no servidor, não no aparelho).</>,

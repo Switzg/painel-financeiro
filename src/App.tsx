@@ -4827,7 +4827,7 @@ function LoginAlertBanner({ showNotice }: { showNotice: (m: string) => void }) {
     <section aria-label="Alerta de novo acesso"
       className="mb-4 rounded-2xl border border-[var(--warn)] bg-[var(--amber-soft)] p-4">
       <p className="flex items-center gap-2 text-sm font-black text-[var(--warn)]">
-        <Bell size={16} /> Novo acesso à sua conta
+        <Bell size={16} /> Novo acesso de aparelho desconhecido
       </p>
       <p className="mt-1 text-sm font-semibold text-[var(--dim)]">
         {latest.deviceLabel} · {latest.method} ·{" "}
@@ -4875,6 +4875,14 @@ function SecuritySection({ showNotice }: { showNotice?: (m: string) => void }) {
     queryFn: () => api.listSessions({ token }),
     enabled: Boolean(token && user),
   });
+  const devices = useQuery({
+    queryKey: ["trusted-devices", user?.id],
+    queryFn: () => api.listTrustedDevices({ token }),
+    enabled: Boolean(token && user),
+  });
+  const [editingDevice, setEditingDevice] = useState<number | null>(null);
+  const [deviceName, setDeviceName] = useState("");
+  const [confirmRevokeDevice, setConfirmRevokeDevice] = useState<number | null>(null);
   const recoveryStatus = useQuery({
     queryKey: ["account-recovery", user?.id],
     queryFn: () => api.accountRecoveryStatus({ token }),
@@ -4891,6 +4899,34 @@ function SecuritySection({ showNotice }: { showNotice?: (m: string) => void }) {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["sessions"] });
       ok("Sessão encerrada.");
+    },
+    onError: fail,
+  });
+  const renameDevice = useMutation({
+    mutationFn: (vars: { deviceId: number; label: string }) =>
+      api.renameTrustedDevice({ token, ...vars }),
+    onSuccess: () => {
+      setEditingDevice(null);
+      queryClient.invalidateQueries({ queryKey: ["trusted-devices"] });
+      ok("Aparelho renomeado.");
+    },
+    onError: fail,
+  });
+  const revokeDevice = useMutation({
+    mutationFn: (vars: { deviceId: number; current: boolean }) =>
+      api.revokeTrustedDevice({ token, deviceId: vars.deviceId }),
+    onSuccess: (r, vars) => {
+      setConfirmRevokeDevice(null);
+      queryClient.invalidateQueries({ queryKey: ["trusted-devices"] });
+      queryClient.invalidateQueries({ queryKey: ["sessions"] });
+      if (vars.current) {
+        ok("Este aparelho foi esquecido e a sessão encerrada. Recarregando…");
+        window.setTimeout(() => window.location.reload(), 900);
+      } else {
+        ok(r.revokedSessions > 0
+          ? `Aparelho esquecido e ${r.revokedSessions} sessão(ões) encerrada(s).`
+          : "Aparelho esquecido.");
+      }
     },
     onError: fail,
   });
@@ -5009,6 +5045,88 @@ function SecuritySection({ showNotice }: { showNotice?: (m: string) => void }) {
       </div>
       {error && <p role="alert" className="mt-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
       {notice && !error && <p role="status" className="mt-3 rounded-lg bg-[var(--brand-soft)] px-3 py-2.5 text-sm font-bold text-[var(--brand)]">{notice}</p>}
+
+      <h3 className="mt-5 flex items-center gap-2 text-sm font-black">
+        <MonitorSmartphone size={16} className="text-[var(--brand)]" /> Aparelhos confiáveis
+      </h3>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Cada celular, PC e navegador é reconhecido uma única vez: entrar de um
+        aparelho desta lista não gera alerta de novo acesso. Aparelho
+        desconhecido gera o alerta e entra para a lista. Esqueça um aparelho
+        para encerrar as sessões dele e voltar a ser avisado se ele entrar.
+      </p>
+      <ul className="mt-2 divide-y divide-[var(--border)]">
+        {(devices.data?.devices ?? []).map((d) => (
+          <li key={d.id} className="py-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-black">
+                  {d.label}
+                  {d.current && (
+                    <span className="ml-2 rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--brand)]">
+                      este aparelho
+                    </span>
+                  )}
+                </p>
+                <p className="text-xs text-[var(--dim)]">
+                  primeiro acesso {new Date(d.firstSeenAt).toLocaleString("pt-BR")}
+                  {" · "}último {new Date(d.lastSeenAt).toLocaleString("pt-BR")}
+                  {d.loginCount > 0 ? ` · ${d.loginCount} entrada(s)` : ""}
+                  {d.activeSessions > 0 ? ` · ${d.activeSessions} sessão(ões) ativa(s)` : ""}
+                </p>
+              </div>
+              <button type="button"
+                onClick={() => { setEditingDevice(d.id); setDeviceName(d.label); }}
+                aria-label={`Renomear aparelho ${d.label}`}
+                className="rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold">
+                Renomear
+              </button>
+              {confirmRevokeDevice === d.id ? (
+                <button type="button" disabled={revokeDevice.isPending}
+                  onClick={() => revokeDevice.mutate({ deviceId: d.id, current: d.current })}
+                  aria-label={`Confirmar esquecer aparelho ${d.label}`}
+                  className="rounded-full bg-[var(--expense)] px-3.5 py-2 text-xs font-black text-[var(--on-expense)] disabled:opacity-60">
+                  {revokeDevice.isPending ? "Esquecendo…" : d.current ? "Esquecer e sair mesmo?" : "Esquecer mesmo?"}
+                </button>
+              ) : (
+                <button type="button"
+                  onClick={() => setConfirmRevokeDevice(d.id)}
+                  aria-label={`Esquecer aparelho ${d.label}`}
+                  className="rounded-full border border-[var(--expense)] px-3.5 py-2 text-xs font-extrabold text-[var(--expense)]">
+                  Esquecer
+                </button>
+              )}
+            </div>
+            {editingDevice === d.id && (
+              <form className="mt-2 flex flex-wrap items-center gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (deviceName.trim()) {
+                    renameDevice.mutate({ deviceId: d.id, label: deviceName.trim() });
+                  }
+                }}>
+                <input aria-label="Nome do aparelho" value={deviceName} maxLength={60}
+                  onChange={(e) => setDeviceName(e.target.value)}
+                  placeholder="Ex.: Celular do Gustavo"
+                  className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2.5 text-base font-semibold outline-none focus:border-[var(--brand)]" />
+                <button type="submit" disabled={renameDevice.isPending || !deviceName.trim()}
+                  className="rounded-full bg-[var(--accent)] px-4 py-2.5 text-xs font-black text-[var(--on-accent)] disabled:opacity-60">
+                  Salvar nome
+                </button>
+                <button type="button" onClick={() => setEditingDevice(null)}
+                  className="rounded-full border border-[var(--border)] px-4 py-2.5 text-xs font-extrabold">
+                  Cancelar
+                </button>
+              </form>
+            )}
+          </li>
+        ))}
+        {devices.isSuccess && (devices.data?.devices ?? []).length === 0 && (
+          <li className="py-2.5 text-sm text-[var(--dim)]">
+            Nenhum aparelho fixado ainda — o próximo login fixa este aparelho.
+          </li>
+        )}
+      </ul>
 
       <h3 className="mt-5 flex items-center gap-2 text-sm font-black">
         <MonitorSmartphone size={16} className="text-[var(--brand)]" /> Sessões ativas

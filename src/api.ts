@@ -573,11 +573,30 @@ export interface Actions {
     args: { token: string };
     result: {
       alerts: {
-        id: number; method: string; deviceLabel: string; createdAt: string;
+        id: number; method: string; deviceLabel: string;
+        trustedDeviceId: number | null; createdAt: string;
       }[];
     };
   };
   ackLoginAlerts: { args: { token: string }; result: { ok: boolean } };
+  listTrustedDevices: {
+    args: { token: string };
+    result: {
+      devices: {
+        id: number; current: boolean; label: string;
+        firstSeenAt: string; lastSeenAt: string;
+        loginCount: number; activeSessions: number;
+      }[];
+    };
+  };
+  renameTrustedDevice: {
+    args: { token: string; deviceId: number; label: string };
+    result: { ok: boolean };
+  };
+  revokeTrustedDevice: {
+    args: { token: string; deviceId: number };
+    result: { ok: boolean; revokedSessions: number };
+  };
   changePassword: {
     args: { token: string; currentPassword: string; newPassword: string };
     result: { ok: boolean };
@@ -1302,6 +1321,23 @@ export type Api = {
 export type ApiResponse<TApi, K extends keyof Actions> = Actions[K]["result"];
 export type ApiRequest<TApi, K extends keyof Actions> = Actions[K]["args"];
 
+/* Aparelho confiável: cópia local do identificador persistente
+   (o cookie pf_device é httpOnly; esta cópia em localStorage vai no
+   cabeçalho x-device-id e o servidor devolve o valor vigente em
+   x-device-id para os dois ficarem iguais). Cada navegador/app tem
+   o seu — celular e PC são fixados separadamente, uma vez cada. */
+const DEVICE_STORAGE_KEY = "pf-device-id";
+function storedDeviceId(): string {
+  try {
+    const v = window.localStorage.getItem(DEVICE_STORAGE_KEY) ?? "";
+    return /^[A-Za-z0-9_-]{32,128}$/.test(v) ? v : "";
+  } catch { return ""; }
+}
+function storeDeviceId(value: string | null) {
+  if (!value || !/^[A-Za-z0-9_-]{32,128}$/.test(value)) return;
+  try { window.localStorage.setItem(DEVICE_STORAGE_KEY, value); } catch { /* sem armazenamento */ }
+}
+
 function csrfToken(): string {
   const match = document.cookie.match(/(?:^|;\s*)pf_csrf=([^;]*)/);
   return match?.[1] ? decodeURIComponent(match[1]) : "";
@@ -1327,6 +1363,7 @@ async function call(action: string, args: unknown): Promise<unknown> {
       headers: {
         "content-type": "application/json",
         "x-csrf-token": csrfToken(),
+        ...(storedDeviceId() ? { "x-device-id": storedDeviceId() } : {}),
       },
       body: JSON.stringify({ action, args: finalArgs }),
       signal: controller.signal,
@@ -1340,6 +1377,7 @@ async function call(action: string, args: unknown): Promise<unknown> {
   }
   // O timer só desliga depois do corpo lido: travar no meio da
   // resposta também é timeout, não "algo deu errado".
+  storeDeviceId(res.headers.get("x-device-id"));
   const data = (await res.json().catch((e: unknown) => {
     if (e instanceof DOMException && e.name === "AbortError") {
       throw new Error("O servidor demorou demais para responder. Tente de novo.");
