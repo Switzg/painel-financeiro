@@ -8,9 +8,9 @@
  * texto foi apresentado. Este arquivo é puro (sem dependências)
  * para poder ser importado tanto pelo servidor quanto pela página. */
 
-export const PRIVACY_POLICY_VERSION = "1.3";
-export const COOKIES_POLICY_VERSION = "1.1";
-export const LEGAL_EFFECTIVE_DATE = "21 de dezembro de 2026";
+export const PRIVACY_POLICY_VERSION = "1.4";
+export const COOKIES_POLICY_VERSION = "1.2";
+export const LEGAL_EFFECTIVE_DATE = "22 de dezembro de 2026";
 
 export type LegalChange = {
   date: string;
@@ -27,6 +27,15 @@ export const LEGAL_CHANGELOG: LegalChange[] = [
     date: LEGAL_EFFECTIVE_DATE,
     privacyVersion: PRIVACY_POLICY_VERSION,
     cookiesVersion: COOKIES_POLICY_VERSION,
+    summary: [
+      "Aparelhos confiáveis: cada celular, PC e navegador que entra na conta ganha um identificador aleatório persistente (cookie essencial pf_device, com cópia no armazenamento local), guardado no servidor só como hash, com nome aproximado do aparelho e primeiro/último acesso. Entrar de aparelho conhecido não gera mais alerta de novo acesso; aparelho desconhecido gera o alerta uma vez e fica reconhecido. Você vê, renomeia e esquece aparelhos em Configurações da conta → Segurança; esquecer encerra as sessões dele. O identificador não é senha nem entra sozinho na conta.",
+      "A Política de Cookies subiu para a versão 1.2 por causa do cookie essencial pf_device e da cópia pf-device-id no armazenamento local.",
+    ],
+  },
+  {
+    date: "21 de dezembro de 2026",
+    privacyVersion: "1.3",
+    cookiesVersion: "1.1",
     summary: [
       "O backup criptografado no OneDrive do administrador passou a ser completo: além das finanças dele, o arquivo (que só abre com a senha de backup) guarda todas as contas e o conteúdo do site — dados financeiros de todas as contas, tickets, avisos, banners, imagens, planos/licenças e registros de segurança, incluindo hash de senha e segredo de 2FA ativo, para uma restauração recuperar o site inteiro. Sessões ativas, desafios temporários, tentativas de login e o token do OneDrive continuam fora do arquivo, e esse token agora fica criptografado também no banco de dados.",
       "A Política de Cookies não mudou (segue na versão 1.1): nenhum cookie ou armazenamento novo no seu aparelho.",
