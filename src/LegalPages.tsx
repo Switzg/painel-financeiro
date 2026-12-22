@@ -131,8 +131,9 @@ function PrivacyText() {
       <Section title="5. O que outros membros e visitantes veem">
         <Bullets items={[
           <>Cada conta enxerga <strong>somente os próprios dados financeiros</strong>. O administrador vê a lista de contas (nome, @, e-mail, plano, situação e quantidade de lançamentos), tickets, denúncias, estatísticas agregadas e o log de auditoria, para operar o site — ele não navega nos lançamentos financeiros das outras contas pelo painel.</>,
-          <>Perfil <strong>privado</strong> (padrão) não aparece para outros membros. Perfil <strong>público</strong> mostra nome, @, bio, links sociais, plano, selo e seguidores — nunca e-mail de login nem valores financeiros.</>,
-          <>A <strong>visão pública</strong> do painel nasce desligada. Se o administrador ligá-la, quem abrir o link sem login vê o painel dele em modo somente leitura (com a opção de mascarar os valores). Desligada, sem login ninguém vê dado algum.</>,
+          <>Perfil <strong>privado</strong> (padrão) não aparece para outros membros. Perfil <strong>público</strong> mostra nome, @, bio, links sociais, plano, selo e seguidores — nunca e-mail de login. Valores financeiros só aparecem com os gastos públicos ligados (abaixo).</>,
+          <>Os <strong>gastos públicos</strong> nascem desligados em cada conta. Se a pessoa marcar essa opção em Configurações da conta, o nome dela entra na página inicial e qualquer pessoa com o link vê o painel, lançamentos, caixinhas e ano em revista dela em modo somente leitura, com a opção de mascarar os valores (a máscara geral do administrador também pode escondê-los). Desmarcar tira a conta da página inicial na hora.</>,
+          <>A <strong>visão pública do site</strong> é a chave geral do administrador e nasce desligada: desligada, nenhum painel público aparece, mesmo de quem optou; ligada, aparecem só as contas que optaram.</>,
           <>Avisos e banners publicados aparecem para os membros; conteúdo suspenso some para os membros sem ser excluído.</>,
         ]} />
       </Section>

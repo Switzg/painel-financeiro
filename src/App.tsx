@@ -2,7 +2,7 @@ import { Suspense, createContext, lazy, useContext, useEffect, useId, useMemo, u
 import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDownRight, ArrowUpRight, Bell, CalendarClock, CalendarRange, Check, ChevronDown, ChevronLeft, ChevronRight, Cloud, Copy, CreditCard, Download, Eye, EyeOff, FileText, Gauge, Landmark, Lock, LogOut, Pencil, PiggyBank, Fingerprint, KeyRound, Layers, MonitorSmartphone, Plus, Receipt, Repeat, Search, Sparkles, Trophy, Zap, LayoutGrid, ShieldCheck, SlidersHorizontal, Target, Trash2, TrendingDown, TrendingUp, Upload, UserPlus, Users, Wallet, X, ArrowLeft, AtSign, BadgeCheck, BarChart3, Crown, ExternalLink, Flag, Image as ImageIcon, Megaphone, MoreHorizontal, Newspaper, Pause, Play, RefreshCw, Send, Star, Tag, Terminal, Ticket, Wrench, AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, Code2, Italic, Link2, List, ListOrdered, Quote, RemoveFormatting, Strikethrough, Underline, Undo2, Redo2, Highlighter, IndentDecrease, IndentIncrease, SeparatorHorizontal, Subscript, Superscript } from "lucide-react";
-import { api, type ApiResponse, type CaixinhaKind, type CardInvoiceOut, type PaymentMethod, type SubscriptionStatus, type SiteSettingsOut, type TicketOut, type TicketPriority } from "./api";
+import { api, type ApiResponse, type CaixinhaKind, type CardInvoiceOut, type PaymentMethod, type PublicProfileOut, type SubscriptionStatus, type SiteSettingsOut, type TicketOut, type TicketPriority } from "./api";
 import type { QuickEntryResult } from "./quickEntry";
 import { ErrorCard, ErrorScreen, isKnownPath } from "./ErrorPage";
 import { LegalFooter, legalPageFromPath } from "./LegalFooter";
@@ -61,8 +61,8 @@ export const FIELDS = {
 };
 
 type AuthUser = ApiResponse<typeof api, "getAuthState">["user"];
-/* Sessão pode estar vazia: visitante sem login vê o painel do
-   administrador em modo somente leitura e só entra ao tentar lançar,
+/* Sessão pode estar vazia: visitante sem login vê os painéis de
+   quem optou por gastos públicos, somente leitura, e só entra ao tentar lançar,
    editar, excluir ou exportar (requireLogin abre a tela de entrada). */
 type Session = {
   token: string;
@@ -577,6 +577,70 @@ function AdminHeader({ section, sub, onSection, onExit, userName, bell }: {
   );
 }
 
+/* Página inicial deslogada: quem optou por deixar os gastos
+   públicos. Clicar numa pessoa mostra o painel dela (somente
+   leitura) abaixo; sem clique, a seleção alterna sozinha entre
+   os perfis (ver Panel). Sem e-mail nem valores nesta lista. */
+function PublicProfilesStrip({ profiles, selectedId, onSelect }: {
+  profiles: PublicProfileOut[];
+  selectedId: number | null;
+  onSelect: (id: number) => void;
+}) {
+  return (
+    <section aria-label="Gastos públicos" className="mb-5">
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <h2 className="inline-flex items-center gap-2 text-lg font-black tracking-tight">
+          <Users size={19} className="text-[var(--brand)]" /> Gastos públicos
+        </h2>
+        <p className="text-sm font-semibold text-[var(--dim)]">
+          {profiles.length === 1
+            ? "1 pessoa deixou os gastos públicos. Toque para ver o painel dela."
+            : `${profiles.length} pessoas deixaram os gastos públicos. Toque numa pessoa para ver o painel dela.`}
+        </p>
+      </div>
+      <div className="mt-3 flex gap-3 overflow-x-auto pb-1" role="list">
+        {profiles.map((p) => {
+          const selected = p.id === selectedId;
+          const initials = p.name.trim().split(/\s+/).slice(0, 2)
+            .map((w) => w[0]?.toUpperCase() ?? "").join("") || "?";
+          return (
+            <button key={p.id} type="button" role="listitem"
+              onClick={() => onSelect(p.id)} aria-pressed={selected}
+              aria-label={`Ver gastos públicos de ${p.name}`}
+              className={`min-w-[13rem] max-w-[17rem] shrink-0 rounded-2xl border p-4 text-left transition ${
+                selected
+                  ? "border-[var(--accent)] bg-[var(--brand-soft)] shadow-[0_10px_24px_-14px_rgb(232_163_23/0.9)]"
+                  : "border-[var(--border)] bg-[var(--surface)] hover:border-[var(--brand)]"}`}>
+              <span className="flex items-center gap-3">
+                <span aria-hidden className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-[var(--brand)] text-sm font-black text-white">
+                  {initials}
+                </span>
+                <span className="min-w-0">
+                  <span className="flex items-center gap-1 truncate text-sm font-black">
+                    <span className="truncate">{p.name}</span>
+                    {p.verified && <BadgeCheck size={14} className="shrink-0 text-[var(--brand)]" aria-label="verificado" />}
+                  </span>
+                  <span className="block truncate text-xs font-semibold text-[var(--dim)]">
+                    {p.username ? `@${p.username}` : "membro do Meryw"}
+                    {p.role === "admin" ? " · administrador" : ""}
+                  </span>
+                </span>
+              </span>
+              {p.bio && (
+                <span className="mt-2 line-clamp-2 block text-xs font-semibold text-[var(--dim)]">{p.bio}</span>
+              )}
+              <span className="mt-3 inline-flex items-center gap-1 rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-[11px] font-extrabold text-[var(--dim)]">
+                <Eye size={12} aria-hidden />
+                {p.maskedValues ? "valores mascarados" : "somente leitura"}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean }) {
   const { token, user, logout, requireLogin, site } = useAuth();
   usePrivacy(); // re-renderiza a árvore quando o olho alterna (fmt lê a flag)
@@ -713,6 +777,32 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
   }, [adminViewRequested, user]);
 
   // Botão do cabeçalho: desktop abre o admin em segunda aba; celular, mesma aba.
+  /* Gastos públicos (deslogado): lista de quem optou, seleção que
+     alterna sozinha a cada 15 s até a pessoa clicar num perfil. */
+  const [publicSelectedId, setPublicSelectedId] = useState<number | null>(null);
+  const [publicManual, setPublicManual] = useState(false);
+  const publicProfiles = useQuery({
+    queryKey: ["public-profiles"],
+    queryFn: () => api.listPublicProfiles({}),
+    enabled: !user,
+  });
+  const profiles = publicProfiles.data?.profiles ?? [];
+  const publicUserId = !user
+    ? (profiles.some((p) => p.id === publicSelectedId)
+        ? publicSelectedId : profiles[0]?.id ?? null)
+    : null;
+  useEffect(() => {
+    if (user || publicManual || profiles.length < 2) return;
+    const timer = window.setInterval(() => {
+      setPublicSelectedId((current) => {
+        const idx = profiles.findIndex((p) => p.id === current);
+        return profiles[(idx + 1) % profiles.length]?.id ?? current;
+      });
+    }, 15_000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, publicManual, profiles.map((p) => p.id).join(",")]);
+
   const openAdmin = () => {
     if (window.matchMedia("(min-width: 640px)").matches) {
       window.open(`${window.location.pathname}?view=admin`, "_blank", "noopener");
@@ -722,9 +812,11 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
   };
 
   const dash = useQuery({
-    queryKey: ["dashboard", token ? "auth" : "publico", month],
-    queryFn: () => api.getDashboard(token ? { token, month } : { month }),
-    enabled: view !== "admin",
+    queryKey: ["dashboard", user ? "auth" : `publico-${publicUserId ?? "nenhum"}`, month],
+    queryFn: () => api.getDashboard(user
+      ? { token, month }
+      : { month, publicUserId: publicUserId ?? undefined }),
+    enabled: view !== "admin" && (Boolean(user) || publicUserId !== null),
   });
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["dashboard"] });
   const noticeTimerRef = useRef<number | null>(null);
@@ -844,7 +936,9 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
               <p className="truncate text-base font-black capitalize leading-tight tracking-tight sm:text-lg">{monthLabel(month)}</p>
               <p className="text-[11px] font-semibold text-[var(--dim)]">
                 {readOnly
-                  ? data?.ownerName ? `finanças de ${data.ownerName} · visualização pública` : "visualização pública · somente leitura"
+                  ? data?.ownerName
+                    ? `finanças de ${data.ownerName}${data.ownerUsername ? ` (@${data.ownerUsername})` : ""} · gastos públicos, somente leitura`
+                    : "gastos públicos · somente leitura"
                   : "suas finanças pessoais"}
               </p>
             </div>
@@ -894,6 +988,24 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
       )}
 
       <main className={`mx-auto w-full max-w-[88rem] px-3 pt-5 sm:px-6 sm:pb-12 ${isAdminView ? "pb-[calc(env(safe-area-inset-bottom)+2rem)]" : "pb-[calc(env(safe-area-inset-bottom)+7.5rem)]"}`}>
+        {!user && !isAdminView && profiles.length > 0 && (
+          <PublicProfilesStrip profiles={profiles} selectedId={publicUserId}
+            onSelect={(id) => { setPublicSelectedId(id); setPublicManual(true); }} />
+        )}
+        {!user && !isAdminView && publicProfiles.isSuccess && profiles.length === 0 && (
+          <section aria-label="Gastos públicos" className="card mb-5 p-5 text-center">
+            <Users size={22} className="mx-auto text-[var(--brand)]" aria-hidden />
+            <h2 className="mt-2 text-lg font-black tracking-tight">Ninguém deixou os gastos públicos ainda</h2>
+            <p className="mx-auto mt-1 max-w-md text-sm font-semibold text-[var(--dim)]">
+              Quando alguém marcar essa opção nas configurações da conta,
+              o painel público dela aparece aqui, somente leitura.
+            </p>
+            <button type="button" onClick={requireLogin}
+              className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-full bg-[var(--accent)] px-5 py-2 text-sm font-extrabold text-[var(--on-accent)]">
+              <Lock size={16} /> Entrar
+            </button>
+          </section>
+        )}
         {/* Abas principais: painel do mês e caixinhas guardadas no banco. */}
         {!isAdminView && (
         <nav aria-label="Seções do painel" className="mb-5 hidden w-max max-w-full gap-0 overflow-x-auto rounded-full border border-[var(--border)] bg-[var(--surface)] p-1 text-sm font-bold sm:flex">
@@ -921,12 +1033,13 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
           showNotice={showNotice} initialTicketId={adminTicketId} />}
         {view === "caixinhas" && (
           <Suspense fallback={<PanelSkeleton label="Carregando suas caixinhas" />}>
-            <CaixinhasPage showNotice={showNotice} />
+            <CaixinhasPage showNotice={showNotice} publicUserId={publicUserId} />
           </Suspense>
         )}
         {view === "ano" && (
           <Suspense fallback={<PanelSkeleton label="Montando a revista do ano" />}>
-            <YearReviewPage onPickMonth={(m) => { changeMonth(m); setView("painel"); }} />
+            <YearReviewPage publicUserId={publicUserId}
+              onPickMonth={(m) => { changeMonth(m); setView("painel"); }} />
           </Suspense>
         )}
         {(view === "painel" || view === "lancamentos" || view === "resumo") && dash.isPending && <PanelSkeleton label="Carregando seu painel" />}
@@ -7295,13 +7408,18 @@ function AccountSettingsModal({ onClose, showNotice }: {
   const [visibility, setVisibility] = useState<"publico" | "privado">(
     user?.profileVisibility ?? "privado");
   const [bio, setBio] = useState(user?.bio ?? "");
+  const [publicExpenses, setPublicExpenses] = useState(
+    user?.publicExpenses ?? false);
+  const [publicExpensesMask, setPublicExpensesMask] = useState(
+    user?.publicExpensesMaskValues ?? false);
   const [social, setSocial] = useState<Record<string, string>>(
     () => socialRecord((user as typeof user & ProfileExtras)?.socialLinks));
   const [error, setError] = useState("");
   const save = useMutation({
     mutationFn: () => apiX.updateProfile({
       token, name: name.trim(), username: username.trim(),
-      visibility, bio: bio.trim(),
+      visibility, bio: bio.trim(), publicExpenses,
+      publicExpensesMaskValues: publicExpensesMask,
       /* Todas as chaves vão (vazio = null apaga no servidor). */
       socialLinks: Object.fromEntries(
         SOCIAL_FIELDS.map((f) => [f.key, (social[f.key] ?? "").trim() || null])),
@@ -7310,7 +7428,11 @@ function AccountSettingsModal({ onClose, showNotice }: {
       setError("");
       queryClient.invalidateQueries({ queryKey: ["auth"] });
       queryClient.invalidateQueries({ queryKey: ["public-members"] });
-      showNotice("Perfil atualizado.");
+      queryClient.invalidateQueries({ queryKey: ["public-profiles"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      showNotice(publicExpenses
+        ? "Perfil atualizado. Seus gastos estão públicos (somente leitura)."
+        : "Perfil atualizado. Seus gastos continuam privados.");
     },
     onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível salvar."),
   });
@@ -7323,7 +7445,8 @@ function AccountSettingsModal({ onClose, showNotice }: {
           <h2 className="text-lg font-black tracking-tight">Perfil de membro</h2>
           <p className="mt-1 text-sm font-semibold text-[var(--dim)]">
             Nome e @nickname aparecem no seu perfil. Público: outros membros
-            logados veem nome, @, bio e plano — nunca e-mail nem finanças.
+            logados veem nome, @, bio e plano — nunca e-mail. Finanças só
+            aparecem se você ligar os gastos públicos abaixo.
           </p>
           <div className="mt-4 grid gap-3 sm:grid-cols-2">
             <label className={labelCls}>Nome
@@ -7348,6 +7471,60 @@ function AccountSettingsModal({ onClose, showNotice }: {
                 maxLength={160} placeholder="Uma linha sobre você" className={inputCls} />
             </label>
           </div>
+          <div className="mt-5 rounded-2xl border border-[var(--border)] p-4">
+            <p className="inline-flex items-center gap-2 text-sm font-black">
+              <Eye size={16} className="text-[var(--brand)]" /> Gastos públicos
+            </p>
+            <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
+              Desligado (padrão), ninguém vê suas finanças sem entrar na sua
+              conta. Ligado, seu nome entra na página inicial e qualquer
+              pessoa com o link vê seu painel, lançamentos, caixinhas e ano
+              em revista em modo somente leitura — sem e-mail e sem poder
+              alterar nada. Vale enquanto a visão pública do site estiver
+              ligada pelo administrador; você pode desligar aqui a qualquer
+              momento e some da página inicial na hora.
+            </p>
+            <label className="mt-3 flex w-full cursor-pointer items-center gap-3 rounded-xl bg-[var(--surface-alt)] px-4 py-3">
+              <input type="checkbox" checked={publicExpenses}
+                onChange={(e) => setPublicExpenses(e.target.checked)}
+                aria-label="Deixar meus gastos públicos"
+                className="h-5 w-5 shrink-0 accent-[#D97706]" />
+              <span className="min-w-0 flex-1 text-sm font-black">
+                {publicExpenses
+                  ? "Meus gastos estão públicos"
+                  : "Deixar meus gastos públicos"}
+                <span className="block text-xs font-semibold text-[var(--dim)]">
+                  {publicExpenses
+                    ? "Visitante sem login vê seu painel somente leitura."
+                    : "Só você vê suas finanças, como sempre."}
+                </span>
+              </span>
+            </label>
+            <label className={`mt-2 flex w-full items-center gap-3 rounded-xl bg-[var(--surface-alt)] px-4 py-3 ${publicExpenses ? "cursor-pointer" : "opacity-50"}`}>
+              <input type="checkbox" checked={publicExpensesMask}
+                disabled={!publicExpenses}
+                onChange={(e) => setPublicExpensesMask(e.target.checked)}
+                aria-label="Mascarar valores nos meus gastos públicos"
+                className="h-5 w-5 shrink-0 accent-[#D97706]" />
+              <span className="min-w-0 flex-1 text-sm font-black">
+                {publicExpensesMask
+                  ? "Valores mascarados para visitantes"
+                  : "Valores visíveis para visitantes"}
+                <span className="block text-xs font-semibold text-[var(--dim)]">
+                  {publicExpensesMask
+                    ? "Visitante vê •••; descrições e categorias continuam visíveis."
+                    : "Visitante vê os valores dos lançamentos e saldos."}
+                </span>
+              </span>
+            </label>
+            {publicExpenses && !publicExpensesMask && (
+              <p role="alert" className="mt-3 rounded-xl bg-[var(--surface-alt)] px-4 py-3 text-xs font-bold text-[var(--expense)]">
+                Atenção: com os valores visíveis, qualquer pessoa com o link
+                vê quanto você ganha, gasta e guarda. Se preferir, ligue a
+                máscara acima antes de salvar.
+              </p>
+            )}
+          </div>
           <div className="mt-5">
             <p className="text-sm font-black">Redes sociais</p>
             <p className="mt-0.5 text-xs font-semibold text-[var(--dim)]">
@@ -7368,7 +7545,7 @@ function AccountSettingsModal({ onClose, showNotice }: {
           )}
           <button type="button" disabled={save.isPending} onClick={() => save.mutate()}
             className="mt-4 rounded-full bg-[var(--accent)] px-5 py-2.5 text-sm font-extrabold text-[var(--on-accent)] disabled:opacity-60">
-            {save.isPending ? "Salvando…" : "Salvar perfil"}
+            {save.isPending ? "Salvando…" : "Salvar perfil e privacidade"}
           </button>
         </section>
         <NotificationPreferencesSection showNotice={showNotice} />
@@ -7766,6 +7943,7 @@ type ExtraApi = {
     token: string; name: string; username?: string;
     visibility: "publico" | "privado"; bio?: string;
     socialLinks?: Record<string, string | null>;
+    publicExpenses?: boolean; publicExpensesMaskValues?: boolean;
   }) => Promise<{ user: unknown }>;
 };
 const apiX = api as unknown as ExtraApi;
@@ -10789,9 +10967,13 @@ function AdminPanel({ section, sub, onSub, showNotice, initialTicketId = null }:
           <h2 className="text-lg font-black tracking-tight">Visão pública</h2>
         </div>
         <p className="mt-1 text-sm text-[var(--dim)]">
-          Desligada (padrão), ninguém vê nada sem login. Ligada, quem abre o
-          link sem entrar vê o painel somente leitura; com a máscara, o
-          visitante vê ••• no lugar dos valores. Logado, você vê tudo normal.
+          Chave geral do site. Desligada (padrão), ninguém vê nada sem
+          login, mesmo quem deixou os gastos públicos. Ligada, a página
+          inicial lista só as contas que optaram por gastos públicos
+          ({data.users.filter((u) => u.publicExpenses && !u.suspended).length}{" "}
+          agora) e o visitante vê o painel escolhido, somente leitura.
+          Cada conta decide a própria máscara; a máscara geral abaixo
+          esconde os valores de todos os painéis públicos.
         </p>
         <label className="mt-4 flex w-full max-w-full cursor-pointer items-center gap-3 rounded-xl bg-[var(--surface-alt)] px-4 py-3">
           <input type="checkbox" checked={data.publicViewEnabled}
@@ -10799,11 +10981,11 @@ function AdminPanel({ section, sub, onSub, showNotice, initialTicketId = null }:
             onChange={(e) => setPublicView.mutate(e.target.checked)}
             aria-label="Ligar a visão pública" className="h-5 w-5 shrink-0 accent-[#D97706]" />
           <span className="min-w-0 flex-1 break-words text-sm font-black">
-            {data.publicViewEnabled ? "Visão pública ligada" : "Visão pública desligada"}
+            {data.publicViewEnabled ? "Visão pública do site ligada" : "Visão pública do site desligada"}
             <span className="block text-xs font-semibold text-[var(--dim)]">
               {data.publicViewEnabled
-                ? "Visitante sem login vê o painel somente leitura."
-                : "Sem login, ninguém vê o painel. É o modo seguro."}
+                ? "Visitante sem login vê quem optou por gastos públicos."
+                : "Sem login, ninguém vê painel algum. É o modo seguro."}
             </span>
           </span>
         </label>
@@ -10813,11 +10995,11 @@ function AdminPanel({ section, sub, onSub, showNotice, initialTicketId = null }:
             onChange={(e) => setMask.mutate(e.target.checked)}
             aria-label="Mascarar valores na visão pública" className="h-5 w-5 shrink-0 accent-[#D97706]" />
           <span className="min-w-0 flex-1 break-words text-sm font-black">
-            {data.publicMaskValues ? "Valores mascarados para visitantes" : "Valores visíveis para visitantes"}
+            {data.publicMaskValues ? "Máscara geral ligada" : "Máscara geral desligada"}
             <span className="block text-xs font-semibold text-[var(--dim)]">
               {data.publicMaskValues
-                ? "Visitante vê •••; descrições e categorias continuam visíveis."
-                : "Visitante vê os valores, como sempre foi."}
+                ? "Todos os painéis públicos mostram •••, mesmo sem máscara própria."
+                : "Vale a máscara de cada conta que deixou os gastos públicos."}
             </span>
           </span>
         </label>

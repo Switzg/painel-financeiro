@@ -94,6 +94,10 @@ export type UserOut = {
   role: Role; subscriptionStatus: SubscriptionStatus;
   planId: number | null; planExpiresAt: string | null;
   profileVisibility: ProfileVisibility; bio: string | null;
+  /** Opt-in: gastos públicos na página inicial (somente leitura). */
+  publicExpenses: boolean;
+  /** Máscara própria: valores escondidos mesmo com gastos públicos. */
+  publicExpensesMaskValues: boolean;
   verified: boolean; socialLinks: SocialLinks;
   followersCount: number; followingCount: number;
   memberSince: string;
@@ -109,6 +113,12 @@ export type MemberProfileOut = {
   verified: boolean; socialLinks: SocialLinks;
   followersCount: number; followingCount: number;
   isFollowing: boolean;
+};
+/** Pessoa que optou por deixar os gastos públicos (página inicial). */
+export type PublicProfileOut = {
+  id: number; name: string; username: string | null; bio: string | null;
+  role: Role; verified: boolean; memberSince: string;
+  maskedValues: boolean;
 };
 export type SiteSettingsOut = {
   siteName: string; siteDescription: string; maintenanceMessage: string;
@@ -217,10 +227,12 @@ export type CardInvoiceOut = {
 export type DashboardOut = {
   /** true quando é a visualização pública (sem login), só leitura. */
   readOnly: boolean;
-  /** true quando o admin ligou a máscara de valores da visão pública. */
+  /** true quando os valores vêm mascarados (máscara geral ou da conta). */
   maskedValues?: boolean;
+  ownerId: number;
   /** Nome do dono do painel exibido (sem e-mail nem outros dados da conta). */
   ownerName: string;
+  ownerUsername: string | null;
   categories: CategoryOut[];
   transactions: TxOut[];
   summary: { receitas: number; despesas: number; saldo: number; count: number };
@@ -350,7 +362,9 @@ export type DashboardOut = {
 export type YearReviewOut = {
   readOnly: boolean;
   maskedValues?: boolean;
+  ownerId: number;
   ownerName: string;
+  ownerUsername: string | null;
   year: number;
   availableYears: number[];
   totals: {
@@ -604,8 +618,13 @@ export interface Actions {
   updateProfile: {
     args: { token: string; name: string; username?: string;
       visibility: ProfileVisibility; bio?: string;
-      socialLinks?: Partial<SocialLinks> };
+      socialLinks?: Partial<SocialLinks>;
+      publicExpenses?: boolean; publicExpensesMaskValues?: boolean };
     result: { user: UserOut };
+  };
+  listPublicProfiles: {
+    args: { token?: string };
+    result: { publicViewEnabled: boolean; profiles: PublicProfileOut[] };
   };
   listPublicMembers: {
     args: { token: string; query?: string };
@@ -717,6 +736,7 @@ export interface Actions {
         planId: number | null; planName: string | null;
         planExpiresAt: string | null;
         verified: boolean; socialLinks: SocialLinks;
+        publicExpenses: boolean; publicExpensesMaskValues: boolean;
         followersCount: number; followingCount: number;
       }[];
       registrationOpen: boolean;
@@ -980,8 +1000,14 @@ export interface Actions {
     };
     result: BackupRestoreOut & { fileName: string };
   };
-  getDashboard: { args: { token?: string; month: string }; result: DashboardOut };
-  getYearReview: { args: { token?: string; year: number }; result: YearReviewOut };
+  getDashboard: {
+    args: { token?: string; month: string; publicUserId?: number };
+    result: DashboardOut;
+  };
+  getYearReview: {
+    args: { token?: string; year: number; publicUserId?: number };
+    result: YearReviewOut;
+  };
   addTransaction: {
     args: {
       token: string; type: TxType; amountCents: number; date: string;
@@ -1058,11 +1084,13 @@ export interface Actions {
     };
   };
   listCaixinhas: {
-    args: { token?: string };
+    args: { token?: string; publicUserId?: number };
     result: {
       readOnly: boolean;
       maskedValues?: boolean;
+      ownerId: number;
       ownerName: string;
+      ownerUsername: string | null;
       caixinhas: CaixinhaOut[];
       cdi: CdiInfoOut;
       /** Totais estimados de hoje (com rendimento diário). */
