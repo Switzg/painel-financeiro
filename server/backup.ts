@@ -556,16 +556,26 @@ export async function setBackupPassword(
  * Em app_settings, marcadores internos de schema ficam fora e são
  * preservados na restauração. */
 
-type BackupColumn = { name: string; type: "int" | "real" | "text" | "blob"; nullable: boolean };
+type BackupColumn = {
+  name: string; type: "int" | "real" | "text" | "blob"; nullable: boolean;
+  // Coluna acrescentada depois: backup antigo pode não trazê-la;
+  // na restauração ela entra com o padrão seguro (0 = desligado).
+  optional?: boolean;
+};
 type BackupTable = { name: string; columns: BackupColumn[] };
 
 function spec(name: string, cols: string): BackupTable {
   return {
     name,
     columns: cols.trim().split(/\s+/).map((c) => {
-      const nullable = c.endsWith("?");
-      const [colName, type] = (nullable ? c.slice(0, -1) : c).split(":");
-      return { name: colName ?? "", type: type as BackupColumn["type"], nullable };
+      const optional = c.endsWith("~");
+      const core = optional ? c.slice(0, -1) : c;
+      const nullable = core.endsWith("?");
+      const [colName, type] = (nullable ? core.slice(0, -1) : core).split(":");
+      return {
+        name: colName ?? "", type: type as BackupColumn["type"], nullable,
+        ...(optional ? { optional: true } : {}),
+      };
     }),
   };
 }
@@ -580,7 +590,8 @@ const BACKUP_TABLES: BackupTable[] = [
     plan_id:int? plan_expires_at:int? totp_secret:text? totp_enabled:int
     totp_last_counter:int? totp_enabled_at:int? profile_visibility:text bio:text?
     verified:int social_links:text? legal_accepted_at:int?
-    privacy_policy_version:text? cookies_policy_version:text? created_at:int`),
+    privacy_policy_version:text? cookies_policy_version:text?
+    public_expenses:int~ public_expenses_mask_values:int~ created_at:int`),
   spec("app_settings", "key:text value:text"),
   spec("categories", `id:int user_id:int? type:text name:text color:text
     is_default:int sort:int created_at:int`),
@@ -651,7 +662,8 @@ const EPHEMERAL_TABLES = [
 /** Chaves internas de app_settings: fora do backup e preservadas
     na restauração (marcador de schema, migração antiga de cartões). */
 function isInternalSettingKey(key: string): boolean {
-  return key.startsWith("schema_ready_") || key === "cards_migrated_v1";
+  return key.startsWith("schema_ready_") || key === "cards_migrated_v1"
+    || key === "public_expenses_migrated_v18";
 }
 
 type BackupRow = Record<string, string | number | null>;
@@ -1181,12 +1193,16 @@ async function validatePayloadV2(
       }
       const raw = rawRow as Record<string, unknown>;
       const keys = Object.keys(raw);
-      if (keys.length !== colNames.size || keys.some((k) => !colNames.has(k))) {
+      const requiredCount = table.columns.filter((c) => !c.optional).length;
+      if (keys.length < requiredCount || keys.length > colNames.size
+        || keys.some((k) => !colNames.has(k))
+        || table.columns.some((c) => !c.optional && !(c.name in raw))) {
         throw invalidBackup();
       }
       const row: BackupRow = {};
       for (const col of table.columns) {
-        const value = raw[col.name];
+        // Backup antigo sem a coluna nova: padrão seguro (0).
+        const value = col.optional && !(col.name in raw) ? 0 : raw[col.name];
         if (value === null) {
           if (!col.nullable) throw invalidBackup();
           row[col.name] = null;
@@ -1281,6 +1297,9 @@ async function validatePayloadV2(
       || typeof user.email !== "string" || !user.email.includes("@")
       || typeof user.password_hash !== "string" || user.password_hash.length === 0
       || (user.totp_enabled !== 0 && user.totp_enabled !== 1)
+      || (user.public_expenses !== 0 && user.public_expenses !== 1)
+      || (user.public_expenses_mask_values !== 0
+        && user.public_expenses_mask_values !== 1)
       || (user.totp_enabled === 1 && !user.totp_secret)) {
       throw invalidBackup();
     }
@@ -1326,7 +1345,8 @@ async function restorePayloadV2(payloadRaw: unknown): Promise<RestoreResult> {
         // Configurações do site voltam as do arquivo; marcadores
         // internos do servidor atual ficam.
         sql: `DELETE FROM app_settings
-              WHERE key NOT LIKE 'schema_ready_%' AND key <> 'cards_migrated_v1'`,
+              WHERE key NOT LIKE 'schema_ready_%' AND key <> 'cards_migrated_v1'
+                AND key <> 'public_expenses_migrated_v18'`,
         args: [],
       },
     ];

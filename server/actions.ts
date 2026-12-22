@@ -16,9 +16,12 @@ import {
 // Ações do Meryw (antes Painel Financeiro) (mesma semântica da versão original):
 // - primeira conta registrada vira admin e assume lançamentos sem dono;
 // - limite padrão de 01 conta, registros fechados, admin libera;
-// - visualização pública somente leitura: sem login, getDashboard devolve
-//   os dados do administrador (primeira conta); lançar, editar, excluir,
-//   exportar e o painel admin continuam exigindo sessão válida;
+// - visualização pública somente leitura: cada conta pode optar por
+//   deixar os próprios gastos públicos (Configurações da conta);
+//   sem login, a página inicial lista quem optou e mostra o painel
+//   escolhido, somente leitura, se a chave geral do admin estiver
+//   ligada. Lançar, editar, excluir, exportar e o painel admin
+//   continuam exigindo sessão válida;
 // - logado, cada conta enxerga apenas os próprios dados;
 // - senhas com PBKDF2-HMAC-SHA256, sessões com token aleatório
 //   (no banco fica só o SHA-256 do token; o token viaja em cookie
@@ -176,6 +179,8 @@ type UserRow = {
   totpPendingSecret: string | null; totpPendingExpiresAt: number | null;
   totpLastCounter: number | null; totpEnabledAt: number | null;
   profileVisibility: "publico" | "privado"; bio: string | null;
+  // Opt-in de gastos públicos (schema v18) + máscara própria.
+  publicExpenses: boolean; publicExpensesMaskValues: boolean;
   verified: boolean; socialLinks: SocialLinks;
   legalAcceptedAt: number | null;
   privacyPolicyVersion: string | null;
@@ -225,6 +230,8 @@ function toUserRow(r: Record<string, unknown>): UserRow {
     totpEnabledAt: numOrNull(r.totp_enabled_at),
     profileVisibility: r.profile_visibility === "publico" ? "publico" : "privado",
     bio: r.bio ? String(r.bio) : null,
+    publicExpenses: bool(r.public_expenses),
+    publicExpensesMaskValues: bool(r.public_expenses_mask_values),
     verified: bool(r.verified),
     socialLinks: parseSocialLinks(r.social_links),
     legalAcceptedAt: numOrNull(r.legal_accepted_at),
@@ -865,8 +872,10 @@ function maskMoneyValues<T>(value: T): T {
   return value;
 }
 
-/* Visão pública: DESLIGADA por padrão (sem registro = desligada).
-   Só religa se o admin ligar explicitamente na seção Visão pública. */
+/* Visão pública do site: DESLIGADA por padrão (sem registro =
+   desligada). É a chave geral do admin: desligada, nenhum painel
+   público aparece, mesmo de quem optou por deixar os gastos
+   públicos; ligada, aparecem só as contas que optaram. */
 async function publicViewEnabled(): Promise<boolean> {
   const row = await queryOne(
     "SELECT value FROM app_settings WHERE key = 'public_view_enabled'", [],
@@ -1411,30 +1420,70 @@ async function requireStepUp(
   throw new Error(STEP_UP_REQUIRED_MESSAGE);
 }
 
-/* Dono do painel público: o administrador (primeira conta criada).
-   Visitante sem sessão enxerga os dados dele, somente leitura. */
-async function publicOwner(): Promise<UserRow | null> {
-  // Administrador primeiro; sem admin, a primeira conta. Uma consulta só.
-  return queryOne(
-    `SELECT * FROM users WHERE suspended = 0
-     ORDER BY (role = 'admin') DESC, id ASC LIMIT 1`,
+/* Painéis públicos: contas que optaram por deixar os gastos
+   públicos (public_expenses = 1), não suspensas. A chave geral do
+   admin (public_view_enabled) precisa estar ligada para qualquer
+   um aparecer; a máscara vale se a geral OU a da própria conta
+   estiver ligada — o visitante nunca vê valor que o dono ou o
+   admin mandaram mascarar. */
+async function publicExpensesUsers(): Promise<UserRow[]> {
+  if (!(await publicViewEnabled())) return [];
+  return query(
+    `SELECT * FROM users
+     WHERE public_expenses = 1 AND suspended = 0
+     ORDER BY (role = 'admin') DESC, name COLLATE NOCASE ASC, id ASC
+     LIMIT 100`,
     [], toUserRow,
   );
 }
 
-/* Leitura do painel: sessão válida vê a própria conta; sem sessão,
-   só vê o admin se a visão pública estiver ligada. Desligada (padrão),
-   nenhum dado sai: erro claro pedindo login. */
-async function resolveReadUser(sessionUser: UserRow | null): Promise<UserRow> {
-  if (sessionUser) return sessionUser;
-  if (!(await publicViewEnabled())) {
+type ReadTarget = {
+  user: UserRow;
+  /** true = painel de outra pessoa (ou visita sem login): só leitura. */
+  readOnly: boolean;
+  /** Máscara efetiva dos valores neste painel público. */
+  masked: boolean;
+};
+
+/* Leitura do painel:
+   - com publicUserId de outra conta: só se ela optou por gastos
+     públicos, não está suspensa e a chave geral está ligada
+     (vale logado ou não; é o clique no perfil da página inicial);
+   - sem publicUserId e com sessão: a própria conta;
+   - sem sessão e sem escolha: o primeiro painel público da lista
+     (admin primeiro, como era antes do opt-in por conta).
+   Fora disso, nenhum dado sai: erro claro pedindo login. */
+async function resolveReadUser(
+  sessionUser: UserRow | null,
+  publicUserId?: number,
+): Promise<ReadTarget> {
+  if (publicUserId !== undefined && publicUserId !== sessionUser?.id) {
+    if (!(await publicViewEnabled())) {
+      throw new Error("Este painel não está público.");
+    }
+    const owner = await queryOne(
+      `SELECT * FROM users
+       WHERE id = ? AND public_expenses = 1 AND suspended = 0`,
+      [publicUserId], toUserRow,
+    );
+    if (!owner) throw new Error("Este painel não está público.");
+    return {
+      user: owner, readOnly: true,
+      masked: owner.publicExpensesMaskValues || await publicMaskEnabled(),
+    };
+  }
+  if (sessionUser) {
+    return { user: sessionUser, readOnly: false, masked: false };
+  }
+  const owners = await publicExpensesUsers();
+  const owner = owners[0];
+  if (!owner) {
     throw new Error("Entre para ver o painel.");
   }
-  const owner = await publicOwner();
-  if (!owner) {
-    throw new Error("O painel ainda não foi configurado. Crie a conta do administrador para começar.");
-  }
-  return owner;
+  return {
+    user: owner, readOnly: true,
+    masked: owner.publicExpensesMaskValues || await publicMaskEnabled(),
+  };
 }
 
 /* Configuração de registros: por padrão só 01 conta (a do admin) e
@@ -1478,6 +1527,8 @@ async function toUserOut(u: UserRow) {
     planId: u.planId,
     planExpiresAt: u.planExpiresAt ? new Date(u.planExpiresAt).toISOString() : null,
     profileVisibility: u.profileVisibility, bio: u.bio,
+    publicExpenses: u.publicExpenses,
+    publicExpensesMaskValues: u.publicExpensesMaskValues,
     verified: u.verified, socialLinks: u.socialLinks,
     followersCount: counts.followersCount,
     followingCount: counts.followingCount,
@@ -3645,6 +3696,9 @@ export const actions: Record<string, Handler> = {
       visibility: z.enum(["publico", "privado"]),
       bio: z.string().trim().max(160).optional(),
       socialLinks: socialLinksField,
+      // Gastos públicos (opt-in da própria conta) e máscara própria.
+      publicExpenses: z.boolean().optional(),
+      publicExpensesMaskValues: z.boolean().optional(),
     }),
     async (args, ctx) => {
       const user = await requireUser(args.token);
@@ -3668,18 +3722,26 @@ export const actions: Record<string, Handler> = {
         throw new Error("Para deixar o perfil público, escolha um nickname (@).");
       }
       const socialLinks = validateSocialLinks(args.socialLinks, user.socialLinks);
+      const publicExpenses = args.publicExpenses ?? user.publicExpenses;
+      const publicExpensesMask = args.publicExpensesMaskValues
+        ?? user.publicExpensesMaskValues;
       try {
         await exec(
           `UPDATE users SET name = ?, username = ?, profile_visibility = ?,
-                  bio = ?, social_links = ? WHERE id = ?`,
+                  bio = ?, social_links = ?, public_expenses = ?,
+                  public_expenses_mask_values = ? WHERE id = ?`,
           [args.name, username, args.visibility, args.bio?.trim() || null,
-           JSON.stringify(socialLinks), user.id],
+           JSON.stringify(socialLinks), publicExpenses ? 1 : 0,
+           publicExpensesMask ? 1 : 0, user.id],
         );
       } catch {
         throw new Error("Esse nickname já está em uso. Escolha outro.");
       }
       await logAudit(user, "perfil_atualizado",
-        `visibilidade: ${args.visibility}${username ? ` · @${username}` : ""}`, ctx);
+        `visibilidade: ${args.visibility}${username ? ` · @${username}` : ""}`
+        + ` · gastos públicos: ${publicExpenses ? "sim" : "não"}`
+        + `${publicExpenses && publicExpensesMask ? " (valores mascarados)" : ""}`,
+        ctx);
       const fresh = await requireUser(args.token);
       return { user: await toUserOut(fresh) };
     },
@@ -3736,6 +3798,28 @@ export const actions: Record<string, Handler> = {
           followersCount, followingCount, isFollowing,
         }));
       return { members };
+    },
+  ),
+
+  /* Página inicial deslogada: quem optou por deixar os gastos
+     públicos. Sem e-mail, sem redes sociais, sem valores aqui —
+     só nome, @, bio e se os valores estão mascarados. Chave geral
+     desligada = lista vazia. */
+  listPublicProfiles: defineAction(
+    z.object({ token: z.string().max(200).optional() }),
+    async () => {
+      const [enabled, globalMask, owners] = await Promise.all([
+        publicViewEnabled(), publicMaskEnabled(), publicExpensesUsers(),
+      ]);
+      return {
+        publicViewEnabled: enabled,
+        profiles: owners.map((u) => ({
+          id: u.id, name: u.name, username: u.username, bio: u.bio,
+          role: u.role, verified: u.verified,
+          memberSince: new Date(u.createdAt).toISOString(),
+          maskedValues: u.publicExpensesMaskValues || globalMask,
+        })),
+      };
     },
   ),
 
@@ -4207,6 +4291,8 @@ export const actions: Record<string, Handler> = {
           planExpiresAt: u.planExpiresAt
             ? new Date(u.planExpiresAt).toISOString() : null,
           verified: u.verified, socialLinks: u.socialLinks,
+          publicExpenses: u.publicExpenses,
+          publicExpensesMaskValues: u.publicExpensesMaskValues,
           followersCount: followsByUser.get(u.id)?.followersCount ?? 0,
           followingCount: followsByUser.get(u.id)?.followingCount ?? 0,
         })),
@@ -5762,17 +5848,21 @@ export const actions: Record<string, Handler> = {
   ),
 
   /* ---------- Finanças ----------
-     Leitura pública: sem token (ou com token inválido/expirado), devolve
-     os dados do administrador em modo somente leitura. Com sessão
-     válida, devolve os dados da própria conta. Nenhum dado de outra
-     conta, e-mail, hash de senha ou token sai daqui. */
+     Leitura pública: sem token, devolve o painel público escolhido
+     (publicUserId de quem optou) ou o primeiro da lista, somente
+     leitura. Com sessão válida e sem escolha, devolve os dados da
+     própria conta. Conta que não optou nunca sai daqui, nem
+     e-mail, hash de senha ou token. */
 
   getDashboard: defineAction(
-    z.object({ token: z.string().max(200).optional(), month: monthField }),
+    z.object({
+      token: z.string().max(200).optional(), month: monthField,
+      publicUserId: z.number().int().positive().optional(),
+    }),
     async (args) => {
       const sessionUser = await userFromToken(args.token);
-      const user = await resolveReadUser(sessionUser);
-      const readOnly = !sessionUser;
+      const { user, readOnly, masked } =
+        await resolveReadUser(sessionUser, args.publicUserId);
       const { start, end } = monthRange(args.month);
       const prevMonth = shiftMonth(args.month, -1);
       const prevRange = monthRange(prevMonth);
@@ -6329,7 +6419,10 @@ export const actions: Record<string, Handler> = {
 
       return {
         readOnly,
+        maskedValues: masked,
+        ownerId: user.id,
         ownerName: user.name,
+        ownerUsername: user.username,
         categories: cats.map((c) => ({
           id: c.id, type: c.type, name: c.name, color: c.color, isDefault: c.isDefault,
           budgetCents: budgetByCat.get(c.id) ?? null,
@@ -6380,15 +6473,17 @@ export const actions: Record<string, Handler> = {
   /* Ano em revista: fechamento do ano escolhido (total ganho, gasto,
      investido, saldo, melhor/pior mês, categorias campeãs, maior
      despesa, médias mensais e o mês a mês). Leitura segue a
-     visualização pública: sem login, mostra o ano do administrador. */
+     visualização pública: sem login, mostra o ano do painel público escolhido. */
   getYearReview: defineAction(
     z.object({
       token: z.string().max(200).optional(),
       year: z.number().int().min(1970, "Ano inválido.").max(2100, "Ano inválido."),
+      publicUserId: z.number().int().positive().optional(),
     }),
     async (args) => {
       const sessionUser = await userFromToken(args.token);
-      const user = await resolveReadUser(sessionUser);
+      const { user, readOnly, masked } =
+        await resolveReadUser(sessionUser, args.publicUserId);
       const [cats, yearRows, yearList] = await Promise.all([
         query(
           "SELECT * FROM categories WHERE user_id = ? ORDER BY sort ASC, id ASC",
@@ -6476,8 +6571,11 @@ export const actions: Record<string, Handler> = {
         .sort((a, b) => b.amountCents - a.amountCents)[0];
 
       return {
-        readOnly: !sessionUser,
+        readOnly,
+        maskedValues: masked,
+        ownerId: user.id,
         ownerName: user.name,
+        ownerUsername: user.username,
         year: args.year,
         availableYears,
         totals,
@@ -7214,16 +7312,20 @@ export const actions: Record<string, Handler> = {
      Valores lançados à mão (bruto e líquido, como aparecem no banco),
      com rendimento diário ESTIMADO pelo CDI desde a última atualização
      (ver projectCaixinha). Leitura segue a visualização pública: sem
-     login, mostra as do administrador; criar, editar e excluir exigem
+     login, mostra as do painel público escolhido; criar, editar e excluir exigem
      sessão e só alcançam as caixinhas da própria conta. Os totais usam
      os valores estimados de hoje. Lançamento de Investimentos vinculado
      a uma caixinha ajusta o saldo dela (aporte soma, resgate subtrai). */
 
   listCaixinhas: defineAction(
-    z.object({ token: z.string().max(200).optional() }),
+    z.object({
+      token: z.string().max(200).optional(),
+      publicUserId: z.number().int().positive().optional(),
+    }),
     async (args) => {
       const sessionUser = await userFromToken(args.token);
-      const user = await resolveReadUser(sessionUser);
+      const { user, readOnly, masked } =
+        await resolveReadUser(sessionUser, args.publicUserId);
       const today = saoPauloDateKey(Date.now());
       /* Buscas independentes em paralelo (antes: caixinhas, depois
          CDI/IPCA no BCB, depois ritmo de aportes, depois saldo — cada
@@ -7321,8 +7423,11 @@ export const actions: Record<string, Handler> = {
         (balanceRows.find((r) => r.type === "receita")?.total ?? 0) -
         (balanceRows.find((r) => r.type === "despesa")?.total ?? 0);
       return {
-        readOnly: !sessionUser,
+        readOnly,
+        maskedValues: masked,
+        ownerId: user.id,
         ownerName: user.name,
+        ownerUsername: user.username,
         caixinhas,
         cdi: {
           dailyRatePercent: cdi.dailyRate * 100,
@@ -8810,20 +8915,16 @@ export async function runAction(
     }
   }
   const result = await handler(finalArgs as never, ctx);
-  // Máscara da visão pública (opção do admin, padrão desligada): o
-  // visitante recebe os valores zerados do servidor e a tela mostra
-  // •••. Logado, nada muda.
+  // Máscara do painel público: vale a geral do admin OU a da
+  // própria conta (resolveReadUser já decidiu e marcou o
+  // resultado). O visitante recebe os valores zerados do servidor
+  // e a tela mostra •••. No próprio painel logado, nada muda.
   if ((action === "getDashboard" || action === "getYearReview"
       || action === "listCaixinhas")
     && result && typeof result === "object"
     && (result as { readOnly?: unknown }).readOnly === true
-    && await publicMaskEnabled()) {
+    && (result as { maskedValues?: unknown }).maskedValues === true) {
     return { ...maskMoneyValues(result as Record<string, unknown>), maskedValues: true };
-  }
-  if (result && typeof result === "object"
-    && (action === "getDashboard" || action === "getYearReview"
-      || action === "listCaixinhas")) {
-    return { ...(result as Record<string, unknown>), maskedValues: false };
   }
   return result;
 }

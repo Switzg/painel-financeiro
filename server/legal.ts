@@ -8,7 +8,7 @@
  * texto foi apresentado. Este arquivo é puro (sem dependências)
  * para poder ser importado tanto pelo servidor quanto pela página. */
 
-export const PRIVACY_POLICY_VERSION = "1.5";
+export const PRIVACY_POLICY_VERSION = "1.6";
 export const COOKIES_POLICY_VERSION = "1.2";
 export const LEGAL_EFFECTIVE_DATE = "22 de dezembro de 2026";
 
@@ -26,6 +26,15 @@ export const LEGAL_CHANGELOG: LegalChange[] = [
   {
     date: LEGAL_EFFECTIVE_DATE,
     privacyVersion: PRIVACY_POLICY_VERSION,
+    cookiesVersion: COOKIES_POLICY_VERSION,
+    summary: [
+      "Gastos públicos por escolha da própria conta: em Configurações da conta, cada pessoa pode marcar se quer deixar os próprios gastos públicos. Quem marca entra na página inicial (nome, @ e bio) e qualquer pessoa com o link vê o painel dela somente leitura, com a opção de mascarar os valores; quem não marca continua privado e não aparece. A chave geral do administrador continua valendo: desligada, nenhum painel público aparece. Desmarcar tira a conta da página inicial na hora.",
+      "A Política de Cookies não mudou (segue na versão 1.2): nenhum cookie ou armazenamento novo no seu aparelho.",
+    ],
+  },
+  {
+    date: LEGAL_EFFECTIVE_DATE,
+    privacyVersion: "1.5",
     cookiesVersion: COOKIES_POLICY_VERSION,
     summary: [
       "Baixar e atualizar o aplicativo Android agora acontece pelo próprio site (/baixar-apk): quem busca o arquivo é o servidor, então seu aparelho não fala mais com o GitHub nessa hora e nenhum dado seu (nem o endereço IP) é enviado para lá. A verificação de atualização dentro do aplicativo também passou a perguntar a versão mais recente ao próprio site.",

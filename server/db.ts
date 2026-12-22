@@ -83,6 +83,12 @@ const SCHEMA_STATEMENTS = [
     -- Perfil de membro (schema v8) e selo/links sociais (schema v10).
     profile_visibility TEXT NOT NULL DEFAULT 'privado',
     bio TEXT,
+    -- Gastos públicos por opt-in da própria conta (schema v18):
+    -- nasce desligado; a máscara própria pode esconder os valores
+    -- mesmo com os gastos públicos. A chave geral do admin
+    -- (public_view_enabled) continua sendo o interruptor do site.
+    public_expenses INTEGER NOT NULL DEFAULT 0,
+    public_expenses_mask_values INTEGER NOT NULL DEFAULT 0,
     verified INTEGER NOT NULL DEFAULT 0,
     social_links TEXT,
     -- Aceite dos documentos legais no cadastro (schema v14): data e
@@ -611,6 +617,9 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: "users", column: "legal_accepted_at", definition: "INTEGER" },
   { table: "users", column: "privacy_policy_version", definition: "TEXT" },
   { table: "users", column: "cookies_policy_version", definition: "TEXT" },
+  // Gastos públicos por opt-in da conta (schema v18).
+  { table: "users", column: "public_expenses", definition: "INTEGER NOT NULL DEFAULT 0" },
+  { table: "users", column: "public_expenses_mask_values", definition: "INTEGER NOT NULL DEFAULT 0" },
 ];
 
 async function addMissingColumns() {
@@ -746,6 +755,20 @@ async function finishSchemaSetup() {
       // números legados são zerados uma vez para não inflar.
       "UPDATE news SET views = (SELECT count(*) FROM content_engagement e WHERE e.kind = 'news' AND e.item_id = news.id AND e.action = 'view')",
       "UPDATE banners SET views = (SELECT count(*) FROM content_engagement e WHERE e.kind = 'banner' AND e.item_id = banners.id AND e.action = 'view'), clicks = (SELECT count(*) FROM content_engagement e WHERE e.kind = 'banner' AND e.item_id = banners.id AND e.action = 'click')",
+      // Schema v18: quem já tinha a visão pública ligada (o admin,
+      // único dono possível até aqui) entra como opt-in para a
+      // página inicial não esvaziar na atualização. Uma vez só:
+      // o marcador impede religar se ele desligar depois.
+      `UPDATE users SET public_expenses = 1
+       WHERE id = (SELECT id FROM users WHERE role = 'admin' AND suspended = 0
+                   ORDER BY id ASC LIMIT 1)
+         AND EXISTS (SELECT 1 FROM app_settings
+                     WHERE key = 'public_view_enabled' AND value = '1')
+         AND NOT EXISTS (SELECT 1 FROM app_settings
+                         WHERE key = 'public_expenses_migrated_v18')`,
+      `INSERT INTO app_settings (key, value)
+       VALUES ('public_expenses_migrated_v18', '1')
+       ON CONFLICT(key) DO UPDATE SET value = '1'`,
       `INSERT INTO app_settings (key, value) VALUES ('${SCHEMA_MARKER}', '1')
        ON CONFLICT(key) DO UPDATE SET value = '1'`,
     ],
@@ -759,7 +782,7 @@ async function finishSchemaSetup() {
 // maior parte do atraso ao abrir o painel. Com o marcador, a instância
 // fria faz 1 consulta e segue. Ao mudar o schema, suba a versão do
 // marcador para a preparação completa rodar de novo uma vez.
-const SCHEMA_MARKER = "schema_ready_v17";
+const SCHEMA_MARKER = "schema_ready_v18";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {
