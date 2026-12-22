@@ -1,4 +1,5 @@
-import { db, ensureSchema } from "../server/db.js";
+import { db, ensureSchema, withDbTimeout } from "../server/db.js";
+import { createConcurrencyLimiter } from "../server/rateLimit.js";
 
 // GET /api/media?h=<sha256>: serve a cópia interna de uma imagem de
 // aviso/banner guardada no banco. O hash é o endereço (conteúdo
@@ -6,7 +7,26 @@ import { db, ensureSchema } from "../server/db.js";
 // que é conteúdo publicado para os membros (nada financeiro aqui).
 // Sem listagem nem enumeração possível (256 bits).
 
-type Req = { method?: string; url?: string };
+type Req = {
+  method?: string; url?: string;
+  headers?: Record<string, string | string[] | undefined>;
+};
+
+// Paralelismo da mídia pública: uma página com vários avisos/banners
+// pede várias imagens de uma vez (o navegador limita por host), então
+// o teto por IP é folgado; ele barra a rajada simultânea que tentaria
+// saturar instância/banco baixando blobs em paralelo. Por instância.
+const MAX_PARALLEL_PER_IP = 24;
+const concurrency = createConcurrencyLimiter(128);
+
+function clientIp(req: Req): string {
+  const forwarded = req.headers?.["x-forwarded-for"];
+  const first = (Array.isArray(forwarded) ? forwarded[0] : forwarded)
+    ?.split(",")[0]?.trim();
+  const real = req.headers?.["x-real-ip"];
+  const ip = first || (Array.isArray(real) ? real[0] : real) || "desconhecido";
+  return ip.slice(0, 64);
+}
 type Res = {
   status: (code: number) => Res;
   json: (body: unknown) => void;
@@ -14,7 +34,7 @@ type Res = {
   end: (body?: Uint8Array) => void;
 };
 
-export default async function handler(req: Req, res: Res) {
+async function handleRequest(req: Req, res: Res) {
   if (req.method !== "GET" && req.method !== "HEAD") {
     res.status(405).json({ error: "Método não permitido." });
     return;
@@ -26,11 +46,13 @@ export default async function handler(req: Req, res: Res) {
     return;
   }
   try {
-    await ensureSchema();
-    const result = await db().execute({
+    await withDbTimeout(ensureSchema(), 20_000);
+    // Blob de até 4 MB: timeout próprio para não pendurar a função
+    // se o banco travar no meio da leitura da imagem.
+    const result = await withDbTimeout(db().execute({
       sql: "SELECT content_type, bytes FROM media WHERE sha256 = ?",
       args: [hash],
-    });
+    }), 10_000);
     const row = result.rows[0] as unknown as
       Record<string, unknown> | undefined;
     if (!row) {
@@ -56,5 +78,21 @@ export default async function handler(req: Req, res: Res) {
   } catch (err) {
     console.error("[api/media] falhou:", err);
     res.status(500).json({ error: "Não foi possível carregar a imagem." });
+  }
+}
+
+export default async function handler(req: Req, res: Res) {
+  const release = concurrency.acquire([
+    { key: `ip:${clientIp(req)}`, limit: MAX_PARALLEL_PER_IP },
+  ]);
+  if (!release) {
+    res.setHeader("retry-after", "2");
+    res.status(429).json({ error: "Muitas imagens ao mesmo tempo. Tente de novo." });
+    return;
+  }
+  try {
+    await handleRequest(req, res);
+  } finally {
+    release();
   }
 }

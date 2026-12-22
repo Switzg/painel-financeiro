@@ -1,5 +1,6 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { runAction } from "../server/actions.js";
+import { createConcurrencyLimiter } from "../server/rateLimit.js";
 
 // Função serverless da Vercel: recebe POST /api com { action, args }
 // e responde { result } ou { error: "mensagem em pt-BR" }.
@@ -94,6 +95,17 @@ function safeEqual(a: string, b: string): boolean {
 // serverless pode ter várias, então é uma barreira contra flood,
 // somada aos limites persistentes de login/2FA/registro no banco.
 const hits = new Map<string, number[]>();
+
+// Limite de paralelismo (além do por minuto): requisições EM
+// ANDAMENTO ao mesmo tempo. A interface faz algumas chamadas em
+// paralelo ao abrir (auth, dashboard, avisos...), então os tetos têm
+// folga para uso normal; o que eles barram é a rajada simultânea
+// pesada de um mesmo IP/sessão saturando instância e banco. Excesso
+// recebe 429 imediato (sem fila). Por instância serverless, como o
+// limite por minuto acima.
+const MAX_PARALLEL_PER_IP = 12;
+const MAX_PARALLEL_PER_SESSION = 8;
+const concurrency = createConcurrencyLimiter(96);
 function rateLimited(ip: string): boolean {
   const now = Date.now();
   const list = (hits.get(ip) ?? []).filter((t) => now - t < 60_000);
@@ -103,7 +115,7 @@ function rateLimited(ip: string): boolean {
   return list.length > 240;
 }
 
-export default async function handler(req: Req, res: Res) {
+async function handleRequest(req: Req, res: Res) {
   res.setHeader("cache-control", "no-store");
   res.setHeader("x-content-type-options", "nosniff");
   if (rateLimited(clientIp(req))) {
@@ -221,5 +233,30 @@ export default async function handler(req: Req, res: Res) {
     res.status(isUserError ? 400 : 500).json({
       error: isUserError ? raw : "Algo deu errado. Tente de novo.",
     });
+  }
+}
+
+export default async function handler(req: Req, res: Res) {
+  const keys = [{ key: `ip:${clientIp(req)}`, limit: MAX_PARALLEL_PER_IP }];
+  const sessionToken = parseCookies(req)[SESSION_COOKIE];
+  if (sessionToken) {
+    // Só o hash entra no mapa em memória, nunca o token em si.
+    const sessionKey = createHash("sha256").update(sessionToken).digest("hex");
+    keys.push({ key: `sess:${sessionKey}`, limit: MAX_PARALLEL_PER_SESSION });
+  }
+  const release = concurrency.acquire(keys);
+  if (!release) {
+    res.setHeader("cache-control", "no-store");
+    res.setHeader("x-content-type-options", "nosniff");
+    res.setHeader("retry-after", "2");
+    res.status(429).json({
+      error: "Muitas requisições ao mesmo tempo. Aguarde alguns segundos e tente de novo.",
+    });
+    return;
+  }
+  try {
+    await handleRequest(req, res);
+  } finally {
+    release();
   }
 }
