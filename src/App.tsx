@@ -2941,10 +2941,51 @@ function CategoriesPanel({ categories, onChanged, showNotice }: {
 
 /* Verificação manual de atualização do app Android: consulta a última
    release do GitHub (apk-N, versionCode = N) e compara com a versão
-   instalada via plugin App do Capacitor, quando rodando dentro do
-   APK. Fora do app (navegador), só informa a versão mais recente.
+   instalada via plugin App do Capacitor. O item SÓ aparece dentro do
+   APK — no navegador (celular ou PC) ele nem é renderizado, pois não
+   faz sentido "verificar atualização do app" fora do app.
    A consulta só acontece ao tocar — nada é enviado automaticamente;
    o GitHub vê apenas o IP da requisição, como em qualquer acesso. */
+
+/* Detecção do app nativo (Capacitor): a ponte nativa é injetada pelo
+   APK antes da página carregar. Sinais, do mais confiável ao reserva:
+   isNativePlatform(), getPlatform() android/ios e o plugin App.
+   No navegador nenhum deles existe (getPlatform seria "web"). */
+type CapacitorBridge = {
+  isNativePlatform?: () => boolean;
+  getPlatform?: () => string;
+  Plugins?: { App?: { getInfo?: () => Promise<{ version?: string; build?: string }> } };
+};
+function capacitorBridge(): CapacitorBridge | undefined {
+  return (window as unknown as { Capacitor?: CapacitorBridge }).Capacitor;
+}
+function isNativeApp(): boolean {
+  const cap = capacitorBridge();
+  if (!cap) return false;
+  try {
+    if (cap.isNativePlatform?.()) return true;
+    const platform = cap.getPlatform?.();
+    if (platform === "android" || platform === "ios") return true;
+  } catch { /* ponte parcial: cai para o plugin */ }
+  return typeof cap.Plugins?.App?.getInfo === "function";
+}
+/* Começa oculto e confirma na montagem (com algumas retentativas
+   curtas, caso a ponte injete um instante depois): assim o item
+   nunca pisca no navegador e aparece sozinho dentro do APK. */
+function useIsNativeApp(): boolean {
+  const [native, setNative] = useState(false);
+  useEffect(() => {
+    if (isNativeApp()) { setNative(true); return; }
+    let tries = 0;
+    const timer = window.setInterval(() => {
+      tries += 1;
+      if (isNativeApp()) { setNative(true); window.clearInterval(timer); }
+      else if (tries >= 10) window.clearInterval(timer);
+    }, 300);
+    return () => window.clearInterval(timer);
+  }, []);
+  return native;
+}
 type AppUpdateState =
   | { kind: "idle" }
   | { kind: "checking" }
@@ -2952,13 +2993,15 @@ type AppUpdateState =
   | { kind: "done"; latest: number; downloadUrl: string | null; installed: number | null; installedName: string | null };
 
 function AppUpdateItem({ itemClass, hintClass }: { itemClass: string; hintClass: string }) {
+  const native = useIsNativeApp();
   const [state, setState] = useState<AppUpdateState>({ kind: "idle" });
+  if (!native) return null;
   const check = async () => {
     setState({ kind: "checking" });
     try {
       let installed: number | null = null;
       let installedName: string | null = null;
-      const cap = (window as unknown as { Capacitor?: { Plugins?: { App?: { getInfo?: () => Promise<{ version?: string; build?: string }> } } } }).Capacitor;
+      const cap = capacitorBridge();
       if (cap?.Plugins?.App?.getInfo) {
         try {
           const info = await cap.Plugins.App.getInfo();
@@ -2984,7 +3027,7 @@ function AppUpdateItem({ itemClass, hintClass }: { itemClass: string; hintClass:
     : state.kind === "error" ? `Não consegui verificar agora (${state.message}). Toque para tentar de novo.`
     : state.kind === "done"
       ? state.installed === null
-        ? `Versão mais recente do app: 1.${state.latest} (APK ${state.latest}). Você está no navegador; baixe o APK para instalar/atualizar.`
+        ? `Versão mais recente do app: 1.${state.latest} (APK ${state.latest}).`
         : state.latest > state.installed
           ? `Tem atualização: você está na 1.${state.installed} e a mais recente é a 1.${state.latest}. Baixe e instale por cima — seus dados ficam no servidor.`
           : `Você já está na versão mais recente do app (1.${state.installed}).`
