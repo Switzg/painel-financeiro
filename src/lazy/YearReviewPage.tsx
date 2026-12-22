@@ -10,13 +10,19 @@ import { Dropdown, MESES_CURTOS, PanelSkeleton, dateLabel, fmt, fmtShort, monthL
 
 /* ---------- Ano em revista, relatório imprimível e lançamento rápido ---------- */
 
-export function YearReviewPage({ onPickMonth }: { onPickMonth: (month: string) => void }) {
+export function YearReviewPage({ onPickMonth, publicUserId = null }: {
+  onPickMonth: (month: string) => void;
+  publicUserId?: number | null;
+}) {
   const { token, user } = useAuth();
   usePrivacy();
   const [year, setYear] = useState(() => new Date().getFullYear());
   const query = useQuery({
-    queryKey: ["year-review", user?.id ?? "publico", year],
-    queryFn: () => api.getYearReview(token ? { token, year } : { year }),
+    queryKey: ["year-review", user?.id ?? `publico-${publicUserId ?? "nenhum"}`, year],
+    queryFn: () => api.getYearReview(user
+      ? { token, year }
+      : { year, publicUserId: publicUserId ?? undefined }),
+    enabled: Boolean(user) || publicUserId !== null,
   });
   const data: YearReviewOut | undefined = query.data;
   const maxBar = Math.max(1, ...(data?.months.flatMap((m) => [m.receitas, m.despesas]) ?? [1]));
@@ -65,7 +71,7 @@ export function YearReviewPage({ onPickMonth }: { onPickMonth: (month: string) =
           </h2>
           <p className="text-sm text-[var(--dim)]">
             {data?.readOnly
-              ? `Fechamento do ano de ${data.ownerName} · visualização pública, somente leitura`
+              ? `Fechamento do ano de ${data.ownerName} · gastos públicos, somente leitura`
               : "O fechamento do seu ano: ganho, gasto, investido e os destaques."}
           </p>
         </div>

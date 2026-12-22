@@ -81,7 +81,11 @@ function updatedLabel(iso: string) {
 const fmtRate = (v: number, digits: number) =>
   `${v.toLocaleString("pt-BR", { minimumFractionDigits: digits, maximumFractionDigits: digits })}%`;
 
-export function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => void }) {
+export function CaixinhasPage({ showNotice, publicUserId = null }: {
+  showNotice: (msg: string) => void;
+  /** Painel público escolhido na página inicial (deslogado). */
+  publicUserId?: number | null;
+}) {
   const { token, user, requireLogin } = useAuth();
   usePrivacy(); // idem: valores somem/aparecem com o olho
   const readOnly = !user;
@@ -91,8 +95,11 @@ export function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => voi
   const [deleting, setDeleting] = useState<CaixinhaOut | null>(null);
 
   const query = useQuery({
-    queryKey: ["caixinhas", token ? "auth" : "publico"],
-    queryFn: () => api.listCaixinhas(token ? { token } : {}),
+    queryKey: ["caixinhas", user ? "auth" : `publico-${publicUserId ?? "nenhum"}`],
+    queryFn: () => api.listCaixinhas(user
+      ? { token }
+      : { publicUserId: publicUserId ?? undefined }),
+    enabled: Boolean(user) || publicUserId !== null,
   });
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["caixinhas"] });
@@ -113,7 +120,7 @@ export function CaixinhasPage({ showNotice }: { showNotice: (msg: string) => voi
           </h2>
           <p className="text-sm text-[var(--dim)]">
             {readOnly
-              ? "Dinheiro guardado nas caixinhas do banco, com rendimento diário estimado pelo CDI · visualização pública, somente leitura"
+              ? `Dinheiro guardado nas caixinhas de ${data?.ownerName ?? "quem deixou os gastos públicos"}, com rendimento diário estimado pelo CDI · somente leitura`
               : "Lance o bruto e o líquido de cada caixinha como aparecem no banco; o rendimento diário é estimado pelo CDI."}
           </p>
         </div>
