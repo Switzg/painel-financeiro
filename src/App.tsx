@@ -2939,13 +2939,15 @@ function CategoriesPanel({ categories, onChanged, showNotice }: {
    Permissões iguais às de antes — visitante que tenta escrever cai no
    login pelas mesmas funções openImport/openBulkDelete/openExport. */
 
-/* Verificação manual de atualização do app Android: consulta a última
-   release do GitHub (apk-N, versionCode = N) e compara com a versão
-   instalada via plugin App do Capacitor. O item SÓ aparece dentro do
-   APK — no navegador (celular ou PC) ele nem é renderizado, pois não
-   faz sentido "verificar atualização do app" fora do app.
-   A consulta só acontece ao tocar — nada é enviado automaticamente;
-   o GitHub vê apenas o IP da requisição, como em qualquer acesso. */
+/* App Android conforme o contexto: dentro do APK, "Verificar
+   atualização do app" consulta a última release do GitHub (apk-N,
+   versionCode = N) e compara com a versão instalada via plugin App
+   do Capacitor. Fora do APK, só o navegador de um celular Android
+   mostra "Baixar o aplicativo (APK)", ligando direto para o arquivo
+   da release mais recente; no PC (e em outros aparelhos) nenhum dos
+   dois itens aparece. A consulta/download só acontece ao tocar —
+   nada é enviado automaticamente; o GitHub vê apenas o IP da
+   requisição, como em qualquer acesso. */
 
 /* Detecção do app nativo (Capacitor): a ponte nativa é injetada pelo
    APK antes da página carregar. Sinais, do mais confiável ao reserva:
@@ -2969,11 +2971,25 @@ function isNativeApp(): boolean {
   } catch { /* ponte parcial: cai para o plugin */ }
   return typeof cap.Plugins?.App?.getInfo === "function";
 }
-/* Começa oculto e confirma na montagem (com algumas retentativas
-   curtas, caso a ponte injete um instante depois): assim o item
-   nunca pisca no navegador e aparece sozinho dentro do APK. */
+/* Navegador de celular Android (fora do APK): userAgentData quando
+   existe (platform + mobile); senão, o user agent clássico precisa
+   dizer Android E Mobile — assim PC, tablet e iPhone ficam fora. */
+function isAndroidMobileBrowser(): boolean {
+  const uaData = (navigator as Navigator & {
+    userAgentData?: { mobile?: boolean; platform?: string };
+  }).userAgentData;
+  if (uaData?.platform && typeof uaData.mobile === "boolean") {
+    return /^android$/i.test(uaData.platform) && uaData.mobile;
+  }
+  const ua = navigator.userAgent ?? "";
+  return /Android/i.test(ua) && /Mobile/i.test(ua);
+}
+/* Confirma na montagem (com algumas retentativas curtas, caso a
+   ponte injete um instante depois). O estado inicial já lê a ponte:
+   dentro do APK o item certo aparece de cara, sem piscar o download;
+   no navegador, quem decide é isAndroidMobileBrowser(). */
 function useIsNativeApp(): boolean {
-  const [native, setNative] = useState(false);
+  const [native, setNative] = useState(() => isNativeApp());
   useEffect(() => {
     if (isNativeApp()) { setNative(true); return; }
     let tries = 0;
@@ -2995,7 +3011,16 @@ type AppUpdateState =
 function AppUpdateItem({ itemClass, hintClass }: { itemClass: string; hintClass: string }) {
   const native = useIsNativeApp();
   const [state, setState] = useState<AppUpdateState>({ kind: "idle" });
-  if (!native) return null;
+  if (!native) {
+    if (!isAndroidMobileBrowser()) return null;
+    return (
+      <a href="https://github.com/Switzg/painel-financeiro/releases/latest/download/meryw.apk"
+        className={itemClass}>
+        <Download size={18} className="shrink-0 text-[var(--brand)]" />
+        <span>Baixar o aplicativo (APK)<span className={hintClass}>Última versão publicada; depois abra o arquivo e confirme a instalação</span></span>
+      </a>
+    );
+  }
   const check = async () => {
     setState({ kind: "checking" });
     try {
