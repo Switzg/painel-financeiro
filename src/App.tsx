@@ -8730,7 +8730,7 @@ function BannersStrip() {
   }, [banners.length, dismissed]);
   if (dismissed || !current) return null;
   const href = safeHttpUrl(current.linkUrl);
-  const image = safeHttpUrl(current.imageUrl);
+  const image = safeImageUrl(current.imageUrl);
   const trackClick = () => {
     void apiX.bannerTrack({ token, id: current.id, kind: "click" }).catch(() => undefined);
   };
@@ -8740,8 +8740,12 @@ function BannersStrip() {
         <SafeImage src={image} alt=""
           className="absolute inset-0 h-full w-full object-cover" />
       )}
-      <span className="absolute inset-0 bg-gradient-to-r from-[#0e2a47]/95 via-[#0e2a47]/80 to-[#0e2a47]/35" aria-hidden />
-      <span className="relative block min-w-0 px-4 py-4 pr-12 text-white sm:px-5">
+      {image ? (
+        <span className="absolute inset-0 bg-gradient-to-r from-[#0e2a47]/95 via-[#0e2a47]/60 via-40% to-transparent to-75%" aria-hidden />
+      ) : (
+        <span className="absolute inset-0 bg-[#0e2a47]" aria-hidden />
+      )}
+      <span className="relative block min-w-0 max-w-[85%] px-4 py-4 pr-12 text-white sm:max-w-[62%] sm:px-5">
         <span className="block break-words text-base font-black tracking-tight sm:text-lg">
           {current.title}
         </span>
@@ -9671,10 +9675,15 @@ type LibraryImageOut = {
 const MEDIA_PURPOSE_LABEL: Record<MediaPurpose, string> = {
   banner: "Banner", aviso: "Aviso", geral: "Geral",
 };
+const MEDIA_PURPOSE_SIZE: Record<MediaPurpose, string> = {
+  banner: "1600 × 200 px (8:1)",
+  aviso: "1200 × 400 px (3:1)",
+  geral: "sem medida fixa — conforme o uso",
+};
 const MEDIA_PURPOSE_OPTIONS = [
-  { value: "banner", label: "Banner" },
-  { value: "aviso", label: "Aviso" },
-  { value: "geral", label: "Geral" },
+  { value: "banner", label: "Banner — 1600 × 200 px (8:1)" },
+  { value: "aviso", label: "Aviso — 1200 × 400 px (3:1)" },
+  { value: "geral", label: "Geral — sem medida fixa" },
 ];
 
 function formatBytes(n: number): string {
@@ -9758,7 +9767,8 @@ function ImageLibraryButtons({ purpose, onPick, onError }: {
     }
   };
   return (
-    <div className="mt-2 flex flex-wrap gap-2">
+    <div className="mt-2">
+    <div className="flex flex-wrap gap-2">
       <button type="button" className={X_GHOST} onClick={() => setPickerOpen(true)}>
         <ImageIcon size={14} aria-hidden /> Escolher da biblioteca
       </button>
@@ -9776,6 +9786,12 @@ function ImageLibraryButtons({ purpose, onPick, onError }: {
           onPick={(url) => { onPick(url); setPickerOpen(false); }} />
       )}
     </div>
+    <p className="mt-1.5 text-xs font-semibold text-[var(--dim)]">
+      Medida ideal para {MEDIA_PURPOSE_LABEL[purpose].toLowerCase()}:{" "}
+      <strong>{MEDIA_PURPOSE_SIZE[purpose]}</strong>. Outra medida também
+      funciona — a imagem é cortada para preencher o espaço.
+    </p>
+    </div>
   );
 }
 
@@ -9792,6 +9808,12 @@ function ImagePickerModal({ purpose, onClose, onPick }: {
     && img.name.toLowerCase().includes(search.trim().toLowerCase()));
   return (
     <Modal title="Escolher imagem da biblioteca" onClose={onClose} wide>
+      <p className="mb-3 text-xs font-semibold text-[var(--dim)]">
+        Medida ideal para {MEDIA_PURPOSE_LABEL[purpose].toLowerCase()}:{" "}
+        <strong>{MEDIA_PURPOSE_SIZE[purpose]}</strong>
+        {purpose === "banner" ? " · aviso: 1200 × 400 px (3:1)" : " · banner: 1600 × 200 px (8:1)"}
+        {" "}· geral: sem medida fixa, conforme o uso.
+      </p>
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex gap-1.5" role="group" aria-label="Filtrar imagens">
           {([["uso", `Para ${MEDIA_PURPOSE_LABEL[purpose].toLowerCase()}`],
@@ -9971,12 +9993,17 @@ function AdminImageLibrarySection({ showNotice }: { showNotice: (m: string) => v
         daqui — sem depender
         de link de outro site. Imagem em uso não pode ser excluída.
       </p>
+      <p className="mt-2 flex flex-wrap gap-1.5 text-xs font-extrabold">
+        <span className="rounded-full bg-[var(--surface-alt)] px-2.5 py-1">Banner: 1600 × 200 px (8:1)</span>
+        <span className="rounded-full bg-[var(--surface-alt)] px-2.5 py-1">Aviso: 1200 × 400 px (3:1)</span>
+        <span className="rounded-full bg-[var(--surface-alt)] px-2.5 py-1">Geral: sem medida fixa — conforme o uso</span>
+      </p>
       {error && <p role="alert" className="mt-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
 
       <form className="mt-4 rounded-2xl bg-[var(--surface-alt)] p-4"
         onSubmit={(e) => { e.preventDefault(); void submitUpload(); }}>
         <p className="text-sm font-black">Enviar imagem do aparelho</p>
-        <div className="mt-3 grid items-end gap-3 sm:grid-cols-[auto_1fr_12rem_auto]">
+        <div className="mt-3 grid items-end gap-3 sm:grid-cols-[auto_1fr_16rem_auto]">
           <button type="button" onClick={() => fileRef.current?.click()}
             className="grid h-20 w-32 shrink-0 place-items-center overflow-hidden rounded-2xl border border-dashed border-[var(--border)] bg-[var(--bg)] text-[var(--dim)] transition-colors hover:border-[var(--brand)] hover:text-[var(--brand)]"
             aria-label="Escolher imagem do aparelho">
@@ -10007,7 +10034,9 @@ function AdminImageLibrarySection({ showNotice }: { showNotice: (m: string) => v
         </div>
         <p className="mt-2 text-xs font-semibold text-[var(--dim)]">
           JPG, PNG, WebP ou GIF. Foto grande é reduzida automaticamente
-          neste aparelho antes de enviar.
+          neste aparelho antes de enviar. Medida ideal do uso escolhido
+          ({MEDIA_PURPOSE_LABEL[uploadPurpose]}):{" "}
+          <strong>{MEDIA_PURPOSE_SIZE[uploadPurpose]}</strong>.
         </p>
       </form>
 
