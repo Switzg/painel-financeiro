@@ -1754,6 +1754,7 @@ function CardsCard({ data, onChanged, showNotice }: {
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<CardInvoiceOut | null>(null);
   const [deleting, setDeleting] = useState<CardInvoiceOut | null>(null);
+  const [paying, setPaying] = useState<CardInvoiceOut | null>(null);
 
   const remove = useMutation({
     mutationFn: (id: number) => api.deleteCard({ token, id }),
@@ -1820,11 +1821,24 @@ function CardsCard({ data, onChanged, showNotice }: {
           </p>
           <p className="num mt-1 break-words text-[clamp(1.45rem,8vw,2rem)] font-semibold leading-none tracking-tight">{fmt(inv.approxPayableCents)}</p>
           <p className="mt-1.5 text-xs font-semibold text-[var(--dim)]">
-            {inv.payableClosed ? "fatura fechada" : "fatura atual"} {fmt(inv.payableTotalCents)}
+            {inv.payableKey === "anterior" ? "fatura fechada"
+              : inv.payableKey === "proxima" ? "próxima fatura" : "fatura atual"}{" "}
+            {fmt(inv.payableRemainingCents)}
             {inv.pendingPreviousCents > 0
               ? ` + parcelas anteriores ${fmt(inv.pendingPreviousCents)}` : ""}
+            {inv.payablePaidCents > 0
+              ? ` · já pago ${fmt(inv.payablePaidCents)} de ${fmt(inv.payableTotalCents)}` : ""}
             {` · ${inv.payableCount} compra${inv.payableCount === 1 ? "" : "s"} no crédito`}
           </p>
+          {inv.lastPayment && (
+            <p className="mt-1 text-xs font-semibold text-[var(--income)]">
+              Último pagamento: {fmt(inv.lastPayment.amountCents)} em{" "}
+              {dateKeyLabel(inv.lastPayment.paidDate)}
+              {inv.lastPayment.sourceMethod
+                ? ` · ${inv.lastPayment.sourceMethod}${inv.lastPayment.sourceLabel ? ` · ${inv.lastPayment.sourceLabel}` : ""}`
+                : ""}
+            </p>
+          )}
           <dl className="mt-3 space-y-1.5 border-t border-[var(--border)] pt-3 text-sm">
             <div className="flex items-baseline justify-between gap-2">
               <dt className="font-semibold text-[var(--dim)]">Vence</dt>
@@ -1838,7 +1852,12 @@ function CardsCard({ data, onChanged, showNotice }: {
             <div className="flex items-baseline justify-between gap-2">
               <dt className="font-semibold text-[var(--dim)]">Fatura atual</dt>
               <dd className="num text-right font-bold">
-                {fmt(inv.cycleTotalCents)}
+                {fmt(inv.cycleRemainingCents)}
+                {inv.cyclePaidCents > 0 && (
+                  <span className="block text-[11px] font-semibold text-[var(--income)]">
+                    já pago {fmt(inv.cyclePaidCents)} de {fmt(inv.cycleTotalCents)}
+                  </span>
+                )}
                 <span className="block text-[11px] font-semibold text-[var(--dim)]">
                   fecha {dateKeyLabel(inv.closingDate)}
                   {inv.daysToClose === 0 ? " (hoje)" : ` (em ${inv.daysToClose} ${inv.daysToClose === 1 ? "dia" : "dias"})`}
@@ -1865,7 +1884,13 @@ function CardsCard({ data, onChanged, showNotice }: {
               </div>
             )}
           </dl>
-          {inv.nearClosing && inv.cycleTotalCents > 0 && (
+          {user && inv.approxPayableCents > 0 && (
+            <button type="button" onClick={() => setPaying(inv)}
+              className="mt-3 w-full rounded-full bg-[var(--accent)] py-2.5 text-sm font-extrabold text-[var(--on-accent)]">
+              Pagar fatura · {fmt(inv.approxPayableCents)}
+            </button>
+          )}
+          {inv.nearClosing && inv.cycleRemainingCents > 0 && (
             <p className="mt-3 rounded-xl bg-[var(--closing-soft)] px-3 py-2 text-xs font-extrabold text-[var(--closing)]">
               A fatura {inv.name} está perto de fechar — {inv.closingDayNextInvoice ? "compras no dia do fechamento já vão para a próxima" : "compras de agora já caem nela"}
               {inv.daysToClose > 0
@@ -1875,6 +1900,10 @@ function CardsCard({ data, onChanged, showNotice }: {
         </article>
       ))}
 
+      {paying && (
+        <PayInvoiceModal inv={paying} onClose={() => setPaying(null)}
+          onPaid={(msg) => { setPaying(null); onChanged(); showNotice(msg); }} />
+      )}
       {formOpen && (
         <CardFormModal editing={editing} onClose={() => setFormOpen(false)}
           onSaved={(msg) => { setFormOpen(false); onChanged(); showNotice(msg); }} />
@@ -1899,6 +1928,109 @@ function CardsCard({ data, onChanged, showNotice }: {
         </Modal>
       )}
     </section>
+  );
+}
+
+/* Pagar fatura: confirma valor, data e conta de origem. Não cria
+   lançamento novo (as compras já são despesa desde a compra); o
+   pagamento zera o ciclo e a fatura do mês seguinte assume. Valor
+   menor que o restante é pagamento parcial. */
+function PayInvoiceModal({ inv, onClose, onPaid }: {
+  inv: CardInvoiceOut; onClose: () => void; onPaid: (msg: string) => void;
+}) {
+  const { token } = useAuth();
+  const [amount, setAmount] = useState(centsToInput(inv.approxPayableCents));
+  const [paidDate, setPaidDate] = useState(todayStr());
+  const [sourceMethod, setSourceMethod] = useState<PaymentMethod | "">("Pix");
+  const [sourceLabel, setSourceLabel] = useState("");
+  const [error, setError] = useState("");
+
+  const pay = useMutation({
+    mutationFn: () => api.payCardInvoice({
+      token, cardId: inv.id,
+      amountCents: parseAmountToCents(amount) ?? 0,
+      paidDate,
+      sourceMethod: sourceMethod || null,
+      sourceLabel: sourceLabel.trim() || null,
+    }),
+    onSuccess: (r) => onPaid(r.settled
+      ? `Fatura ${inv.name} paga — zerada. A do mês seguinte já é a próxima a pagar.`
+      : `Pagamento registrado na fatura ${inv.name}. Restam ${fmt(r.remainingCents)}.`),
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível registrar o pagamento."),
+  });
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const cents = parseAmountToCents(amount);
+    if (cents === null) { setError("Informe o valor pago, por exemplo 850,00."); return; }
+    if (cents > inv.approxPayableCents) {
+      setError(`O valor passa do restante da fatura (${fmt(inv.approxPayableCents)}).`);
+      return;
+    }
+    if (!paidDate) { setError("Informe a data do pagamento."); return; }
+    if (paidDate > todayStr()) { setError("A data do pagamento não pode ser no futuro."); return; }
+    setError("");
+    pay.mutate();
+  };
+  const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--brand)]";
+  const labelCls = "block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]";
+  const cycleLabel = inv.payableKey === "anterior" ? "fatura fechada"
+    : inv.payableKey === "proxima" ? "próxima fatura" : "fatura atual";
+
+  return (
+    <Modal title={`Pagar fatura ${inv.name}`} onClose={onClose}>
+      <form onSubmit={submit} className="space-y-3">
+        <p className="rounded-xl bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-semibold text-[var(--dim)]">
+          {cycleLabel} de {dateKeyLabel(inv.payableCycleStart)} a{" "}
+          {dateKeyLabel(inv.payableCycleEnd)}, vence {dateKeyLabel(inv.payableDueDate)}.
+          Restante: <strong className="text-[var(--text)]">{fmt(inv.approxPayableCents)}</strong>
+          {inv.pendingPreviousCents > 0
+            ? ` (inclui parcelas anteriores de ${fmt(inv.pendingPreviousCents)})` : ""}.
+          Pagando tudo, ela zera e a fatura do mês seguinte assume.
+          Nenhum lançamento novo é criado — as compras já estão contadas.
+        </p>
+        <div className="grid grid-cols-2 gap-3">
+          <label className={labelCls}>
+            Valor pago (R$)
+            <input aria-label="Valor pago da fatura" inputMode="decimal" value={amount}
+              onChange={(e) => setAmount(e.target.value)} className={`${inputCls} num`} />
+          </label>
+          <label className={labelCls}>
+            Data do pagamento
+            <input aria-label="Data do pagamento da fatura" type="date" value={paidDate}
+              max={todayStr()} onChange={(e) => setPaidDate(e.target.value)}
+              className={`${inputCls} num`} />
+          </label>
+        </div>
+        <div>
+          <span className={labelCls}>Conta de origem</span>
+          <div className="mt-1 grid grid-cols-2 gap-3">
+            <Dropdown ariaLabel="Forma de pagamento da fatura" value={sourceMethod}
+              onChange={(v) => setSourceMethod(v as PaymentMethod | "")}
+              options={[
+                { value: "", label: "Não informar" },
+                ...PAYMENT_METHODS
+                  .filter((m) => m !== "Cartão de Crédito")
+                  .map((m) => ({ value: m, label: m })),
+              ]} />
+            <input aria-label="Conta de origem do pagamento" maxLength={60}
+              value={sourceLabel} onChange={(e) => setSourceLabel(e.target.value)}
+              placeholder="Ex.: Itaú, Nubank…" className={`${inputCls} mt-0`} />
+          </div>
+        </div>
+        {error && <p role="alert" className="text-xs font-bold text-[var(--expense)]">{error}</p>}
+        <div className="flex gap-2">
+          <button type="submit" disabled={pay.isPending}
+            className="flex-1 rounded-full bg-[var(--accent)] py-2.5 text-sm font-extrabold text-[var(--on-accent)] disabled:opacity-60">
+            {pay.isPending ? "Registrando…" : "Confirmar pagamento"}
+          </button>
+          <button type="button" onClick={onClose}
+            className="rounded-full border border-[var(--border)] px-4 py-2.5 text-sm font-bold">
+            Cancelar
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 
