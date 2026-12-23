@@ -604,6 +604,11 @@ const BACKUP_TABLES: BackupTable[] = [
     closing_day_next_invoice:int created_at:int updated_at:int`),
   spec("card_configs", `user_id:int closing_day:int due_day:int limit_cents:int?
     created_at:int updated_at:int`),
+  // Pagamentos de fatura (schema v22), depois dos cartões.
+  spec("card_invoice_payments", `id:int user_id:int card_id:int
+    cycle_start:text cycle_end:text due_date:text amount_cents:int
+    paid_date:text source_method:text? source_label:text?
+    created_at:int`),
   // Modo viagem (schema v21) antes dos lançamentos que a referenciam.
   spec("trips", `id:int user_id:int name:text destination:text?
     budget_cents:int? start_date:text? end_date:text?
@@ -1128,6 +1133,7 @@ const BACKUP_REFS: Record<string, Record<string, string>> = {
   budgets: { category_id: "categories" },
   caixinhas: { user_id: "users" },
   cards: { user_id: "users" },
+  card_invoice_payments: { user_id: "users", card_id: "cards" },
   card_configs: { user_id: "users" },
   trips: { user_id: "users" },
   transactions: { user_id: "users", category_id: "categories", caixinha_id: "caixinhas", trip_id: "trips" },
@@ -1199,7 +1205,8 @@ async function validatePayloadV2(
       // viagens, divisões, assinaturas dispensadas): tabela ausente
       // vale como vazia, para backup antigo continuar restaurando.
       ?? (["trusted_devices", "trips", "split_requests",
-        "subscription_dismissals"].includes(table.name) ? [] : undefined);
+        "subscription_dismissals", "card_invoice_payments"]
+        .includes(table.name) ? [] : undefined);
     if (!Array.isArray(rawRows) || rawRows.length > MAX_ROWS_PER_TABLE) {
       throw invalidBackup();
     }

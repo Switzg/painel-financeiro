@@ -615,6 +615,27 @@ const SCHEMA_STATEMENTS = [
     updated_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_trips_user ON trips(user_id, id DESC)`,
+  // Pagamentos de fatura de cartão (schema v22): registro de que um
+  // ciclo (cycle_start..cycle_end) foi pago, com valor, data e conta
+  // de origem informados. NÃO é lançamento: as compras já entraram
+  // como despesa na data da compra, então pagar a fatura só zera o
+  // ciclo e faz a próxima fatura assumir, sem duplicar o gasto.
+  // Pagamento parcial soma no mesmo ciclo (várias linhas).
+  `CREATE TABLE IF NOT EXISTS card_invoice_payments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    card_id INTEGER NOT NULL REFERENCES cards(id),
+    cycle_start TEXT NOT NULL,
+    cycle_end TEXT NOT NULL,
+    due_date TEXT NOT NULL,
+    amount_cents INTEGER NOT NULL,
+    paid_date TEXT NOT NULL,
+    source_method TEXT,
+    source_label TEXT,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_card_payments_user_card
+     ON card_invoice_payments(user_id, card_id, cycle_start)`,
 ];
 
 // Colunas acrescentadas depois da primeira versão: em bancos que já
@@ -972,7 +993,7 @@ async function finishSchemaSetup() {
 // maior parte do atraso ao abrir o painel. Com o marcador, a instância
 // fria faz 1 consulta e segue. Ao mudar o schema, suba a versão do
 // marcador para a preparação completa rodar de novo uma vez.
-const SCHEMA_MARKER = "schema_ready_v21";
+const SCHEMA_MARKER = "schema_ready_v22";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {

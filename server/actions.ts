@@ -1890,6 +1890,12 @@ function cardCycle(
   );
   const dueDate = dueDateFor(closingDay, dueDay, closeY, closeM);
   const prevDueDate = dueDateFor(closingDay, dueDay, prevY, prevM);
+  let nextY = closeY, nextM = closeM + 1;
+  if (nextM > 12) { nextM = 1; nextY += 1; }
+  const nextClosingDate = clampedDate(nextY, nextM, closingDay);
+  const nextCycleStart = addDaysKey(closingDate, startOffset);
+  const nextCycleEnd = addDaysKey(nextClosingDate, endOffset);
+  const nextDueDate = dueDateFor(closingDay, dueDay, nextY, nextM);
   const daysToPrevDue = diffDaysKey(todayKey, prevDueDate);
   // A fatura a pagar é a do próximo vencimento (o menor vencimento
   // de hoje em diante): a anterior fechada enquanto o vencimento
@@ -1904,6 +1910,7 @@ function cardCycle(
     daysToDue: diffDaysKey(todayKey, dueDate),
     prevCycleStart, prevCycleEnd, prevDueDate,
     daysToPrevDue,
+    nextCycleStart, nextCycleEnd, nextClosingDate, nextDueDate,
     payableClosed,
     payableCycleStart: payableClosed ? prevCycleStart : cycleStart,
     payableCycleEnd: payableClosed ? prevCycleEnd : cycleEnd,
@@ -1911,6 +1918,93 @@ function cardCycle(
     daysToPayableDue: payableClosed
       ? daysToPrevDue : diffDaysKey(todayKey, dueDate),
   };
+}
+
+/* ---------------- Pagamento de fatura ----------------
+   Pagar a fatura NÃO cria lançamento: as compras no crédito já
+   entraram como despesa na data da compra. O pagamento é um registro
+   à parte (card_invoice_payments) que zera o ciclo pago — a fatura
+   a pagar passa a ser a do mês seguinte — e, quando quita o ciclo,
+   marca as compras dele que ainda estavam pendentes como pagas.
+   Pagamento parcial soma no ciclo e o restante continua a pagar. */
+type CardPaymentRow = {
+  id: number; cardId: number;
+  cycleStart: string; cycleEnd: string; dueDate: string;
+  amountCents: number; paidDate: string;
+  sourceMethod: string | null; sourceLabel: string | null;
+};
+const toCardPaymentRow = (r: Record<string, unknown>): CardPaymentRow => ({
+  id: num(r.id), cardId: num(r.card_id),
+  cycleStart: String(r.cycle_start), cycleEnd: String(r.cycle_end),
+  dueDate: String(r.due_date), amountCents: num(r.amount_cents),
+  paidDate: String(r.paid_date),
+  sourceMethod: r.source_method ? String(r.source_method) : null,
+  sourceLabel: r.source_label ? String(r.source_label) : null,
+});
+const ownCardPayments = (userId: number) =>
+  query(
+    `SELECT * FROM card_invoice_payments WHERE user_id = ?
+     ORDER BY paid_date DESC, id DESC`,
+    [userId], toCardPaymentRow,
+  );
+
+type InvoiceCycleInfo = {
+  key: "anterior" | "atual" | "proxima";
+  cycleStart: string; cycleEnd: string; dueDate: string;
+  totalCents: number; count: number; paidCents: number;
+  /** Restante das compras do ciclo (sem parcelas anteriores à mão). */
+  remainingCents: number;
+};
+
+/** Monta os ciclos anterior/atual/próximo de um cartão com totais das
+    compras e pagamentos já registrados, e escolhe a fatura a pagar:
+    a do próximo vencimento ainda não quitada. Quitada a fechada que
+    aguardava vencimento, assume a atual aberta; quitada também a
+    atual (pagamento antecipado), assume a do mês seguinte. As
+    parcelas anteriores informadas à mão somam só na fatura a pagar
+    (uma vez) e saem do cartão quando o pagamento as cobre. */
+function invoiceCycles(
+  card: CardRow,
+  cycle: ReturnType<typeof cardCycle>,
+  totals: { prev: [number, number]; current: [number, number]; next: [number, number] },
+  payments: CardPaymentRow[],
+) {
+  const paidOf = (start: string, end: string) => payments
+    .filter((pay) => pay.cardId === card.id
+      && pay.cycleStart === start && pay.cycleEnd === end)
+    .reduce((sum, pay) => sum + pay.amountCents, 0);
+  const make = (
+    key: InvoiceCycleInfo["key"], cycleStart: string, cycleEnd: string,
+    dueDate: string, [totalCents, count]: [number, number],
+  ): InvoiceCycleInfo => {
+    const paidCents = paidOf(cycleStart, cycleEnd);
+    return {
+      key, cycleStart, cycleEnd, dueDate, totalCents, count, paidCents,
+      remainingCents: Math.max(0, totalCents - paidCents),
+    };
+  };
+  const prev = make("anterior", cycle.prevCycleStart, cycle.prevCycleEnd,
+    cycle.prevDueDate, totals.prev);
+  const current = make("atual", cycle.cycleStart, cycle.cycleEnd,
+    cycle.dueDate, totals.current);
+  const next = make("proxima", cycle.nextCycleStart, cycle.nextCycleEnd,
+    cycle.nextDueDate, totals.next);
+  // Candidatas em ordem de vencimento: a anterior só enquanto o
+  // vencimento dela não passou (depois é presumida paga, como antes);
+  // ciclo zerado por pagamento sai da fila e o seguinte assume.
+  const candidates = cycle.payableClosed ? [prev, current, next] : [current, next];
+  const payable = candidates.find(
+    (c) => c.remainingCents + card.pendingPreviousCents > 0,
+  ) ?? next;
+  const approxPayableCents = payable.remainingCents + card.pendingPreviousCents;
+  // Devido total (limite usado): restante dos ciclos da fila até a
+  // fatura a pagar, inclusive, + parcelas anteriores à mão.
+  const owedCents = candidates
+    .slice(0, candidates.indexOf(payable) + 1)
+    .reduce((sum, c) => sum + c.remainingCents, 0)
+    + card.pendingPreviousCents;
+  const lastPayment = payments.find((pay) => pay.cardId === card.id) ?? null;
+  return { prev, current, next, payable, approxPayableCents, owedCents, lastPayment };
 }
 
 /** Taxa mensal equivalente do CDI para um percentual da caixinha. */
@@ -3535,6 +3629,7 @@ async function deleteUserCascade(target: UserRow) {
     stmt("DELETE FROM transactions WHERE user_id = ?"),
     stmt("DELETE FROM categories WHERE user_id = ?"),
     stmt("DELETE FROM caixinhas WHERE user_id = ?"),
+    stmt("DELETE FROM card_invoice_payments WHERE user_id = ?"),
     stmt("DELETE FROM cards WHERE user_id = ?"),
     stmt("DELETE FROM card_configs WHERE user_id = ?"),
     stmt("DELETE FROM sessions WHERE user_id = ?"),
@@ -6868,7 +6963,7 @@ export const actions: Record<string, Handler> = {
          vêm logo depois porque ensureDefaults pode criar as que faltam. */
       const [
         budgetRows, allRows, upcomingRows, totalCount, balanceRows,
-        cardRows, creditRows, caixinhaRows, cdi, monthlyRows, suggestionRows,
+        cardRows, cardPaymentRows, creditRows, caixinhaRows, cdi, monthlyRows, suggestionRows,
         installmentRows,
       ] = await Promise.all([
         // ensureDefaults grava no banco: só na leitura autenticada do dono.
@@ -6900,6 +6995,7 @@ export const actions: Record<string, Handler> = {
           (r) => ({ type: String(r.type), total: num(r.total) }),
         ),
         ownCards(user.id),
+        ownCardPayments(user.id),
         query(
           `SELECT date, amount_cents, card_label FROM transactions
            WHERE user_id = ? AND type = 'despesa'
@@ -7067,25 +7163,28 @@ export const actions: Record<string, Handler> = {
       }));
       const cardInvoices = cardCycles.map(({ card, cycle }) => {
         let cycleTotal = 0, cycleCount = 0, prevTotal = 0, prevCount = 0;
+        let nextTotal = 0, nextCount = 0;
         for (const r of creditRows) {
           if (attributeCardId(cardRows, r.cardLabel) !== card.id) continue;
           if (r.date >= cycle.cycleStart && r.date <= cycle.cycleEnd) {
             cycleTotal += r.amountCents; cycleCount += 1;
           } else if (r.date >= cycle.prevCycleStart && r.date <= cycle.prevCycleEnd) {
             prevTotal += r.amountCents; prevCount += 1;
+          } else if (r.date >= cycle.nextCycleStart && r.date <= cycle.nextCycleEnd) {
+            nextTotal += r.amountCents; nextCount += 1;
           }
         }
-        // Fatura a pagar = a do próximo vencimento: a anterior fechada
-        // só enquanto aguarda o vencimento; vencido o prazo dela, ela
-        // é presumida paga e a a pagar é a atual aberta. Aproximado:
-        // parcelas de faturas anteriores que não estão nos lançamentos
-        // entram no valor a pagar (e no total devido, uma vez só). No
-        // total devido, a anterior só conta enquanto aguarda pagamento.
-        const payableTotalCents = cycle.payableClosed ? prevTotal : cycleTotal;
-        const payableCount = cycle.payableClosed ? prevCount : cycleCount;
-        const approxPayableCents = payableTotalCents + card.pendingPreviousCents;
-        const approxOwedCents = (cycle.payableClosed ? prevTotal + cycleTotal : cycleTotal)
-          + card.pendingPreviousCents;
+        // Fatura a pagar = a do próximo vencimento ainda não quitada
+        // (ver invoiceCycles): pagar zera o ciclo e a do mês seguinte
+        // assume. Aproximado a pagar = restante do ciclo a pagar +
+        // parcelas de faturas anteriores informadas à mão (uma vez).
+        const inv = invoiceCycles(card, cycle, {
+          prev: [prevTotal, prevCount],
+          current: [cycleTotal, cycleCount],
+          next: [nextTotal, nextCount],
+        }, cardPaymentRows);
+        const { payable } = inv;
+        const daysToPayableDue = diffDaysKey(todayKey, payable.dueDate);
         return {
           id: card.id, name: card.name, matchText: card.matchText,
           closingDay: card.closingDay, dueDay: card.dueDay,
@@ -7098,19 +7197,41 @@ export const actions: Record<string, Handler> = {
           daysToDue: cycle.daysToDue,
           nearClosing: cycle.daysToClose <= 3,
           cycleTotalCents: cycleTotal, cycleCount,
+          cyclePaidCents: inv.current.paidCents,
+          cycleRemainingCents: inv.current.remainingCents,
           prevCycleStart: cycle.prevCycleStart, prevCycleEnd: cycle.prevCycleEnd,
           prevDueDate: cycle.prevDueDate, daysToPrevDue: cycle.daysToPrevDue,
           prevTotalCents: prevTotal, prevCount,
-          payableClosed: cycle.payableClosed,
-          payableCycleStart: cycle.payableCycleStart,
-          payableCycleEnd: cycle.payableCycleEnd,
-          payableDueDate: cycle.payableDueDate,
-          daysToPayableDue: cycle.daysToPayableDue,
-          payableTotalCents, payableCount,
-          approxPayableCents,
-          nearDue: cycle.daysToPayableDue >= 0 && cycle.daysToPayableDue <= 5,
+          prevPaidCents: inv.prev.paidCents,
+          nextCycleStart: cycle.nextCycleStart, nextCycleEnd: cycle.nextCycleEnd,
+          nextDueDate: cycle.nextDueDate,
+          nextTotalCents: nextTotal, nextCount,
+          nextPaidCents: inv.next.paidCents,
+          // A fatura a pagar pode ser a anterior fechada, a atual
+          // aberta ou a próxima (quando as anteriores foram pagas).
+          payableKey: payable.key,
+          payableClosed: payable.key === "anterior",
+          payableCycleStart: payable.cycleStart,
+          payableCycleEnd: payable.cycleEnd,
+          payableDueDate: payable.dueDate,
+          daysToPayableDue,
+          payableTotalCents: payable.totalCents,
+          payableCount: payable.count,
+          payablePaidCents: payable.paidCents,
+          payableRemainingCents: payable.remainingCents,
+          approxPayableCents: inv.approxPayableCents,
+          lastPayment: inv.lastPayment ? {
+            amountCents: inv.lastPayment.amountCents,
+            paidDate: inv.lastPayment.paidDate,
+            cycleStart: inv.lastPayment.cycleStart,
+            cycleEnd: inv.lastPayment.cycleEnd,
+            dueDate: inv.lastPayment.dueDate,
+            sourceMethod: inv.lastPayment.sourceMethod,
+            sourceLabel: inv.lastPayment.sourceLabel,
+          } : null,
+          nearDue: daysToPayableDue >= 0 && daysToPayableDue <= 5,
           usagePct: card.limitCents
-            ? Math.round((approxOwedCents / card.limitCents) * 100) : null,
+            ? Math.round((inv.owedCents / card.limitCents) * 100) : null,
         };
       });
 
@@ -7167,6 +7288,12 @@ export const actions: Record<string, Handler> = {
             if (attributeCardId(cardRows, r.cardLabel) !== card.id) continue;
             if (r.date >= cycleStart && r.date <= cycleEnd) cycleTotal += r.amountCents;
           }
+          // Ciclo já pago (total ou parcial) mostra só o restante.
+          const cyclePaid = cardPaymentRows
+            .filter((pay) => pay.cardId === card.id
+              && pay.cycleStart === cycleStart && pay.cycleEnd === cycleEnd)
+            .reduce((sum, pay) => sum + pay.amountCents, 0);
+          cycleTotal = Math.max(0, cycleTotal - cyclePaid);
           if (closingDate >= start && closingDate <= end) {
             calendarEvents.push({
               date: closingDate, kind: "fechamento", cardId: card.id,
@@ -7313,7 +7440,7 @@ export const actions: Record<string, Handler> = {
             amountCents: inv.approxPayableCents,
           });
         }
-        if (inv.nearClosing && inv.cycleTotalCents > 0) {
+        if (inv.nearClosing && inv.cycleRemainingCents > 0) {
           alerts.push({
             id: `fatura-fechando-${inv.id}-${inv.cycleEnd}`, kind: "fatura",
             severity: "info",
@@ -7321,7 +7448,7 @@ export const actions: Record<string, Handler> = {
             detail: inv.daysToClose === 0
               ? "Fecha hoje. Valor aproximado do ciclo:"
               : `Fecha em ${inv.daysToClose} ${inv.daysToClose === 1 ? "dia" : "dias"}. Valor aproximado do ciclo:`,
-            amountCents: inv.cycleTotalCents + inv.pendingPreviousCents,
+            amountCents: inv.cycleRemainingCents,
           });
         }
       }
@@ -8567,6 +8694,10 @@ export const actions: Record<string, Handler> = {
     z.object({ token: tokenField, id: z.number().int().positive() }),
     async (args) => {
       const user = await requireUser(args.token);
+      await exec(
+        "DELETE FROM card_invoice_payments WHERE card_id = ? AND user_id = ?",
+        [args.id, user.id],
+      );
       const rows = await query(
         "DELETE FROM cards WHERE id = ? AND user_id = ? RETURNING id",
         [args.id, user.id],
@@ -8574,6 +8705,134 @@ export const actions: Record<string, Handler> = {
       );
       if (rows.length === 0) throw new Error("Cartão não encontrado.");
       return { deleted: rows.length };
+    },
+  ),
+
+  /* Pagar a fatura a pagar do cartão: registra valor, data e conta
+     de origem, zera o ciclo (a próxima fatura assume no dashboard)
+     e marca as compras do ciclo ainda pendentes como pagas quando o
+     pagamento quita o ciclo. NÃO cria lançamento novo — as compras
+     já são despesa desde a data da compra, então o gasto não duplica
+     nem o saldo muda. Pagamento parcial é aceito e soma no ciclo.
+     O servidor recalcula qual é a fatura a pagar (não confia no
+     cliente) e recusa valor acima do restante. */
+  payCardInvoice: defineAction(
+    z.object({
+      token: tokenField,
+      cardId: z.number().int().positive(),
+      amountCents: amountField("Informe o valor pago, maior que zero."),
+      paidDate: dateField,
+      sourceMethod: paymentMethodEnum.nullable().optional(),
+      sourceLabel: z.string().trim().max(60).nullable().optional(),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const todayKey = saoPauloDateKey(Date.now());
+      if (args.paidDate > todayKey) {
+        throw new Error("A data do pagamento não pode ser no futuro.");
+      }
+      const cards = await ownCards(user.id);
+      const card = cards.find((c) => c.id === args.cardId);
+      if (!card) throw new Error("Cartão não encontrado.");
+      const cycle = cardCycle(
+        card.closingDay, card.dueDay, todayKey, card.closingDayNextInvoice,
+      );
+      const [creditRows, payments] = await Promise.all([
+        query(
+          `SELECT id, date, amount_cents, card_label, status
+           FROM transactions
+           WHERE user_id = ? AND type = 'despesa'
+             AND payment_method = 'Cartão de Crédito'
+             AND date >= ? AND date <= ?`,
+          [user.id, cycle.prevCycleStart, cycle.nextCycleEnd],
+          (r) => ({
+            id: num(r.id), date: String(r.date),
+            amountCents: num(r.amount_cents),
+            cardLabel: r.card_label ? String(r.card_label) : null,
+            status: String(r.status),
+          }),
+        ),
+        ownCardPayments(user.id),
+      ]);
+      const mine = creditRows.filter(
+        (r) => attributeCardId(cards, r.cardLabel) === card.id,
+      );
+      const totalOf = (start: string, end: string): [number, number] => {
+        const rows = mine.filter((r) => r.date >= start && r.date <= end);
+        return [rows.reduce((sum, r) => sum + r.amountCents, 0), rows.length];
+      };
+      const inv = invoiceCycles(card, cycle, {
+        prev: totalOf(cycle.prevCycleStart, cycle.prevCycleEnd),
+        current: totalOf(cycle.cycleStart, cycle.cycleEnd),
+        next: totalOf(cycle.nextCycleStart, cycle.nextCycleEnd),
+      }, payments);
+      const { payable } = inv;
+      if (inv.approxPayableCents <= 0) {
+        throw new Error("Esta fatura já está zerada — nada a pagar.");
+      }
+      if (args.amountCents > inv.approxPayableCents) {
+        throw new Error(
+          "O valor passa do restante desta fatura. Confira o valor informado.",
+        );
+      }
+      const now = Date.now();
+      const sourceLabel = args.sourceLabel?.trim() ? args.sourceLabel.trim() : null;
+      // O pagamento cobre primeiro as compras do ciclo; o que passar
+      // disso abate as parcelas anteriores informadas à mão, que
+      // então deixam de somar na próxima fatura.
+      const pendingCovered = Math.min(
+        card.pendingPreviousCents,
+        Math.max(0, args.amountCents - payable.remainingCents),
+      );
+      const cycleSettled = args.amountCents >= payable.remainingCents;
+      const writes: { sql: string; args: (string | number | null)[] }[] = [{
+        sql: `INSERT INTO card_invoice_payments
+                (user_id, card_id, cycle_start, cycle_end, due_date,
+                 amount_cents, paid_date, source_method, source_label,
+                 created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        args: [user.id, card.id, payable.cycleStart, payable.cycleEnd,
+          payable.dueDate, args.amountCents, args.paidDate,
+          args.sourceMethod ?? null, sourceLabel, now],
+      }];
+      if (pendingCovered > 0) {
+        writes.push({
+          sql: `UPDATE cards
+                SET pending_previous_cents = pending_previous_cents - ?,
+                    updated_at = ?
+                WHERE id = ? AND user_id = ?`,
+          args: [pendingCovered, now, card.id, user.id],
+        });
+      }
+      // Quitado o ciclo, as compras dele ainda pendentes viram pagas
+      // (é a baixa da fatura; nenhum lançamento novo é criado).
+      let markedPaid = 0;
+      if (cycleSettled) {
+        const pendingIds = mine
+          .filter((r) => r.status === "pendente"
+            && r.date >= payable.cycleStart && r.date <= payable.cycleEnd)
+          .map((r) => r.id);
+        markedPaid = pendingIds.length;
+        if (pendingIds.length > 0) {
+          writes.push({
+            sql: `UPDATE transactions SET status = 'pago', updated_at = ?
+                  WHERE user_id = ? AND id IN (${pendingIds.map(() => "?").join(", ")})`,
+            args: [now, user.id, ...pendingIds],
+          });
+        }
+      }
+      await batchExec(writes);
+      return {
+        ok: true,
+        cardName: card.name,
+        cycleStart: payable.cycleStart,
+        cycleEnd: payable.cycleEnd,
+        dueDate: payable.dueDate,
+        paidCents: args.amountCents,
+        remainingCents: inv.approxPayableCents - args.amountCents,
+        settled: args.amountCents >= inv.approxPayableCents,
+        markedPaid,
+      };
     },
   ),
 
