@@ -20,6 +20,19 @@ export type PaymentMethod =
 
 export type SubscriptionStatus = "gratuita" | "paga" | "atrasada";
 
+/** Recursos liberados por plano (entitlements). O servidor decide o
+    que cada plano libera; o cliente só mostra check/x e bloqueia a
+    tela quando featureAccess nega. */
+export type EntitlementKey =
+  | "exportacao" | "relatorios" | "caixinhas" | "faturas"
+  | "gastos_publicos" | "dividir_conta" | "assinaturas"
+  | "simulador" | "viagem" | "importar_foto" | "importar_extrato";
+
+/** Item do catálogo de recursos (rótulo/descrição vindos do servidor). */
+export type EntitlementCatalogItem = {
+  key: EntitlementKey; label: string; description: string;
+};
+
 export type ProfileVisibility = "publico" | "privado";
 
 /** Links sociais do perfil (todos opcionais; vazio apaga). */
@@ -136,6 +149,55 @@ export type PlanOut = {
   id: number; name: string; priceCents: number;
   features: string[]; active: boolean;
   supportPriority: TicketPriority;
+  /** Recursos que este plano libera (check/x na tela de planos). */
+  entitlements: Record<EntitlementKey, boolean>;
+};
+
+/** Resultado do campo único de código (cupom ou licença). Licença
+    ativa o plano na hora; cupom de 100% também ativa; cupom menor
+    só mostra o desconto (não consome o código nem ativa nada). */
+export type RedeemCodeOut = {
+  kind: "licenca" | "cupom";
+  ok?: boolean;
+  planName?: string;
+  planExpiresAt?: string | null;
+  code?: string;
+  percent?: number;
+  planId?: number | null;
+  priceCents?: number | null;
+  discountedPriceCents?: number | null;
+  activated?: boolean;
+};
+
+/** Divisão de conta com outra pessoa do Meryw (@usuário). O
+    lançamento só entra nos painéis quando quem recebe aceita. */
+export type SplitStatus = "pendente" | "aceita" | "recusada" | "cancelada";
+export type SplitOut = {
+  id: number;
+  creatorName: string; creatorUsername: string | null;
+  targetName: string; targetUsername: string | null;
+  description: string;
+  totalCents: number; shareCents: number;
+  date: string; categoryName: string;
+  status: SplitStatus;
+  createdAt: string; respondedAt: string | null;
+};
+
+/** Assinatura/recorrência detectada nos lançamentos (valor parecido
+    repetindo mês a mês), com a próxima cobrança estimada. */
+export type DetectedSubscriptionOut = {
+  key: string; name: string; categoryName: string;
+  amountCents: number; occurrences: number; months: number;
+  lastDate: string; nextExpectedDate: string;
+};
+
+/** Viagem com orçamento: gasto/pendente/restante calculados dos
+    lançamentos vinculados (tripId). */
+export type TripOut = {
+  id: number; name: string; destination: string;
+  budgetCents: number; startDate: string; endDate: string;
+  spentCents: number; pendingCents: number; remainingCents: number;
+  txCount: number;
 };
 export type CouponOut = {
   id: number; code: string; percent: number;
@@ -191,6 +253,8 @@ export type TxOut = {
   paymentMethod: PaymentMethod | null; cardLabel: string | null;
   /** Caixinha vinculada (Investimentos: aporte/resgate ajusta o saldo). */
   caixinhaId: number | null;
+  /** Viagem vinculada (conta no orçamento da viagem), se houver. */
+  tripId: number | null;
 };
 
 type MonthTotals = { month: string; receitas: number; despesas: number; saldo: number };
@@ -813,6 +877,7 @@ export interface Actions {
     args: {
       token: string; id?: number | null; name: string;
       priceCents: number; features: string; active: boolean; supportPriority: TicketPriority;
+      entitlements?: Partial<Record<EntitlementKey, boolean>>;
     };
     result: { ok: boolean; id: number };
   };
@@ -862,7 +927,69 @@ export interface Actions {
       planExpiresAt: string | null;
       planExpired: boolean;
       plans: PlanOut[];
+      /** Recursos liberados para ESTA conta agora (plano vigente). */
+      entitlements: Record<EntitlementKey, boolean>;
+      /** Catálogo de recursos para a tela comparativa de planos. */
+      catalog: EntitlementCatalogItem[];
     };
+  };
+  /** Campo único "cupom ou licença": o servidor descobre o tipo
+      pelo código. planId só importa para cupom (plano do desconto). */
+  redeemCode: {
+    args: { token: string; code: string; planId?: number | null };
+    result: RedeemCodeOut;
+  };
+  /** O plano atual libera este recurso? (gate das telas novas) */
+  featureAccess: {
+    args: { token: string; feature: EntitlementKey };
+    result: { allowed: boolean; feature: EntitlementKey };
+  };
+  splitCreate: {
+    args: {
+      token: string; username: string; description: string;
+      totalCents: number; shareCents: number;
+      date: string; categoryName: string;
+    };
+    result: { ok: boolean; id?: number };
+  };
+  splitList: {
+    args: { token: string };
+    result: { received: SplitOut[]; sent: SplitOut[] };
+  };
+  splitRespond: {
+    args: { token: string; id: number; accept: boolean };
+    result: { ok: boolean };
+  };
+  splitCancel: {
+    args: { token: string; id: number };
+    result: { ok: boolean };
+  };
+  subscriptionsDetected: {
+    args: { token: string };
+    result: {
+      subscriptions: DetectedSubscriptionOut[];
+      totalMonthlyCents: number;
+    };
+  };
+  subscriptionDismiss: {
+    args: { token: string; key: string; restore?: boolean };
+    result: { ok: boolean };
+  };
+  tripsList: {
+    args: { token: string };
+    result: { trips: TripOut[] };
+  };
+  tripSave: {
+    args: {
+      token: string; id?: number | null; name: string;
+      destination: string; budgetCents: number;
+      startDate: string; endDate: string;
+    };
+    result: { ok: boolean; id?: number };
+  };
+  tripDelete: {
+    args: { token: string; id: number };
+    result: { ok: boolean };
   };
   licenseRedeem: {
     args: { token: string; code: string };
@@ -1023,6 +1150,8 @@ export interface Actions {
       paymentMethod?: PaymentMethod | null; cardLabel?: string | null;
       /** Caixinha vinculada (só na categoria Investimentos). */
       caixinhaId?: number | null;
+      /** Viagem vinculada (conta no orçamento da viagem). */
+      tripId?: number | null;
     };
     result: { id: number; created: number };
   };
@@ -1033,6 +1162,8 @@ export interface Actions {
       paymentMethod?: PaymentMethod | null; cardLabel?: string | null;
       /** Caixinha vinculada; null desvincula e desfaz o ajuste no saldo. */
       caixinhaId?: number | null;
+      /** Viagem vinculada; null desvincula do orçamento da viagem. */
+      tripId?: number | null;
     };
     result: { ok: boolean };
   };
@@ -1446,3 +1577,6 @@ async function call(action: string, args: unknown): Promise<unknown> {
 export const api = new Proxy({} as Api, {
   get: (_target, prop) => (args: unknown) => call(String(prop), args ?? {}),
 });
+
+/** Mesmo cliente, nome usado nas telas novas (Features.tsx). */
+export const apiX = api;
