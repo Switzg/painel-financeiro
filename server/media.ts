@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
@@ -6,7 +6,7 @@ import { isIP } from "node:net";
 /* Cópia interna de imagens externas (avisos/banners/corpo do aviso).
    O servidor baixa a imagem uma vez, com proteções anti-SSRF, guarda
    os bytes no banco (tabela media, deduplicado por SHA-256) e o site
-   passa a servir /api/media?h=<hash> — o navegador dos membros nunca
+   passa a servir /api/media?t=<token aleatório> — o navegador dos membros nunca
    fala com o site de origem (sem rastreamento por IP, sem a imagem
    sumir/mudar depois).
 
@@ -369,9 +369,18 @@ export async function fetchImageCopy(
   }
 }
 
-/** Caminho interno servido pelo próprio site. */
-export function mediaPath(sha256: string): string {
-  return `/api/media?h=${sha256}`;
+/** Token de acesso da imagem: aleatório longo (256 bits), gerado
+    uma vez por imagem e guardado no banco. Sem login para ver
+    (banner público precisa exibir), mas o caminho não é adivinhável,
+    não há listagem e token errado/ausente dá 404. Não é o hash do
+    conteúdo: quem tem a imagem não deriva o endereço. */
+export function newMediaToken(): string {
+  return randomBytes(32).toString("base64url");
 }
 
-export const MEDIA_PATH_RE = /^\/api\/media\?h=([a-f0-9]{64})$/;
+/** Caminho interno servido pelo próprio site. */
+export function mediaPath(accessToken: string): string {
+  return `/api/media?t=${accessToken}`;
+}
+
+export const MEDIA_PATH_RE = /^\/api\/media\?t=([A-Za-z0-9_-]{43,64})$/;

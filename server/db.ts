@@ -1,4 +1,6 @@
 import { createClient, type Client } from "@libsql/client";
+import { BUILTIN_MEDIA } from "./builtinMedia.js";
+import { randomBytes } from "node:crypto";
 
 // Banco de dados: Turso (libSQL/SQLite) em produção, via variáveis de
 // ambiente TURSO_DATABASE_URL e TURSO_AUTH_TOKEN. Sem essas variáveis
@@ -546,7 +548,7 @@ const SCHEMA_STATEMENTS = [
      ON content_engagement(kind, item_id, action)`,
   // ---- Schema v12: cópia interna de imagens externas. ----
   // Bytes da imagem guardados no banco, deduplicados pelo SHA-256;
-  // avisos/banners/corpo apontam para /api/media?h=<sha256> e o
+  // avisos/banners/corpo apontam para /api/media?t=<token> e o
   // navegador dos membros nunca fala com o site de origem.
   `CREATE TABLE IF NOT EXISTS media (
     sha256 TEXT PRIMARY KEY,
@@ -554,7 +556,12 @@ const SCHEMA_STATEMENTS = [
     byte_size INTEGER NOT NULL,
     bytes BLOB NOT NULL,
     source_url TEXT,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    name TEXT,
+    access_token TEXT,
+    purpose TEXT NOT NULL DEFAULT 'geral',
+    in_library INTEGER NOT NULL DEFAULT 0,
+    added_at INTEGER
   )`,
 ];
 
@@ -620,6 +627,16 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   // Gastos públicos por opt-in da conta (schema v18).
   { table: "users", column: "public_expenses", definition: "INTEGER NOT NULL DEFAULT 0" },
   { table: "users", column: "public_expenses_mask_values", definition: "INTEGER NOT NULL DEFAULT 0" },
+  // Biblioteca de imagens do admin (schema v19): nome/uso próprios e
+  // marca de biblioteca — imagem da biblioteca nunca é coletada pelo
+  // GC de órfãs, mesmo sem aviso/banner usando no momento.
+  { table: "media", column: "name", definition: "TEXT" },
+  // Token aleatório de acesso (schema v20): caminho da imagem não
+  // adivinhável, sem login e sem listagem; errado/ausente = 404.
+  { table: "media", column: "access_token", definition: "TEXT" },
+  { table: "media", column: "purpose", definition: "TEXT NOT NULL DEFAULT 'geral'" },
+  { table: "media", column: "in_library", definition: "INTEGER NOT NULL DEFAULT 0" },
+  { table: "media", column: "added_at", definition: "INTEGER" },
 ];
 
 async function addMissingColumns() {
@@ -769,11 +786,81 @@ async function finishSchemaSetup() {
       `INSERT INTO app_settings (key, value)
        VALUES ('public_expenses_migrated_v18', '1')
        ON CONFLICT(key) DO UPDATE SET value = '1'`,
-      `INSERT INTO app_settings (key, value) VALUES ('${SCHEMA_MARKER}', '1')
-       ON CONFLICT(key) DO UPDATE SET value = '1'`,
+      // Schema v20: imagens são PRIVADAS (pedido do Gustavo) — as
+      // artes banner/aviso saíram de public/ e vivem só no banco,
+      // servidas por /api/media?t=<token aleatório>: sem login
+      // (banner público exibe), mas caminho não adivinhável, sem
+      // listagem, anti-hotlink e token errado/ausente = 404.
+      // Semeia as artes na biblioteca e reescreve referências
+      // antigas (raiz e images/...) em avisos/banners/corpo.
+      ...BUILTIN_MEDIA.map((m) => ({
+        sql: `INSERT INTO media
+                (sha256, content_type, byte_size, bytes, source_url,
+                 created_at, name, purpose, in_library, added_at, access_token)
+              VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 1, ?, ?)
+              ON CONFLICT(sha256) DO UPDATE SET
+                name = coalesce(media.name, excluded.name),
+                purpose = excluded.purpose, in_library = 1`,
+        args: [m.sha256, m.contentType, m.byteSize,
+          Buffer.from(m.base64, "base64"), now, m.name, m.purpose, now,
+          randomBytes(32).toString("base64url")],
+      })),
+      ...BUILTIN_MEDIA.flatMap((m) => {
+        const legacy = m.purpose === "banner"
+          ? ["/banner-meryw.png", "/images/banner/banner-meryw.png"]
+          : ["/aviso-meryw.png", "/images/avisos/aviso-meryw.png"];
+        const path = `/api/media?h=${m.sha256}`;
+        return legacy.flatMap((oldPath) => [
+          { sql: "UPDATE banners SET image_url = ? WHERE image_url = ?",
+            args: [path, oldPath] },
+          { sql: "UPDATE news SET image_url = ? WHERE image_url = ?",
+            args: [path, oldPath] },
+          { sql: "UPDATE news SET body = replace(body, ?, ?) WHERE instr(body, ?) > 0",
+            args: [oldPath, path, oldPath] },
+        ]);
+      }),
     ],
     "write",
   );
+  // Tokens de acesso das imagens (v20): toda imagem ganha um token
+  // aleatório longo se ainda não tiver, e as referências antigas
+  // (/api/media?h=<hash>, inclusive as artes recém-reescritas acima)
+  // viram /api/media?t=<token> em banners, avisos e corpo. Depois
+  // disso o hash não serve mais como endereço.
+  const mediaRows = await db().execute(
+    "SELECT sha256, access_token FROM media",
+  );
+  for (const row of mediaRows.rows) {
+    const sha256 = String(row.sha256);
+    let token = row.access_token ? String(row.access_token) : "";
+    if (!/^[A-Za-z0-9_-]{43,64}$/.test(token)) {
+      token = randomBytes(32).toString("base64url");
+      await db().execute({
+        sql: "UPDATE media SET access_token = ? WHERE sha256 = ?",
+        args: [token, sha256],
+      });
+    }
+    const oldPath = `/api/media?h=${sha256}`;
+    const newPath = `/api/media?t=${token}`;
+    await db().batch([
+      { sql: "UPDATE banners SET image_url = ? WHERE image_url = ?",
+        args: [newPath, oldPath] },
+      { sql: "UPDATE news SET image_url = ? WHERE image_url = ?",
+        args: [newPath, oldPath] },
+      { sql: "UPDATE news SET body = replace(body, ?, ?) WHERE instr(body, ?) > 0",
+        args: [oldPath, newPath, oldPath] },
+    ], "write");
+  }
+  await db().execute(
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_media_access_token ON media(access_token) WHERE access_token IS NOT NULL",
+  );
+  // Marcador só no fim: se algo acima falhar, a próxima requisição
+  // tenta a preparação de novo (tudo idempotente).
+  await db().execute({
+    sql: `INSERT INTO app_settings (key, value) VALUES (?, '1')
+          ON CONFLICT(key) DO UPDATE SET value = '1'`,
+    args: [SCHEMA_MARKER],
+  });
 }
 
 // Marcador de "schema pronto" gravado no banco. Numa instância fria da
@@ -782,7 +869,7 @@ async function finishSchemaSetup() {
 // maior parte do atraso ao abrir o painel. Com o marcador, a instância
 // fria faz 1 consulta e segue. Ao mudar o schema, suba a versão do
 // marcador para a preparação completa rodar de novo uma vez.
-const SCHEMA_MARKER = "schema_ready_v18";
+const SCHEMA_MARKER = "schema_ready_v20";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {

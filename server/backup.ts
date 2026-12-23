@@ -637,7 +637,8 @@ const BACKUP_TABLES: BackupTable[] = [
   spec("subscription_payments", `id:int user_id:int amount_cents:int method:text
     note:text? months:int? recorded_by:int? created_at:int`),
   spec("content_engagement", "kind:text item_id:int user_id:int action:text created_at:int"),
-  spec("media", "sha256:text content_type:text byte_size:int bytes:blob source_url:text? created_at:int"),
+  spec("media", `sha256:text content_type:text byte_size:int bytes:blob source_url:text? created_at:int
+    name:text?~ purpose:text~ in_library:int~ added_at:int?~ access_token:text?~`),
   spec("passkey_credentials", `id:int user_id:int credential_id:text
     public_key_jwk:text sign_count:int label:text? created_at:int last_used_at:int?`),
   // Aparelhos confiáveis: só o hash do identificador (o valor fica
@@ -1201,8 +1202,12 @@ async function validatePayloadV2(
       }
       const row: BackupRow = {};
       for (const col of table.columns) {
-        // Backup antigo sem a coluna nova: padrão seguro (0).
-        const value = col.optional && !(col.name in raw) ? 0 : raw[col.name];
+        // Backup antigo sem a coluna nova: padrão seguro por tipo
+        // (0 numérico, texto vazio ou NULL se a coluna aceita).
+        const value = col.optional && !(col.name in raw)
+          ? (col.type === "int" || col.type === "real" ? 0
+            : col.nullable ? null : "")
+          : raw[col.name];
         if (value === null) {
           if (!col.nullable) throw invalidBackup();
           row[col.name] = null;

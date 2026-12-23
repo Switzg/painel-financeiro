@@ -1,11 +1,13 @@
 import { z } from "zod";
 import { db, ensureSchema, withDbTimeout } from "./db.js";
+import { BUILTIN_MEDIA } from "./builtinMedia.js";
 import { richTextPlain, sanitizeRichHtml } from "./richText.js";
 import {
   COOKIES_POLICY_VERSION, PRIVACY_POLICY_VERSION,
 } from "./legal.js";
 import {
-  fetchImageCopy, ImageCopyError, MEDIA_PATH_RE, mediaPath,
+  fetchImageCopy, ImageCopyError, MAX_IMAGE_BYTES, MEDIA_PATH_RE,
+  mediaPath, newMediaToken, sniffImageType,
 } from "./media.js";
 import {
   disconnectOneDrive, downloadBackup, getBackupStatus, restoreBackup,
@@ -2800,8 +2802,63 @@ async function trackEngagement(
 }
 
 
+/* Biblioteca de imagens do admin: imagens guardadas no próprio site
+   (tabela media, com nome e uso), para escolher ao criar banner/aviso
+   sem depender de link externo. Nada em public/: a rota
+   /api/media?t=<token aleatório longo> serve sem login (banner
+   público exibe), mas sem listagem, com anti-hotlink e token
+   errado/ausente = 404. As artes
+   banner/aviso foram semeadas no banco (schema v20) como itens
+   normais da biblioteca; os caminhos públicos antigos só são
+   aceitos para converter referência velha no caminho interno. */
+const MEDIA_PURPOSES = ["banner", "aviso", "geral"] as const;
+type MediaPurpose = (typeof MEDIA_PURPOSES)[number];
+const LEGACY_BUILTIN_PATHS: Record<string, string> = Object.fromEntries(
+  BUILTIN_MEDIA.flatMap((m) => {
+    const legacy = m.purpose === "banner"
+      ? ["/banner-meryw.png", "/images/banner/banner-meryw.png"]
+      : ["/aviso-meryw.png", "/images/avisos/aviso-meryw.png"];
+    return legacy.map((old) => [old, m.sha256]);
+  }),
+);
+
+function mediaPurposeOf(v: unknown): MediaPurpose {
+  return MEDIA_PURPOSES.includes(v as MediaPurpose)
+    ? (v as MediaPurpose) : "geral";
+}
+
+/** Token de acesso da imagem (gera e guarda se faltar). */
+async function mediaTokenFor(sha256: string): Promise<string | null> {
+  const row = await queryOne(
+    "SELECT access_token FROM media WHERE sha256 = ?", [sha256],
+    (r) => ({ token: r.access_token ? String(r.access_token) : null }),
+  );
+  if (!row) return null;
+  if (row.token) return row.token;
+  const token = newMediaToken();
+  await exec("UPDATE media SET access_token = ? WHERE sha256 = ?",
+    [token, sha256]);
+  return token;
+}
+
+/** Onde a imagem está em uso (avisos, banners e corpo de avisos). */
+async function mediaUsage(sha256: string): Promise<{ news: number; banners: number }> {
+  const token = await mediaTokenFor(sha256);
+  if (!token) return { news: 0, banners: 0 };
+  const path = mediaPath(token);
+  const [news, banners] = await Promise.all([
+    count(
+      `SELECT count(*) AS n FROM news
+       WHERE image_url = ? OR instr(body, ?) > 0`,
+      [path, token],
+    ),
+    count("SELECT count(*) AS n FROM banners WHERE image_url = ?", [path]),
+  ]);
+  return { news, banners };
+}
+
 /** Guarda a cópia interna da imagem e devolve o caminho próprio
-    (/api/media?h=...). URL já interna é mantida como está. Se a
+    (/api/media?t=<token>). URL já interna é mantida como está. Se a
     cópia falhar, devolve imageUrl null + aviso claro: o salvamento
     NÃO quebra, mas a URL externa também não fica — membro nenhum
     carrega imagem de fora. */
@@ -2809,26 +2866,36 @@ async function localizeImage(
   rawUrl: string | null,
 ): Promise<{ imageUrl: string | null; warning: string | null }> {
   if (!rawUrl) return { imageUrl: null, warning: null };
+  // Caminho público antigo das artes: vira o caminho interno com
+  // token (a arte já está semeada no banco, schema v20).
+  const legacySha = LEGACY_BUILTIN_PATHS[rawUrl];
+  if (legacySha) {
+    const token = await mediaTokenFor(legacySha);
+    return token
+      ? { imageUrl: mediaPath(token), warning: null }
+      : { imageUrl: null, warning: "Salvo sem a imagem: ela não está mais na biblioteca." };
+  }
   const internal = MEDIA_PATH_RE.exec(rawUrl);
   if (internal) {
     // Toque: media.created_at é o "último uso conhecido" para o GC
     // de órfãs (ver collectOrphanMedia). Reusar/pré-visualizar uma
     // cópia interna renova a carência dela, para uma imagem ainda em
     // edição (rascunho não salvo) nunca ser coletada no meio.
-    await exec("UPDATE media SET created_at = ? WHERE sha256 = ?",
+    await exec("UPDATE media SET created_at = ? WHERE access_token = ?",
       [Date.now(), internal[1] ?? ""]);
     return { imageUrl: rawUrl, warning: null };
   }
   try {
     const img = await fetchImageCopy(rawUrl);
     await exec(
-      `INSERT INTO media (sha256, content_type, byte_size, bytes, source_url, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)
+      `INSERT INTO media (sha256, content_type, byte_size, bytes, source_url, created_at, access_token)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(sha256) DO UPDATE SET created_at = excluded.created_at`,
       [img.sha256, img.contentType, img.bytes.length, img.bytes,
-       img.finalUrl.slice(0, 500), Date.now()],
+       img.finalUrl.slice(0, 500), Date.now(), newMediaToken()],
     );
-    return { imageUrl: mediaPath(img.sha256), warning: null };
+    const token = await mediaTokenFor(img.sha256);
+    return { imageUrl: token ? mediaPath(token) : null, warning: null };
   } catch (err) {
     const reason = err instanceof ImageCopyError
       ? err.message : "erro inesperado ao baixar a imagem.";
@@ -2848,14 +2915,14 @@ async function localizeBodyImages(
     .map((m) => m[1] as string);
   const external = [...new Set(srcs.filter((u) => !MEDIA_PATH_RE.test(u)))];
   // Imagens internas já no corpo: toque em lote (carência do GC).
-  const internalHashes = [...new Set(
+  const internalTokens = [...new Set(
     srcs.map((u) => MEDIA_PATH_RE.exec(u)?.[1]).filter(Boolean),
   )] as string[];
-  if (internalHashes.length > 0) {
+  if (internalTokens.length > 0) {
     await exec(
       `UPDATE media SET created_at = ?
-       WHERE sha256 IN (${internalHashes.map(() => "?").join(", ")})`,
-      [Date.now(), ...internalHashes],
+       WHERE access_token IN (${internalTokens.map(() => "?").join(", ")})`,
+      [Date.now(), ...internalTokens],
     );
   }
   if (external.length === 0) return { html, warning: null };
@@ -2884,8 +2951,8 @@ async function localizeBodyImages(
 
 /* GC de mídia pública órfã: cópia interna que nenhum aviso/banner
    referencia mais (imagem trocada, aviso/banner excluído, prévia
-   abandonada no editor) continuava servida em /api/media?h=<hash>
-   para quem tivesse o link, para sempre. A coleta apaga em lote
+   abandonada no editor) continuava servida pelo link com token
+   para quem o tivesse, para sempre. A coleta apaga em lote
    (máx. 100 por rodada) só o que está sem referência em
    news.image_url, news.body e banners.image_url E sem toque há
    mais de 7 dias (carência: protege rascunho em edição e página
@@ -2913,14 +2980,15 @@ async function collectOrphanMedia(
     const rows = await query(
       `DELETE FROM media WHERE sha256 IN (
          SELECT m.sha256 FROM media m
-         WHERE m.created_at < ?
+         WHERE m.in_library = 0
+           AND m.created_at < ?
            AND NOT EXISTS (
              SELECT 1 FROM news n
-             WHERE n.image_url = '/api/media?h=' || m.sha256
-                OR instr(n.body, m.sha256) > 0)
+             WHERE n.image_url = '/api/media?t=' || m.access_token
+                OR instr(n.body, m.access_token) > 0)
            AND NOT EXISTS (
              SELECT 1 FROM banners b
-             WHERE b.image_url = '/api/media?h=' || m.sha256)
+             WHERE b.image_url = '/api/media?t=' || m.access_token)
          ORDER BY m.created_at ASC LIMIT ${MEDIA_GC_BATCH})
        RETURNING byte_size`,
       [now - MEDIA_GC_GRACE_MS],
@@ -7826,6 +7894,7 @@ export const actions: Record<string, Handler> = {
       const admin = await requireAdmin(args.token);
       const rawImage = (args.imageUrl ?? "").trim();
       const externalImage = MEDIA_PATH_RE.test(rawImage)
+        || rawImage in LEGACY_BUILTIN_PATHS
         ? rawImage : cleanUrl(args.imageUrl, "Imagem da notícia");
       // Cópia interna: membro nunca carrega imagem de site externo.
       const localized = await localizeImage(externalImage);
@@ -7993,6 +8062,7 @@ export const actions: Record<string, Handler> = {
       const admin = await requireAdmin(args.token);
       const rawImage = (args.imageUrl ?? "").trim();
       const externalImage = MEDIA_PATH_RE.test(rawImage)
+        || rawImage in LEGACY_BUILTIN_PATHS
         ? rawImage : cleanUrl(args.imageUrl, "Imagem do banner");
       const localized = await localizeImage(externalImage);
       const imageUrl = localized.imageUrl;
@@ -8144,6 +8214,165 @@ export const actions: Record<string, Handler> = {
         ok: true, copied, failed,
         mediaRemoved: gc.removed, mediaBytesRemoved: gc.bytesRemoved,
       };
+    },
+  ),
+
+  /* ---------- Biblioteca de imagens ---------- */
+
+  /* Lista organizada: itens da biblioteca + cópias internas já em uso
+     (para reaproveitar), com uso atual contado — as artes banner/
+     aviso já estão semeadas no banco. Ordenação/filtro/busca são
+     da tela. */
+  adminMediaList: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      await requireAdmin(args.token);
+      const rows = await query(
+        `SELECT m.sha256, m.access_token, m.content_type, m.byte_size, m.source_url,
+                m.created_at, m.name, m.purpose, m.in_library, m.added_at,
+                (SELECT count(*) FROM news n
+                  WHERE n.image_url = '/api/media?t=' || m.access_token
+                     OR instr(n.body, m.access_token) > 0) AS used_news,
+                (SELECT count(*) FROM banners b
+                  WHERE b.image_url = '/api/media?t=' || m.access_token) AS used_banners
+         FROM media m
+         ORDER BY coalesce(m.added_at, m.created_at) DESC LIMIT 300`,
+        [],
+        (r) => {
+          const sha256 = String(r.sha256);
+          const usedNews = num(r.used_news);
+          const usedBanners = num(r.used_banners);
+          const stored = mediaPurposeOf(r.purpose);
+          return {
+            id: sha256,
+            url: mediaPath(String(r.access_token ?? "")),
+            name: r.name ? String(r.name)
+              : r.source_url ? String(r.source_url).split("/").pop() || "Imagem"
+              : "Imagem sem nome",
+            // Cópia antiga sem uso definido herda o uso real.
+            purpose: stored !== "geral" ? stored
+              : usedBanners > 0 ? "banner" as const
+              : usedNews > 0 ? "aviso" as const : "geral" as const,
+            contentType: String(r.content_type),
+            byteSize: num(r.byte_size),
+            addedAt: r.added_at ? num(r.added_at) : num(r.created_at),
+            inLibrary: bool(r.in_library),
+            builtin: false,
+            usedNews,
+            usedBanners,
+          };
+        },
+        LARGE_QUERY_TIMEOUT_MS,
+      );
+      return { images: rows };
+    },
+  ),
+
+  /* Upload do aparelho: o cliente manda base64 (já reduzido se
+     grande); o servidor confere assinatura e tamanho, deduplica
+     pelo hash e guarda na biblioteca com nome/uso. */
+  adminMediaUpload: defineAction(
+    z.object({
+      token: tokenField,
+      name: z.string().trim().min(1, "Dê um nome à imagem.").max(120),
+      purpose: z.enum(MEDIA_PURPOSES).default("geral"),
+      dataBase64: z.string().min(100).max(4_000_000),
+    }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(args.dataBase64)) {
+        throw new Error("Arquivo de imagem inválido. Escolha outra imagem.");
+      }
+      const bytes = Buffer.from(args.dataBase64, "base64");
+      if (bytes.length === 0 || bytes.length > MAX_IMAGE_BYTES) {
+        throw new Error(
+          `Imagem grande demais (máximo ${Math.round(MAX_IMAGE_BYTES / 1024 / 1024)} MB). `
+          + "Reduza o tamanho e tente de novo.",
+        );
+      }
+      const contentType = sniffImageType(bytes);
+      if (!contentType) {
+        throw new Error(
+          "Formato não aceito. Use imagem JPG, PNG, WebP ou GIF.",
+        );
+      }
+      const { createHash } = await import("node:crypto");
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      const now = Date.now();
+      await exec(
+        `INSERT INTO media
+           (sha256, content_type, byte_size, bytes, source_url, created_at,
+            name, purpose, in_library, added_at, access_token)
+         VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 1, ?, ?)
+         ON CONFLICT(sha256) DO UPDATE SET
+           created_at = excluded.created_at,
+           name = excluded.name,
+           purpose = excluded.purpose,
+           in_library = 1,
+           added_at = coalesce(media.added_at, excluded.added_at)`,
+        [sha256, contentType, bytes.length, bytes, now,
+         args.name, args.purpose, now, newMediaToken()],
+      );
+      await logAudit(admin, "imagem_biblioteca_enviada",
+        `${args.name} (${args.purpose})`, ctx);
+      const token = await mediaTokenFor(sha256);
+      return { ok: true, id: sha256, url: token ? mediaPath(token) : "" };
+    },
+  ),
+
+  /* Renomear / mudar o uso / guardar na biblioteca uma cópia que já
+     existe (ex.: imagem copiada de um link antigo). */
+  adminMediaUpdate: defineAction(
+    z.object({
+      token: tokenField,
+      id: z.string().regex(/^[a-f0-9]{64}$/),
+      name: z.string().trim().min(1, "Dê um nome à imagem.").max(120),
+      purpose: z.enum(MEDIA_PURPOSES),
+    }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      const rows = await query(
+        `UPDATE media SET name = ?, purpose = ?, in_library = 1,
+                added_at = coalesce(added_at, ?)
+         WHERE sha256 = ? RETURNING sha256`,
+        [args.name, args.purpose, Date.now(), args.id],
+        (r) => String(r.sha256),
+      );
+      if (rows.length === 0) throw new Error("Imagem não encontrada.");
+      await logAudit(admin, "imagem_biblioteca_editada",
+        `${args.name} (${args.purpose})`, ctx);
+      return { ok: true };
+    },
+  ),
+
+  /* Excluir da biblioteca: imagem em uso em aviso/banner não sai
+     (quebraria o conteúdo publicado); primeiro troque/remova de lá. */
+  adminMediaDelete: defineAction(
+    z.object({
+      token: tokenField,
+      id: z.string().regex(/^[a-f0-9]{64}$/),
+    }),
+    async (args, ctx) => {
+      const admin = await requireAdmin(args.token);
+      const usage = await mediaUsage(args.id);
+      if (usage.news > 0 || usage.banners > 0) {
+        const parts = [
+          usage.banners > 0 ? `${usage.banners} banner(s)` : "",
+          usage.news > 0 ? `${usage.news} aviso(s)` : "",
+        ].filter(Boolean).join(" e ");
+        throw new Error(
+          `Esta imagem está em uso em ${parts}. `
+          + "Troque a imagem lá primeiro, depois exclua da biblioteca.",
+        );
+      }
+      const rows = await query(
+        "DELETE FROM media WHERE sha256 = ? RETURNING name",
+        [args.id],
+        (r) => (r.name ? String(r.name) : "Imagem"),
+      );
+      if (rows.length === 0) throw new Error("Imagem não encontrada.");
+      await logAudit(admin, "imagem_biblioteca_excluida", rows[0] ?? null, ctx);
+      return { ok: true };
     },
   ),
 

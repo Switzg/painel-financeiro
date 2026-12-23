@@ -186,7 +186,7 @@ export function sanitizeRichHtml(input: string): string {
       attrHtml = ` href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer"`;
     } else if (tag === "img") {
       const rawSrc = decodeEntities(get("src")).trim();
-      const src = /^\/api\/media\?h=[a-f0-9]{64}$/.test(rawSrc)
+      const src = /^\/api\/media\?t=[A-Za-z0-9_-]{43,64}$/.test(rawSrc)
         ? rawSrc : safeRichUrl(rawSrc);
       if (!src) continue;
       const alt = escapeHtml(decodeEntities(get("alt")).slice(0, 200));
