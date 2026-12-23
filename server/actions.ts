@@ -3389,13 +3389,12 @@ async function trackEngagement(
    aceitos para converter referência velha no caminho interno. */
 const MEDIA_PURPOSES = ["banner", "aviso", "geral"] as const;
 type MediaPurpose = (typeof MEDIA_PURPOSES)[number];
+// Só as artes originais têm caminho público antigo (legacyPaths);
+// arte nova do mesmo uso (ex.: Natal) não pode herdar o caminho da
+// outra, senão referência velha passaria a mostrar a arte errada.
 const LEGACY_BUILTIN_PATHS: Record<string, string> = Object.fromEntries(
-  BUILTIN_MEDIA.flatMap((m) => {
-    const legacy = m.purpose === "banner"
-      ? ["/banner-meryw.png", "/images/banner/banner-meryw.png"]
-      : ["/aviso-meryw.png", "/images/avisos/aviso-meryw.png"];
-    return legacy.map((old) => [old, m.sha256]);
-  }),
+  BUILTIN_MEDIA.flatMap((m) =>
+    (m.legacyPaths ?? []).map((old) => [old, m.sha256])),
 );
 
 function mediaPurposeOf(v: unknown): MediaPurpose {

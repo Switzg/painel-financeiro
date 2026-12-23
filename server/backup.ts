@@ -683,7 +683,8 @@ const EPHEMERAL_TABLES = [
 function isInternalSettingKey(key: string): boolean {
   return key.startsWith("schema_ready_") || key === "cards_migrated_v1"
     || key === "public_expenses_migrated_v18"
-    || key === "entitlements_migrated_v21";
+    || key === "entitlements_migrated_v21"
+    || key === "natal_banner_seeded_2026";
 }
 
 type BackupRow = Record<string, string | number | null>;
@@ -1379,7 +1380,8 @@ async function restorePayloadV2(payloadRaw: unknown): Promise<RestoreResult> {
         sql: `DELETE FROM app_settings
               WHERE key NOT LIKE 'schema_ready_%' AND key <> 'cards_migrated_v1'
                 AND key <> 'public_expenses_migrated_v18'
-                AND key <> 'entitlements_migrated_v21'`,
+                AND key <> 'entitlements_migrated_v21'
+                AND key <> 'natal_banner_seeded_2026'`,
         args: [],
       },
     ];

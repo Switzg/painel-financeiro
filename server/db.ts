@@ -940,9 +940,9 @@ async function finishSchemaSetup() {
           randomBytes(32).toString("base64url")],
       })),
       ...BUILTIN_MEDIA.flatMap((m) => {
-        const legacy = m.purpose === "banner"
-          ? ["/banner-meryw.png", "/images/banner/banner-meryw.png"]
-          : ["/aviso-meryw.png", "/images/avisos/aviso-meryw.png"];
+        // Só as artes originais têm caminho público antigo; arte
+        // nova do mesmo uso (Natal) não herda o caminho da outra.
+        const legacy = m.legacyPaths ?? [];
         const path = `/api/media?h=${m.sha256}`;
         return legacy.flatMap((oldPath) => [
           { sql: "UPDATE banners SET image_url = ? WHERE image_url = ?",
@@ -952,6 +952,47 @@ async function finishSchemaSetup() {
           { sql: "UPDATE news SET body = replace(body, ?, ?) WHERE instr(body, ?) > 0",
             args: [oldPath, path, oldPath] },
         ]);
+      }),
+      // Banner de Natal 2026 (schema v24, pedido do Gustavo): as
+      // artes de Natal entram na biblioteca acima e o banner nasce
+      // ativo UMA única vez, na frente da faixa (os demais descem
+      // uma posição, mantendo a ordem entre eles). O marcador
+      // impede duplicar e respeita o admin: se ele excluir,
+      // suspender, desativar ou editar o banner, a preparação do
+      // schema nunca recria nem desfaz. A imagem entra pelo
+      // caminho ?h= e o laço de tokens logo abaixo converte para
+      // ?t=<token>, como nas demais referências internas.
+      ...BUILTIN_MEDIA.filter((m) => m.seedBannerTitle).flatMap((m) => {
+        const title = m.seedBannerTitle ?? "";
+        const hashPath = `/api/media?h=${m.sha256}`;
+        // Já existe um banner igual (ex.: restaurado de backup)?
+        // Não duplica. Compara título + imagem (caminho ?h= ou o
+        // caminho ?t= atual da arte na biblioteca).
+        const notSeeded = `NOT EXISTS (SELECT 1 FROM app_settings
+                            WHERE key = 'natal_banner_seeded_2026')
+                          AND NOT EXISTS (SELECT 1 FROM banners
+                            WHERE title = ?
+                              AND image_url IN (?, (SELECT
+                                '/api/media?t=' || access_token
+                                FROM media WHERE sha256 = ?)))`;
+        return [
+          {
+            sql: `UPDATE banners SET sort = sort + 1 WHERE ${notSeeded}`,
+            args: [title, hashPath, m.sha256],
+          },
+          {
+            sql: `INSERT INTO banners
+                    (title, description, image_url, link_url, active,
+                     sort, views, clicks, created_at, updated_at)
+                  SELECT ?, ?, ?, NULL, 1, 0, 0, 0, ?, ?
+                  WHERE ${notSeeded}`,
+            args: [title, m.seedBannerDescription ?? "", hashPath,
+              now, now, title, hashPath, m.sha256],
+          },
+          `INSERT INTO app_settings (key, value)
+           VALUES ('natal_banner_seeded_2026', '1')
+           ON CONFLICT(key) DO UPDATE SET value = '1'`,
+        ];
       }),
     ],
     "write",
@@ -1003,7 +1044,7 @@ async function finishSchemaSetup() {
 // maior parte do atraso ao abrir o painel. Com o marcador, a instância
 // fria faz 1 consulta e segue. Ao mudar o schema, suba a versão do
 // marcador para a preparação completa rodar de novo uma vez.
-const SCHEMA_MARKER = "schema_ready_v23";
+const SCHEMA_MARKER = "schema_ready_v24";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {
