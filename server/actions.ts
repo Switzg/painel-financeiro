@@ -2963,8 +2963,15 @@ async function checkCoupon(
     ? await queryOne("SELECT * FROM plans WHERE id = ?", [planId], toPlanRow)
     : null;
   if (planId && !plan) return fail("Plano não encontrado.");
+  const discounts = plan ? [] : (await query(
+    "SELECT * FROM plans WHERE active = 1 AND price_cents > 0 ORDER BY price_cents, id",
+    [], toPlanRow,
+  )).map((pl) => ({
+    planId: pl.id, planName: pl.name, priceCents: pl.priceCents,
+    discountedPriceCents: Math.round(pl.priceCents * (100 - coupon.percent) / 100),
+  }));
   const base = {
-    ok: true, kind: "cupom" as const, code: coupon.code,
+    ok: true, kind: "cupom" as const, code: coupon.code, discounts,
     percent: coupon.percent,
     planId: plan?.id ?? null,
     planName: plan?.name ?? coupon.planName,
