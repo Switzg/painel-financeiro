@@ -43,6 +43,13 @@ export type NewsOut = {
   createdAt: string; updatedAt: string;
 };
 
+export type MediaPurpose = "banner" | "aviso" | "geral";
+export type LibraryImageOut = {
+  id: string; url: string; name: string; purpose: MediaPurpose;
+  contentType: string; byteSize: number; addedAt: number;
+  inLibrary: boolean; builtin: boolean;
+  usedNews: number; usedBanners: number;
+};
 export type BannerOut = {
   id: number; title: string; description: string;
   imageUrl: string | null; linkUrl: string | null;
@@ -1241,6 +1248,22 @@ export interface Actions {
       ok: boolean; copied: number; failed: number;
       mediaRemoved?: number; mediaBytesRemoved?: number;
     };
+  };
+  adminMediaList: {
+    args: { token: string };
+    result: { images: LibraryImageOut[] };
+  };
+  adminMediaUpload: {
+    args: { token: string; name: string; purpose: MediaPurpose; dataBase64: string };
+    result: { ok: boolean; id: string; url: string };
+  };
+  adminMediaUpdate: {
+    args: { token: string; id: string; name: string; purpose: MediaPurpose };
+    result: { ok: boolean };
+  };
+  adminMediaDelete: {
+    args: { token: string; id: string };
+    result: { ok: boolean };
   };
   reportCreate: {
     args: { token: string; username: string; reason: string; detail?: string };

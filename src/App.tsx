@@ -397,6 +397,7 @@ const ADMIN_SECTIONS: AdminMenuItem[] = [
   { value: "conteudo", Icon: Newspaper, label: "Avisos e banners", shortLabel: "Avisos", subs: [
     { value: "avisos", label: "Avisos", hint: "Novidades para os membros", Icon: Newspaper },
     { value: "banners", label: "Banners", hint: "Faixa no topo do painel", Icon: ImageIcon },
+    { value: "imagens", label: "Biblioteca de imagens", hint: "Imagens guardadas no site", Icon: Layers },
   ] },
   { value: "denuncias", Icon: Flag, label: "Denúncias" },
   { value: "console", Icon: Terminal, label: "Console" },
@@ -7892,6 +7893,16 @@ type ExtraApi = {
       ok: boolean; copied: number; failed: number;
       mediaRemoved?: number; mediaBytesRemoved?: number;
     }>;
+  adminMediaList: (a: { token: string }) =>
+    Promise<{ images: LibraryImageOut[] }>;
+  adminMediaUpload: (a: {
+    token: string; name: string; purpose: MediaPurpose; dataBase64: string;
+  }) => Promise<{ ok: boolean; id: string; url: string }>;
+  adminMediaUpdate: (a: {
+    token: string; id: string; name: string; purpose: MediaPurpose;
+  }) => Promise<{ ok: boolean }>;
+  adminMediaDelete: (a: { token: string; id: string }) =>
+    Promise<{ ok: boolean }>;
   reportCreate: (a: { token: string; username: string; reason: string; detail: string }) =>
     Promise<{ ok: boolean; id?: number }>;
   myReports: (a: { token: string }) => Promise<{ reports: ReportOut[] }>;
@@ -7973,12 +7984,12 @@ function safeHttpUrl(raw: string | null | undefined): string | null {
   } catch { return null; }
 }
 
-/* Imagem do painel: cópia interna (/api/media?h=...) ou, só na
+/* Imagem do painel: cópia interna (/api/media?t=<token>) ou, só na
    prévia do admin antes de copiar, URL externa. Membro só recebe
    caminho interno do servidor. */
 function safeImageUrl(raw: string | null | undefined): string | null {
   const v = (raw ?? "").trim();
-  if (/^\/api\/media\?h=[a-f0-9]{64}$/.test(v)) return v;
+  if (/^\/api\/media\?t=[A-Za-z0-9_-]{43,64}$/.test(v)) return v;
   return safeHttpUrl(v);
 }
 
@@ -8020,7 +8031,7 @@ function useExternalImageCopy(
   const requested = useRef("");
   useEffect(() => {
     const v = imageUrl.trim();
-    if (!v || /^\/api\/media\?h=[a-f0-9]{64}$/.test(v)) return;
+    if (!v || /^\/api\/media\?t=[A-Za-z0-9_-]{43,64}$/.test(v)) return;
     if (!safeHttpUrl(v) || requested.current === v) return;
     const timer = setTimeout(() => {
       requested.current = v;
@@ -9645,6 +9656,504 @@ function ContentItemMenu({ label, suspended, busy, onEdit, onToggleSuspended, on
   );
 }
 
+/* ---------- Biblioteca de imagens ----------
+   Espaço organizado das imagens do site (banners/avisos): ficam
+   guardadas no próprio Meryw (tabela media), com nome e uso, para
+   escolher ao criar banner/aviso sem caçar link externo. Upload do
+   aparelho com redução automática se a foto for grande. */
+type MediaPurpose = "banner" | "aviso" | "geral";
+type LibraryImageOut = {
+  id: string; url: string; name: string; purpose: MediaPurpose;
+  contentType: string; byteSize: number; addedAt: number;
+  inLibrary: boolean; builtin: boolean;
+  usedNews: number; usedBanners: number;
+};
+const MEDIA_PURPOSE_LABEL: Record<MediaPurpose, string> = {
+  banner: "Banner", aviso: "Aviso", geral: "Geral",
+};
+const MEDIA_PURPOSE_OPTIONS = [
+  { value: "banner", label: "Banner" },
+  { value: "aviso", label: "Aviso" },
+  { value: "geral", label: "Geral" },
+];
+
+function formatBytes(n: number): string {
+  if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1).replace(".", ",")} MB`;
+  return `${Math.max(1, Math.round(n / 1024))} KB`;
+}
+
+/* Lê o arquivo do aparelho e devolve base64 pronto para o servidor.
+   Foto grande é reduzida no próprio aparelho (máx. 1920px, WebP/JPEG)
+   para caber no limite sem o admin precisar de outro programa. */
+async function fileToUploadBase64(file: File): Promise<string> {
+  const LIMIT = 2_500_000;
+  const toBase64 = (blob: Blob) => new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const v = String(reader.result ?? "");
+      resolve(v.slice(v.indexOf(",") + 1));
+    };
+    reader.onerror = () => reject(new Error("Não foi possível ler o arquivo."));
+    reader.readAsDataURL(blob);
+  });
+  if (file.size <= LIMIT
+    && ["image/jpeg", "image/png", "image/webp", "image/gif"].includes(file.type)) {
+    return toBase64(file);
+  }
+  const bitmap = await createImageBitmap(file).catch(() => null);
+  if (!bitmap) {
+    throw new Error("Formato não aceito. Use imagem JPG, PNG, WebP ou GIF.");
+  }
+  const scale = Math.min(1, 1920 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Não foi possível preparar a imagem neste aparelho.");
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  for (const [type, quality] of [["image/webp", 0.85], ["image/jpeg", 0.85], ["image/jpeg", 0.7]] as const) {
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, type, quality));
+    if (blob && blob.size <= LIMIT) return toBase64(blob);
+  }
+  throw new Error("Imagem grande demais mesmo reduzida. Escolha outra.");
+}
+
+function useLibraryImages() {
+  const { token } = useAuth();
+  return useQuery({
+    queryKey: ["admin-media"],
+    queryFn: () => apiX.adminMediaList({ token }),
+  });
+}
+
+/* Botões junto ao campo de imagem do banner/aviso: escolher da
+   biblioteca ou enviar do aparelho (já entra na biblioteca). */
+function ImageLibraryButtons({ purpose, onPick, onError }: {
+  purpose: MediaPurpose;
+  onPick: (url: string) => void;
+  onError: (msg: string) => void;
+}) {
+  const { token } = useAuth();
+  const queryClient = useQueryClient();
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const onFile = async (file: File | undefined) => {
+    if (!file) return;
+    setUploading(true);
+    try {
+      const dataBase64 = await fileToUploadBase64(file);
+      const name = file.name.replace(/\.[^.]+$/, "").slice(0, 120) || "Imagem";
+      const r = await apiX.adminMediaUpload({ token, name, purpose, dataBase64 });
+      queryClient.invalidateQueries({ queryKey: ["admin-media"] });
+      onPick(r.url);
+      onError("");
+    } catch (e) {
+      onError(errText(e, "Não foi possível enviar a imagem."));
+    } finally {
+      setUploading(false);
+      if (fileRef.current) fileRef.current.value = "";
+    }
+  };
+  return (
+    <div className="mt-2 flex flex-wrap gap-2">
+      <button type="button" className={X_GHOST} onClick={() => setPickerOpen(true)}>
+        <ImageIcon size={14} aria-hidden /> Escolher da biblioteca
+      </button>
+      <button type="button" className={X_GHOST} disabled={uploading}
+        onClick={() => fileRef.current?.click()}>
+        <Upload size={14} aria-hidden />
+        {uploading ? "Enviando…" : "Enviar do aparelho"}
+      </button>
+      <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp,image/gif"
+        className="hidden" aria-label="Enviar imagem do aparelho"
+        onChange={(e) => void onFile(e.target.files?.[0])} />
+      {pickerOpen && (
+        <ImagePickerModal purpose={purpose}
+          onClose={() => setPickerOpen(false)}
+          onPick={(url) => { onPick(url); setPickerOpen(false); }} />
+      )}
+    </div>
+  );
+}
+
+function ImagePickerModal({ purpose, onClose, onPick }: {
+  purpose: MediaPurpose;
+  onClose: () => void;
+  onPick: (url: string) => void;
+}) {
+  const list = useLibraryImages();
+  const [filter, setFilter] = useState<"uso" | "todas">("uso");
+  const [search, setSearch] = useState("");
+  const images = (list.data?.images ?? []).filter((img) =>
+    (filter === "todas" || img.purpose === purpose || img.purpose === "geral")
+    && img.name.toLowerCase().includes(search.trim().toLowerCase()));
+  return (
+    <Modal title="Escolher imagem da biblioteca" onClose={onClose} wide>
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex gap-1.5" role="group" aria-label="Filtrar imagens">
+          {([["uso", `Para ${MEDIA_PURPOSE_LABEL[purpose].toLowerCase()}`],
+             ["todas", "Todas"]] as const).map(([value, label]) => (
+            <button key={value} type="button" aria-pressed={filter === value}
+              onClick={() => setFilter(value)}
+              className={`min-h-9 rounded-full px-3 py-1.5 text-xs font-extrabold transition-colors ${
+                filter === value
+                  ? "bg-[var(--brand)] text-[var(--on-brand)]"
+                  : "border border-[var(--border)] hover:border-[var(--brand)]"}`}>
+              {label}
+            </button>
+          ))}
+        </div>
+        <label className="relative ml-auto min-w-40 flex-1 sm:max-w-56">
+          <Search size={14} aria-hidden
+            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--dim)]" />
+          <input value={search} onChange={(e) => setSearch(e.target.value)}
+            placeholder="Buscar pelo nome" aria-label="Buscar imagem pelo nome"
+            className="w-full rounded-full border border-[var(--border)] bg-[var(--bg)] py-2 pl-9 pr-3 text-sm font-semibold outline-none focus:border-[var(--brand)]" />
+        </label>
+      </div>
+      {list.isPending && <p className="py-6 text-sm text-[var(--dim)]">Carregando imagens…</p>}
+      {list.error && (
+        <ErrorCard title="Não foi possível carregar a biblioteca."
+          onRetry={() => list.refetch()} />
+      )}
+      {list.data && images.length === 0 && (
+        <p className="py-6 text-sm font-semibold text-[var(--dim)]">
+          Nenhuma imagem aqui ainda. Envie do aparelho ou veja em
+          Avisos e banners → Biblioteca de imagens.
+        </p>
+      )}
+      <ul className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
+        {images.map((img) => (
+          <li key={img.id}>
+            <button type="button" onClick={() => onPick(img.url)}
+              aria-label={`Usar imagem ${img.name}`}
+              className="group block w-full overflow-hidden rounded-2xl border border-[var(--border)] text-left transition-colors hover:border-[var(--brand)]">
+              <SafeImage src={img.url} alt=""
+                className="h-24 w-full object-cover"
+                fallback={(
+                  <span className="grid h-24 w-full place-items-center bg-[var(--brand-soft)] text-[var(--brand)]">
+                    <ImageIcon size={20} aria-hidden />
+                  </span>
+                )} />
+              <span className="block px-2.5 py-2">
+                <span className="block truncate text-xs font-extrabold">{img.name}</span>
+                <span className="block text-[11px] font-semibold text-[var(--dim)]">
+                  {MEDIA_PURPOSE_LABEL[img.purpose]} · {formatBytes(img.byteSize)}
+                </span>
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </Modal>
+  );
+}
+
+function AdminImageLibrarySection({ showNotice }: { showNotice: (m: string) => void }) {
+  const { token } = useAuth();
+  const queryClient = useQueryClient();
+  const list = useLibraryImages();
+  const [filter, setFilter] = useState<"todas" | MediaPurpose>("todas");
+  const [search, setSearch] = useState("");
+  const [sort, setSort] = useState("recentes");
+  const [error, setError] = useState("");
+  const [copiedId, setCopiedId] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState("");
+  const [editingId, setEditingId] = useState("");
+  const [editName, setEditName] = useState("");
+  const [editPurpose, setEditPurpose] = useState<MediaPurpose>("geral");
+  const [uploadName, setUploadName] = useState("");
+  const [uploadPurpose, setUploadPurpose] = useState<MediaPurpose>("banner");
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploadPreview, setUploadPreview] = useState("");
+  const [uploading, setUploading] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ["admin-media"] });
+
+  const pickFile = (file: File | undefined) => {
+    if (!file) return;
+    setUploadFile(file);
+    if (!uploadName.trim()) {
+      setUploadName(file.name.replace(/\.[^.]+$/, "").slice(0, 120));
+    }
+    setUploadPreview((old) => {
+      if (old) URL.revokeObjectURL(old);
+      return URL.createObjectURL(file);
+    });
+  };
+  const submitUpload = async () => {
+    if (!uploadFile) { setError("Escolha uma imagem do aparelho primeiro."); return; }
+    setUploading(true);
+    try {
+      const dataBase64 = await fileToUploadBase64(uploadFile);
+      await apiX.adminMediaUpload({
+        token, name: uploadName.trim() || "Imagem",
+        purpose: uploadPurpose, dataBase64,
+      });
+      setError("");
+      setUploadFile(null); setUploadName("");
+      setUploadPreview((old) => { if (old) URL.revokeObjectURL(old); return ""; });
+      if (fileRef.current) fileRef.current.value = "";
+      refresh();
+      showNotice("Imagem guardada na biblioteca.");
+    } catch (e) {
+      setError(errText(e, "Não foi possível enviar a imagem."));
+    } finally {
+      setUploading(false);
+    }
+  };
+  const copyLink = async (img: LibraryImageOut) => {
+    const link = `${window.location.origin}${img.url}`;
+    try {
+      await navigator.clipboard.writeText(link);
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = link;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    }
+    setCopiedId(img.id);
+    setTimeout(() => setCopiedId((cur) => (cur === img.id ? "" : cur)), 2000);
+  };
+  const saveEdit = useMutation({
+    mutationFn: (img: LibraryImageOut) => apiX.adminMediaUpdate({
+      token, id: img.id, name: editName.trim(), purpose: editPurpose,
+    }),
+    onSuccess: () => {
+      setError(""); setEditingId(""); refresh();
+      showNotice("Imagem atualizada na biblioteca.");
+    },
+    onError: (e) => setError(errText(e, "Não foi possível atualizar a imagem.")),
+  });
+  const remove = useMutation({
+    mutationFn: (img: LibraryImageOut) => apiX.adminMediaDelete({ token, id: img.id }),
+    onSuccess: () => {
+      setError(""); setConfirmDeleteId(""); refresh();
+      showNotice("Imagem excluída da biblioteca.");
+    },
+    onError: (e) => { setConfirmDeleteId(""); setError(errText(e, "Não foi possível excluir a imagem.")); },
+  });
+
+  const all = list.data?.images ?? [];
+  const counts: Record<string, number> = {
+    todas: all.length,
+    banner: all.filter((i) => i.purpose === "banner").length,
+    aviso: all.filter((i) => i.purpose === "aviso").length,
+    geral: all.filter((i) => i.purpose === "geral").length,
+  };
+  const images = all
+    .filter((img) => (filter === "todas" || img.purpose === filter)
+      && img.name.toLowerCase().includes(search.trim().toLowerCase()))
+    .sort((a, b) => sort === "nome"
+      ? a.name.localeCompare(b.name, "pt-BR")
+      : sort === "tamanho" ? b.byteSize - a.byteSize
+      : b.addedAt - a.addedAt);
+
+  return (
+    <section aria-label="Biblioteca de imagens" className="card min-w-0 scroll-mt-24 p-4 sm:p-5">
+      <div className="flex flex-wrap items-center gap-3">
+        <ImageIcon size={18} className="text-[var(--brand)]" aria-hidden />
+        <h2 className="text-lg font-black tracking-tight">Biblioteca de imagens</h2>
+        <span className="rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--brand)]">
+          {all.length} {all.length === 1 ? "imagem" : "imagens"}
+        </span>
+      </div>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        As imagens ficam guardadas no próprio Meryw, organizadas por uso —
+        e o link de cada uma leva um código aleatório longo que não dá
+        para adivinhar (sem o código certo, dá erro; outro site embutindo
+        a imagem também é bloqueado). Ao criar um banner ou aviso, escolha
+        daqui — sem depender
+        de link de outro site. Imagem em uso não pode ser excluída.
+      </p>
+      {error && <p role="alert" className="mt-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+
+      <form className="mt-4 rounded-2xl bg-[var(--surface-alt)] p-4"
+        onSubmit={(e) => { e.preventDefault(); void submitUpload(); }}>
+        <p className="text-sm font-black">Enviar imagem do aparelho</p>
+        <div className="mt-3 grid items-end gap-3 sm:grid-cols-[auto_1fr_12rem_auto]">
+          <button type="button" onClick={() => fileRef.current?.click()}
+            className="grid h-20 w-32 shrink-0 place-items-center overflow-hidden rounded-2xl border border-dashed border-[var(--border)] bg-[var(--bg)] text-[var(--dim)] transition-colors hover:border-[var(--brand)] hover:text-[var(--brand)]"
+            aria-label="Escolher imagem do aparelho">
+            {uploadPreview
+              ? <img src={uploadPreview} alt="Prévia da imagem escolhida" className="h-full w-full object-cover" />
+              : <span className="flex flex-col items-center gap-1 text-xs font-extrabold">
+                  <Upload size={18} aria-hidden /> Escolher
+                </span>}
+          </button>
+          <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp,image/gif"
+            className="hidden" aria-label="Arquivo de imagem"
+            onChange={(e) => pickFile(e.target.files?.[0])} />
+          <label className={X_LABEL}>Nome
+            <input value={uploadName} maxLength={120}
+              onChange={(e) => setUploadName(e.target.value)}
+              placeholder="Ex.: Banner de boas-vindas" className={X_INPUT} />
+          </label>
+          <div>
+            <span className={X_LABEL}>Uso</span>
+            <Dropdown ariaLabel="Uso da imagem" value={uploadPurpose}
+              options={MEDIA_PURPOSE_OPTIONS}
+              onChange={(v) => setUploadPurpose(v as MediaPurpose)}
+              className="mt-1 w-full" />
+          </div>
+          <button type="submit" disabled={uploading || !uploadFile} className={X_PRIMARY}>
+            {uploading ? "Enviando…" : "Guardar na biblioteca"}
+          </button>
+        </div>
+        <p className="mt-2 text-xs font-semibold text-[var(--dim)]">
+          JPG, PNG, WebP ou GIF. Foto grande é reduzida automaticamente
+          neste aparelho antes de enviar.
+        </p>
+      </form>
+
+      <div className="mt-4 flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filtrar por uso">
+          {([["todas", "Todas"], ["banner", "Banners"],
+             ["aviso", "Avisos"], ["geral", "Geral"]] as const).map(([value, label]) => (
+            <button key={value} type="button" aria-pressed={filter === value}
+              onClick={() => setFilter(value)}
+              className={`min-h-9 rounded-full px-3 py-1.5 text-xs font-extrabold transition-colors ${
+                filter === value
+                  ? "bg-[var(--brand)] text-[var(--on-brand)]"
+                  : "border border-[var(--border)] hover:border-[var(--brand)]"}`}>
+              {label} · {counts[value]}
+            </button>
+          ))}
+        </div>
+        <label className="relative min-w-40 flex-1 sm:ml-auto sm:max-w-56">
+          <Search size={14} aria-hidden
+            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--dim)]" />
+          <input value={search} onChange={(e) => setSearch(e.target.value)}
+            placeholder="Buscar pelo nome" aria-label="Buscar imagem pelo nome"
+            className="w-full rounded-full border border-[var(--border)] bg-[var(--bg)] py-2 pl-9 pr-3 text-sm font-semibold outline-none focus:border-[var(--brand)]" />
+        </label>
+        <Dropdown ariaLabel="Ordenar imagens" value={sort}
+          options={[
+            { value: "recentes", label: "Mais recentes" },
+            { value: "nome", label: "Nome (A–Z)" },
+            { value: "tamanho", label: "Maior tamanho" },
+          ]}
+          onChange={setSort} />
+      </div>
+
+      {list.isPending && <p className="py-6 text-sm text-[var(--dim)]">Carregando imagens…</p>}
+      {list.error && (
+        <ErrorCard title="Não foi possível carregar a biblioteca."
+          onRetry={() => list.refetch()} />
+      )}
+      {list.data && images.length === 0 && (
+        <p className="py-6 text-sm font-semibold text-[var(--dim)]">
+          Nenhuma imagem neste filtro. Envie a primeira acima.
+        </p>
+      )}
+      <ul className="mt-4 grid grid-cols-1 gap-3 min-[480px]:grid-cols-2 lg:grid-cols-3">
+        {images.map((img) => {
+          const inUse = img.usedBanners + img.usedNews;
+          return (
+            <li key={img.id}
+              className="min-w-0 overflow-hidden rounded-2xl border border-[var(--border)]">
+              <SafeImage src={img.url} alt=""
+                className="h-32 w-full object-cover"
+                fallback={(
+                  <span className="grid h-32 w-full place-items-center bg-[var(--brand-soft)] text-[var(--brand)]">
+                    <ImageIcon size={22} aria-hidden />
+                  </span>
+                )} />
+              <div className="p-3">
+                <p className="flex flex-wrap items-center gap-1.5">
+                  <span className="min-w-0 truncate text-sm font-black" title={img.name}>
+                    {img.name}
+                  </span>
+                  <span className="rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--brand)]">
+                    {MEDIA_PURPOSE_LABEL[img.purpose]}
+                  </span>
+                  {!img.inLibrary && (
+                    <span className="rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--dim)]">
+                      cópia em uso
+                    </span>
+                  )}
+                </p>
+                <p className="num mt-1 text-xs font-semibold text-[var(--dim)]">
+                  {formatBytes(img.byteSize)}
+                  {img.addedAt ? ` · ${dateOnlyLabel(new Date(img.addedAt).toISOString())}` : ""}
+                  {inUse > 0
+                    ? ` · em uso: ${[
+                        img.usedBanners ? `${img.usedBanners} banner(s)` : "",
+                        img.usedNews ? `${img.usedNews} aviso(s)` : "",
+                      ].filter(Boolean).join(", ")}`
+                    : " · sem uso no momento"}
+                </p>
+                {editingId === img.id ? (
+                  <div className="mt-3 grid gap-2">
+                    <label className={X_LABEL}>Nome
+                      <input value={editName} maxLength={120}
+                        onChange={(e) => setEditName(e.target.value)}
+                        className={X_INPUT} />
+                    </label>
+                    <div>
+                      <span className={X_LABEL}>Uso</span>
+                      <Dropdown ariaLabel="Uso da imagem" value={editPurpose}
+                        options={MEDIA_PURPOSE_OPTIONS}
+                        onChange={(v) => setEditPurpose(v as MediaPurpose)}
+                        className="mt-1 w-full" />
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" disabled={saveEdit.isPending || !editName.trim()}
+                        onClick={() => saveEdit.mutate(img)} className={X_PRIMARY}>
+                        {saveEdit.isPending ? "Salvando…" : "Salvar"}
+                      </button>
+                      <button type="button" className={X_GHOST}
+                        onClick={() => setEditingId("")}>Cancelar</button>
+                    </div>
+                  </div>
+                ) : confirmDeleteId === img.id ? (
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <button type="button" disabled={remove.isPending}
+                      onClick={() => remove.mutate(img)}
+                      className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[var(--expense)] px-3.5 py-2 text-xs font-black text-[var(--on-expense)] disabled:opacity-60">
+                      Confirmar exclusão
+                    </button>
+                    <button type="button" className={X_GHOST}
+                      onClick={() => setConfirmDeleteId("")}>Cancelar</button>
+                  </div>
+                ) : (
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <button type="button" className={X_GHOST}
+                      onClick={() => void copyLink(img)}>
+                      <Copy size={14} aria-hidden />
+                      {copiedId === img.id ? "Link copiado!" : "Copiar link"}
+                    </button>
+                    <>
+                        <button type="button" className={X_GHOST}
+                          onClick={() => {
+                            setEditingId(img.id);
+                            setEditName(img.name);
+                            setEditPurpose(img.purpose);
+                          }}>
+                          <Pencil size={14} aria-hidden />
+                          {img.inLibrary ? "Editar" : "Guardar e editar"}
+                        </button>
+                        <button type="button" className={X_GHOST}
+                          onClick={() => setConfirmDeleteId(img.id)}>
+                          <Trash2 size={14} aria-hidden /> Excluir
+                        </button>
+                    </>
+                  </div>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
 function AdminContentSections({ showNotice, sub, onSub }: {
   showNotice: (m: string) => void; sub: string; onSub: (sub: string) => void;
 }) {
@@ -9667,6 +10176,9 @@ function AdminContentSections({ showNotice, sub, onSub }: {
       )}
       {sub === "banners" && (
         <AdminBannersSection showNotice={showNotice} createRequest={createRequest} />
+      )}
+      {sub === "imagens" && (
+        <AdminImageLibrarySection showNotice={showNotice} />
       )}
     </>
   );
@@ -9830,11 +10342,16 @@ function AdminNewsSection({ showNotice, createRequest }: { showNotice: (m: strin
               <input value={category} maxLength={60} onChange={(e) => setCategory(e.target.value)}
                 placeholder="Ex.: Novidades" className={X_INPUT} />
             </label>
-            <label className={X_LABEL}>Imagem (URL, opcional)
-              <input value={imageUrl} maxLength={500} inputMode="url"
-                onChange={(e) => setImageUrl(e.target.value)}
-                placeholder="https://…" className={X_INPUT} />
-            </label>
+            <div>
+              <label className={X_LABEL}>Imagem (opcional)
+                <input value={imageUrl} maxLength={500} inputMode="url"
+                  onChange={(e) => setImageUrl(e.target.value)}
+                  placeholder="Escolha da biblioteca ou cole um link https://…"
+                  className={X_INPUT} />
+              </label>
+              <ImageLibraryButtons purpose="aviso"
+                onPick={setImageUrl} onError={setError} />
+            </div>
             <label className="flex cursor-pointer items-center gap-2.5 text-sm font-bold">
               <input type="checkbox" checked={published}
                 onChange={(e) => setPublished(e.target.checked)}
@@ -10027,11 +10544,16 @@ function AdminBannersSection({ showNotice, createRequest }: { showNotice: (m: st
               <input value={description} maxLength={300}
                 onChange={(e) => setDescription(e.target.value)} className={X_INPUT} />
             </label>
-            <label className={X_LABEL}>Imagem (URL, opcional)
-              <input value={imageUrl} maxLength={500} inputMode="url"
-                onChange={(e) => setImageUrl(e.target.value)}
-                placeholder="https://…" className={X_INPUT} />
-            </label>
+            <div>
+              <label className={X_LABEL}>Imagem (opcional)
+                <input value={imageUrl} maxLength={500} inputMode="url"
+                  onChange={(e) => setImageUrl(e.target.value)}
+                  placeholder="Escolha da biblioteca ou cole um link https://…"
+                  className={X_INPUT} />
+              </label>
+              <ImageLibraryButtons purpose="banner"
+                onPick={setImageUrl} onError={setError} />
+            </div>
             <label className={X_LABEL}>Link ao clicar (opcional)
               <input value={linkUrl} maxLength={500} inputMode="url"
                 onChange={(e) => setLinkUrl(e.target.value)}
