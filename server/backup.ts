@@ -582,7 +582,7 @@ function spec(name: string, cols: string): BackupTable {
 
 const BACKUP_TABLES: BackupTable[] = [
   spec("plans", `id:int name:text price_cents:int features:text active:int sort:int
-    created_at:int updated_at:int support_priority:text`),
+    created_at:int updated_at:int support_priority:text entitlements:text~`),
   spec("ticket_categories", `id:int slug:text name:text description:text
     base_priority:text active:int suspended:int sort:int created_at:int updated_at:int`),
   spec("users", `id:int name:text username:text? email:text password_hash:text
@@ -604,10 +604,22 @@ const BACKUP_TABLES: BackupTable[] = [
     closing_day_next_invoice:int created_at:int updated_at:int`),
   spec("card_configs", `user_id:int closing_day:int due_day:int limit_cents:int?
     created_at:int updated_at:int`),
+  // Modo viagem (schema v21) antes dos lançamentos que a referenciam.
+  spec("trips", `id:int user_id:int name:text destination:text?
+    budget_cents:int? start_date:text? end_date:text?
+    created_at:int updated_at:int`),
   spec("transactions", `id:int user_id:int? type:text amount_cents:int date:text
     category_id:int description:text recurring:int series_id:text? status:text
     installment_current:int? installment_total:int? payment_method:text?
-    card_label:text? caixinha_id:int? created_at:int updated_at:int`),
+    card_label:text? caixinha_id:int? trip_id:int?~ created_at:int updated_at:int`),
+  // Dividir conta (schema v21): creator/target são conferidos;
+  // creator_tx_id/target_tx_id NÃO são referência rígida (o
+  // lançamento do outro lado pode sobreviver à exclusão de uma conta).
+  spec("split_requests", `id:int creator_id:int target_id:int description:text
+    total_cents:int share_cents:int date:text category_name:text? status:text
+    creator_tx_id:int? target_tx_id:int? created_at:int responded_at:int?`),
+  spec("subscription_dismissals",
+    "user_id:int merchant_key:text created_at:int"),
   spec("user_goals", `id:int user_id:int title:text target_cents:int
     current_cents:int deadline:text? created_at:int updated_at:int`),
   spec("tickets", `id:int user_id:int subject:text category:text priority:text
@@ -664,7 +676,8 @@ const EPHEMERAL_TABLES = [
     na restauração (marcador de schema, migração antiga de cartões). */
 function isInternalSettingKey(key: string): boolean {
   return key.startsWith("schema_ready_") || key === "cards_migrated_v1"
-    || key === "public_expenses_migrated_v18";
+    || key === "public_expenses_migrated_v18"
+    || key === "entitlements_migrated_v21";
 }
 
 type BackupRow = Record<string, string | number | null>;
@@ -1116,7 +1129,10 @@ const BACKUP_REFS: Record<string, Record<string, string>> = {
   caixinhas: { user_id: "users" },
   cards: { user_id: "users" },
   card_configs: { user_id: "users" },
-  transactions: { user_id: "users", category_id: "categories", caixinha_id: "caixinhas" },
+  trips: { user_id: "users" },
+  transactions: { user_id: "users", category_id: "categories", caixinha_id: "caixinhas", trip_id: "trips" },
+  split_requests: { creator_id: "users", target_id: "users" },
+  subscription_dismissals: { user_id: "users" },
   user_goals: { user_id: "users" },
   tickets: { user_id: "users", assigned_admin_id: "users", category_id: "ticket_categories" },
   ticket_messages: { ticket_id: "tickets", author_user_id: "users" },
@@ -1151,6 +1167,7 @@ const BACKUP_UNIQUES: Record<string, string[]> = {
   ticket_categories: ["slug"],
   passkey_credentials: ["credential_id"],
   trusted_devices: ["user_id+device_hash"],
+  subscription_dismissals: ["user_id+merchant_key"],
 };
 
 function invalidBackup(): Error {
@@ -1178,9 +1195,11 @@ async function validatePayloadV2(
   let totalRows = 0;
   for (const table of BACKUP_TABLES) {
     const rawRows = rawTables[table.name]
-      // Backup v2 anterior aos aparelhos confiáveis: tabela ausente
-      // vale como vazia (os aparelhos são fixados de novo no login).
-      ?? (table.name === "trusted_devices" ? [] : undefined);
+      // Backup v2 anterior a uma tabela nova (aparelhos confiáveis,
+      // viagens, divisões, assinaturas dispensadas): tabela ausente
+      // vale como vazia, para backup antigo continuar restaurando.
+      ?? (["trusted_devices", "trips", "split_requests",
+        "subscription_dismissals"].includes(table.name) ? [] : undefined);
     if (!Array.isArray(rawRows) || rawRows.length > MAX_ROWS_PER_TABLE) {
       throw invalidBackup();
     }
@@ -1205,8 +1224,8 @@ async function validatePayloadV2(
         // Backup antigo sem a coluna nova: padrão seguro por tipo
         // (0 numérico, texto vazio ou NULL se a coluna aceita).
         const value = col.optional && !(col.name in raw)
-          ? (col.type === "int" || col.type === "real" ? 0
-            : col.nullable ? null : "")
+          ? (col.nullable ? null
+            : col.type === "int" || col.type === "real" ? 0 : "")
           : raw[col.name];
         if (value === null) {
           if (!col.nullable) throw invalidBackup();
@@ -1351,7 +1370,8 @@ async function restorePayloadV2(payloadRaw: unknown): Promise<RestoreResult> {
         // internos do servidor atual ficam.
         sql: `DELETE FROM app_settings
               WHERE key NOT LIKE 'schema_ready_%' AND key <> 'cards_migrated_v1'
-                AND key <> 'public_expenses_migrated_v18'`,
+                AND key <> 'public_expenses_migrated_v18'
+                AND key <> 'entitlements_migrated_v21'`,
         args: [],
       },
     ];

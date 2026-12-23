@@ -198,7 +198,7 @@ type TxRow = {
   seriesId: string | null; status: "pago" | "pendente";
   installmentCurrent: number | null; installmentTotal: number | null;
   paymentMethod: PaymentMethod | null; cardLabel: string | null;
-  caixinhaId: number | null;
+  caixinhaId: number | null; tripId: number | null;
 };
 
 type CaixinhaRow = {
@@ -267,6 +267,7 @@ function toTxRow(r: Record<string, unknown>): TxRow {
     cardLabel: r.card_label === null || r.card_label === undefined || String(r.card_label) === ""
       ? null : String(r.card_label),
     caixinhaId: numOrNull(r.caixinha_id),
+    tripId: numOrNull(r.trip_id),
   };
 }
 
@@ -1600,7 +1601,7 @@ function toTx(r: TxRow, catById: Map<number, CatRow>) {
     description: r.description, recurring: r.recurring, seriesId: r.seriesId,
     status: r.status, installmentCurrent: r.installmentCurrent, installmentTotal: r.installmentTotal,
     paymentMethod: r.paymentMethod, cardLabel: r.cardLabel,
-    caixinhaId: r.caixinhaId,
+    caixinhaId: r.caixinhaId, tripId: r.tripId,
   };
 }
 function summarize(rows: TxRow[]) {
@@ -2403,17 +2404,107 @@ function defineAction<S extends z.ZodTypeAny>(
 
 /* ---------------- Planos, cupons, licenças e tickets ---------------- */
 
+/* Recursos por plano (schema v21): interruptores do admin por plano
+   com trava real no servidor. As chaves são fixas; o catálogo abaixo
+   é a fonte dos rótulos/descrições em pt-BR exibidos na tela de
+   planos comparativos e nos interruptores do admin.
+   Padrão pelo preço (migração única em db.ts e plano novo sem
+   entitlements): grátis = simulador, importar extrato e dividir
+   conta; intermediário (> 0 e < R$ 30,00) = tudo menos gastos
+   públicos (vitrine pública é o recurso premium); R$ 30,00+ = tudo.
+   Admin nunca é barrado. Sem plano, plano vencido/inativo ou
+   assinatura atrasada: vale o plano gratuito ativo de menor ordem
+   (ou o padrão grátis, se não houver plano gratuito ativo).
+   Leitura de dado que já existe nunca é barrada (não sequestra
+   dado de quem perdeu o plano): a trava é em criar/usar o recurso. */
+const ENTITLEMENT_KEYS = [
+  "exportacao", "relatorios", "caixinhas", "faturas", "gastos_publicos",
+  "dividir_conta", "assinaturas", "simulador", "viagem", "importar_foto",
+  "importar_extrato",
+] as const;
+type EntitlementKey = (typeof ENTITLEMENT_KEYS)[number];
+type Entitlements = Record<EntitlementKey, boolean>;
+const ENTITLEMENT_CATALOG: { key: EntitlementKey; label: string; description: string }[] = [
+  { key: "exportacao", label: "Exportação", description: "Exportar seus lançamentos em planilha/arquivo." },
+  { key: "relatorios", label: "Relatórios e ano em revista", description: "Fechamento do ano, categorias campeãs e médias mensais." },
+  { key: "caixinhas", label: "Caixinhas", description: "Cadastrar caixinhas e acompanhar o rendimento estimado." },
+  { key: "faturas", label: "Faturas de cartão", description: "Cadastrar cartões e acompanhar fechamento e vencimento da fatura." },
+  { key: "gastos_publicos", label: "Gastos públicos", description: "Deixar seu painel público na página inicial, por sua escolha." },
+  { key: "dividir_conta", label: "Dividir conta", description: "Dividir uma conta com outra pessoa pelo @, com aceite dela." },
+  { key: "assinaturas", label: "Assinaturas detectadas", description: "Detectar cobranças recorrentes e somar quanto elas custam por mês." },
+  { key: "simulador", label: "Simulador", description: "Simular compras, parcelas e investimentos antes de decidir." },
+  { key: "viagem", label: "Modo viagem", description: "Orçamento da viagem com os gastos vinculados e o que resta." },
+  { key: "importar_foto", label: "Importar por foto", description: "Fotografar um comprovante/extrato e revisar os lançamentos lidos no aparelho." },
+  { key: "importar_extrato", label: "Importar extrato", description: "Importar fatura/extrato em arquivo com conciliação dos lançamentos." },
+];
+const entitlementLabel = (key: EntitlementKey): string =>
+  ENTITLEMENT_CATALOG.find((c) => c.key === key)?.label ?? key;
+
+function defaultEntitlementsForPrice(priceCents: number): Entitlements {
+  const out = Object.fromEntries(
+    ENTITLEMENT_KEYS.map((k) => [k, false]),
+  ) as Entitlements;
+  if (priceCents <= 0) {
+    out.simulador = true; out.importar_extrato = true; out.dividir_conta = true;
+    return out;
+  }
+  for (const k of ENTITLEMENT_KEYS) out[k] = true;
+  if (priceCents < 3000) out.gastos_publicos = false;
+  return out;
+}
+/** JSON guardado -> objeto completo. Vazio/inválido = padrão pelo
+    preço; chave ausente num JSON válido vale false (o admin desligou
+    ou o plano é anterior a um recurso novo). */
+function parseEntitlements(raw: unknown, priceCents: number): Entitlements {
+  if (typeof raw !== "string" || !raw.trim()) {
+    return defaultEntitlementsForPrice(priceCents);
+  }
+  try {
+    const obj = JSON.parse(raw) as Record<string, unknown>;
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+      return defaultEntitlementsForPrice(priceCents);
+    }
+    const out = Object.fromEntries(
+      ENTITLEMENT_KEYS.map((k) => [k, obj[k] === true]),
+    ) as Entitlements;
+    return out;
+  } catch { return defaultEntitlementsForPrice(priceCents); }
+}
+/** Valida o objeto vindo do admin: só chaves conhecidas, só
+    booleanos. Parcial é aceito e mesclado sobre a base (plano atual
+    ou padrão pelo preço), para um interruptor não apagar os outros. */
+function mergeEntitlements(
+  base: Entitlements, input: Record<string, boolean> | undefined,
+): Entitlements {
+  if (!input) return base;
+  const out = { ...base };
+  for (const [k, v] of Object.entries(input)) {
+    if (!(ENTITLEMENT_KEYS as readonly string[]).includes(k)
+        || typeof v !== "boolean") {
+      throw new Error(`Recurso do plano inválido: "${k}".`);
+    }
+    out[k as EntitlementKey] = v;
+  }
+  return out;
+}
+const ALL_ENTITLEMENTS: Entitlements = Object.fromEntries(
+  ENTITLEMENT_KEYS.map((k) => [k, true]),
+) as Entitlements;
+
 type PlanRow = {
   id: number; name: string; priceCents: number; features: string;
   active: boolean; sort: number; supportPriority: string;
+  entitlements: Entitlements;
 };
 function toPlanRow(r: Record<string, unknown>): PlanRow {
+  const priceCents = num(r.price_cents);
   return {
-    id: num(r.id), name: String(r.name), priceCents: num(r.price_cents),
+    id: num(r.id), name: String(r.name), priceCents,
     features: String(r.features ?? ""), active: bool(r.active),
     sort: num(r.sort),
     supportPriority: ["baixa", "media", "alta"].includes(String(r.support_priority))
       ? String(r.support_priority) : "baixa",
+    entitlements: parseEntitlements(r.entitlements, priceCents),
   };
 }
 function planOut(pl: PlanRow) {
@@ -2421,7 +2512,55 @@ function planOut(pl: PlanRow) {
     id: pl.id, name: pl.name, priceCents: pl.priceCents,
     features: pl.features.split("\n").map((f) => f.trim()).filter(Boolean),
     active: pl.active, supportPriority: pl.supportPriority,
+    entitlements: pl.entitlements,
   };
+}
+
+/** Recursos que valem para esta conta agora + de qual plano vieram. */
+async function effectiveEntitlements(user: UserRow): Promise<{
+  entitlements: Entitlements;
+  plan: { id: number; name: string } | null;
+}> {
+  if (user.role === "admin") {
+    return { entitlements: { ...ALL_ENTITLEMENTS }, plan: null };
+  }
+  const expired = user.planExpiresAt !== null
+    && user.planExpiresAt < Date.now();
+  if (user.planId && !expired && user.subscriptionStatus !== "atrasada") {
+    const plan = await queryOne(
+      "SELECT * FROM plans WHERE id = ?", [user.planId], toPlanRow,
+    );
+    if (plan && plan.active) {
+      return {
+        entitlements: plan.entitlements,
+        plan: { id: plan.id, name: plan.name },
+      };
+    }
+  }
+  const free = await queryOne(
+    `SELECT * FROM plans WHERE active = 1 AND price_cents <= 0
+     ORDER BY sort ASC, id ASC LIMIT 1`,
+    [], toPlanRow,
+  );
+  if (free) {
+    return {
+      entitlements: free.entitlements,
+      plan: { id: free.id, name: free.name },
+    };
+  }
+  return { entitlements: defaultEntitlementsForPrice(0), plan: null };
+}
+
+/** Trava real do recurso no servidor (admin passa sempre). */
+async function assertEntitlement(user: UserRow, key: EntitlementKey) {
+  if (user.role === "admin") return;
+  const { entitlements, plan } = await effectiveEntitlements(user);
+  if (entitlements[key]) return;
+  throw new Error(
+    `O recurso "${entitlementLabel(key)}" não está incluído no seu plano atual`
+    + (plan ? ` (${plan.name})` : "")
+    + ". Veja os planos em Minha conta → Meu plano para liberar.",
+  );
 }
 
 type CouponRow = {
@@ -2561,6 +2700,290 @@ async function deriveTicketPriority(user: UserRow, category: TicketCategoryRow) 
   return { priority, source };
 }
 
+
+/* ---------------- Schema v21: código único, dividir conta,
+   assinaturas detectadas e modo viagem ---------------- */
+
+const formatBRL = (cents: number): string =>
+  new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" })
+    .format(cents / 100);
+
+/** Chave única do limite de tentativas de código (licença, cupom e o
+    campo único redeemCode compartilham o mesmo contador). */
+const codeAttemptKey = (userId: number) => `code:user:${userId}`;
+
+/** Ativa um plano na conta (licença ou cupom de 100%). Se já é o
+    mesmo plano ainda válido, o prazo soma a partir do vencimento
+    atual em vez de encurtar o que a pessoa já tinha. */
+async function activatePlan(
+  user: UserRow, planId: number, planPriceCents: number,
+  durationDays: number | null,
+): Promise<number | null> {
+  const now = Date.now();
+  let expiresAt: number | null = null;
+  if (durationDays) {
+    const base = user.planId === planId && user.planExpiresAt
+      && user.planExpiresAt > now ? user.planExpiresAt : now;
+    expiresAt = base + durationDays * 24 * 60 * 60 * 1000;
+  }
+  await exec(
+    `UPDATE users SET plan_id = ?, plan_expires_at = ?,
+            subscription_status = ?, subscription_updated_at = ?
+     WHERE id = ?`,
+    [planId, expiresAt, planPriceCents > 0 ? "paga" : "gratuita", now, user.id],
+  );
+  return expiresAt;
+}
+
+type LicenseHit = {
+  id: number; planId: number; planName: string; planPrice: number;
+  durationDays: number | null; status: string;
+};
+const loadLicense = (code: string) => queryOne(
+  `SELECT l.*, p.name AS plan_name, p.price_cents AS plan_price
+   FROM licenses l JOIN plans p ON p.id = l.plan_id
+   WHERE l.code = ?`,
+  [code],
+  (r): LicenseHit => ({
+    id: num(r.id), planId: num(r.plan_id),
+    planName: String(r.plan_name), planPrice: num(r.plan_price),
+    durationDays: numOrNull(r.duration_days), status: String(r.status),
+  }),
+);
+
+/** Resgata a licença (uso único, atômico) e ativa o plano. */
+async function redeemLicenseHit(
+  user: UserRow, license: LicenseHit, ctx: ActionContext,
+) {
+  const now = Date.now();
+  const claimed = await query(
+    `UPDATE licenses SET status = 'resgatada', redeemed_by = ?,
+            redeemed_at = ?
+     WHERE id = ? AND status = 'disponivel' RETURNING id`,
+    [user.id, now, license.id], (r) => num(r.id),
+  );
+  if (claimed.length === 0) {
+    await recordAttempt(codeAttemptKey(user.id));
+    throw new Error("Licença inválida, já resgatada ou revogada. Confira o código.");
+  }
+  const expiresAt = await activatePlan(
+    user, license.planId, license.planPrice, license.durationDays,
+  );
+  await logAudit(user, "licenca_resgatada",
+    `${license.planName} (${license.durationDays ? license.durationDays + " dias" : "vitalícia"})`, ctx);
+  await notifyUser(user.id, {
+    type: "license", title: "Licença ativada",
+    message: `O plano ${license.planName} foi ativado na sua conta`
+      + (license.durationDays
+        ? ` por ${license.durationDays} dias.` : " (vitalício)."),
+    linkKind: "plan", linkId: null,
+  });
+  return {
+    ok: true, kind: "licenca" as const, planId: license.planId,
+    planName: license.planName, durationDays: license.durationDays,
+    planExpiresAt: expiresAt ? new Date(expiresAt).toISOString() : null,
+  };
+}
+
+/** Confere o cupom. Com activate=true (campo único) e desconto de
+    100% para um plano, consome um uso atomicamente e ativa o plano
+    por 30 dias; abaixo de 100% nada é consumido (sem pagamento
+    integrado, é só a conferência do desconto). */
+async function checkCoupon(
+  user: UserRow, code: string, planIdArg: number | null | undefined,
+  activate: boolean, ctx: ActionContext,
+) {
+  const fail = async (message: string): Promise<never> => {
+    await recordAttempt(codeAttemptKey(user.id));
+    throw new Error(message);
+  };
+  const coupon = await queryOne(
+    `SELECT c.*, p.name AS plan_name FROM coupons c
+     LEFT JOIN plans p ON p.id = c.plan_id WHERE c.code = ?`,
+    [code], toCouponRow,
+  );
+  if (!coupon || !coupon.active) return fail("Cupom inválido ou desativado.");
+  if (coupon.expiresAt && coupon.expiresAt < Date.now()) {
+    return fail("Esse cupom já venceu.");
+  }
+  if (coupon.maxUses !== null && coupon.usedCount >= coupon.maxUses) {
+    return fail("Esse cupom já atingiu o limite de usos.");
+  }
+  if (coupon.planId && planIdArg && coupon.planId !== planIdArg) {
+    return fail(`Esse cupom vale só para o plano ${coupon.planName ?? ""}.`);
+  }
+  const planId = planIdArg ?? coupon.planId;
+  const plan = planId
+    ? await queryOne("SELECT * FROM plans WHERE id = ?", [planId], toPlanRow)
+    : null;
+  if (planId && !plan) return fail("Plano não encontrado.");
+  const base = {
+    ok: true, kind: "cupom" as const, code: coupon.code,
+    percent: coupon.percent,
+    planId: plan?.id ?? null,
+    planName: plan?.name ?? coupon.planName,
+    priceCents: plan?.priceCents ?? null,
+    discountedPriceCents: plan
+      ? Math.round(plan.priceCents * (100 - coupon.percent) / 100)
+      : null,
+    activated: false,
+    planExpiresAt: null as string | null,
+  };
+  if (!activate || coupon.percent < 100 || !plan) return base;
+  if (!plan.active) {
+    return fail("Esse plano não está disponível no momento.");
+  }
+  const now = Date.now();
+  // Consumo atômico: só desconta se ainda houver uso e validade.
+  const consumed = await query(
+    `UPDATE coupons SET used_count = used_count + 1, updated_at = ?
+     WHERE id = ? AND active = 1
+       AND (expires_at IS NULL OR expires_at >= ?)
+       AND (max_uses IS NULL OR used_count < max_uses)
+     RETURNING id`,
+    [now, coupon.id, now], (r) => num(r.id),
+  );
+  if (consumed.length === 0) {
+    return fail("Esse cupom já atingiu o limite de usos.");
+  }
+  const expiresAt = await activatePlan(user, plan.id, plan.priceCents, 30);
+  await logAudit(user, "cupom_resgatado",
+    `${coupon.code} (100% · ${plan.name} · 30 dias)`, ctx);
+  await notifyUser(user.id, {
+    type: "license", title: "Plano ativado pelo cupom",
+    message: `O cupom ${coupon.code} ativou o plano ${plan.name} `
+      + "na sua conta por 30 dias.",
+    linkKind: "plan", linkId: null,
+  });
+  return {
+    ...base, activated: true,
+    planExpiresAt: expiresAt ? new Date(expiresAt).toISOString() : null,
+  };
+}
+
+/* ---- Dividir conta ---- */
+
+type SplitRow = {
+  id: number; creatorId: number; targetId: number; description: string;
+  totalCents: number; shareCents: number; date: string;
+  categoryName: string | null; status: string;
+  creatorTxId: number | null; targetTxId: number | null;
+  createdAt: number; respondedAt: number | null;
+  creatorName: string; creatorUsername: string | null;
+  targetName: string; targetUsername: string | null;
+};
+function toSplitRow(r: Record<string, unknown>): SplitRow {
+  return {
+    id: num(r.id), creatorId: num(r.creator_id), targetId: num(r.target_id),
+    description: String(r.description), totalCents: num(r.total_cents),
+    shareCents: num(r.share_cents), date: String(r.date),
+    categoryName: r.category_name ? String(r.category_name) : null,
+    status: String(r.status),
+    creatorTxId: numOrNull(r.creator_tx_id),
+    targetTxId: numOrNull(r.target_tx_id),
+    createdAt: num(r.created_at), respondedAt: numOrNull(r.responded_at),
+    creatorName: String(r.creator_name ?? ""),
+    creatorUsername: r.creator_username ? String(r.creator_username) : null,
+    targetName: String(r.target_name ?? ""),
+    targetUsername: r.target_username ? String(r.target_username) : null,
+  };
+}
+const SPLIT_SELECT = `SELECT s.*,
+    c.name AS creator_name, c.username AS creator_username,
+    t.name AS target_name, t.username AS target_username
+  FROM split_requests s
+  JOIN users c ON c.id = s.creator_id
+  JOIN users t ON t.id = s.target_id`;
+function splitOut(s: SplitRow, viewerId: number) {
+  return {
+    id: s.id, description: s.description,
+    totalCents: s.totalCents, shareCents: s.shareCents,
+    creatorShareCents: s.totalCents - s.shareCents,
+    date: s.date, categoryName: s.categoryName ?? "Outros", status: s.status,
+    direction: s.creatorId === viewerId ? "enviada" : "recebida",
+    creatorId: s.creatorId, creatorName: s.creatorName,
+    creatorUsername: s.creatorUsername,
+    targetId: s.targetId, targetName: s.targetName,
+    targetUsername: s.targetUsername,
+    creator: { id: s.creatorId, name: s.creatorName, username: s.creatorUsername },
+    target: { id: s.targetId, name: s.targetName, username: s.targetUsername },
+    creatorTxId: s.creatorTxId, targetTxId: s.targetTxId,
+    createdAt: new Date(s.createdAt).toISOString(),
+    respondedAt: s.respondedAt ? new Date(s.respondedAt).toISOString() : null,
+  };
+}
+const atHandle = (username: string | null, name: string): string =>
+  username ? `@${username}` : name;
+
+/** Categoria de despesa da conta pelo nome (sem caixa/acento);
+    sem casamento, "Outros"; sem "Outros", a primeira despesa. */
+async function splitCategoryId(
+  userId: number, categoryName: string | null,
+): Promise<number> {
+  await ensureDefaults(userId);
+  const cats = await query(
+    "SELECT * FROM categories WHERE user_id = ? AND type = 'despesa' ORDER BY sort ASC, id ASC",
+    [userId], toCatRow,
+  );
+  const wanted = categoryName ? normalizeText(categoryName) : "";
+  const found = (wanted
+    ? cats.find((c) => normalizeText(c.name) === wanted) : undefined)
+    ?? cats.find((c) => normalizeText(c.name) === "outros")
+    ?? cats[0];
+  if (!found) throw new Error("Categoria não encontrada.");
+  return found.id;
+}
+
+/* ---- Assinaturas detectadas ---- */
+
+/** Chave do estabelecimento: descrição sem acento/caixa, sem
+    números, datas e marca de parcela ("3/12", "parcela 3"). */
+function merchantKey(description: string): string {
+  return normalizeText(description)
+    .replace(/\bparc(?:ela)?\.?\s*\d+\s*(?:\/|de)\s*\d+\b/g, " ")
+    .replace(/\b\d+\s*\/\s*\d+\b/g, " ")
+    .replace(/\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b/g, " ")
+    .replace(/\b\d+(?:[.,]\d+)?\b/g, " ")
+    .replace(/[^a-z ]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+const medianOf = (values: number[]): number => {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2
+    ? (sorted[mid] ?? 0)
+    : Math.round(((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2);
+};
+
+/* ---- Modo viagem ---- */
+
+type TripRow = {
+  id: number; userId: number; name: string; destination: string | null;
+  budgetCents: number | null; startDate: string | null;
+  endDate: string | null; createdAt: number; updatedAt: number;
+};
+function toTripRow(r: Record<string, unknown>): TripRow {
+  return {
+    id: num(r.id), userId: num(r.user_id), name: String(r.name),
+    destination: r.destination ? String(r.destination) : null,
+    budgetCents: numOrNull(r.budget_cents),
+    startDate: r.start_date ? String(r.start_date) : null,
+    endDate: r.end_date ? String(r.end_date) : null,
+    createdAt: num(r.created_at), updatedAt: num(r.updated_at),
+  };
+}
+const ownTrip = (userId: number, id: number) =>
+  queryOne("SELECT * FROM trips WHERE id = ? AND user_id = ?", [id, userId], toTripRow);
+/** Confere a viagem pedida num lançamento: precisa ser da conta. */
+async function validateTripLink(
+  userId: number, tripId: number | null,
+): Promise<number | null> {
+  if (tripId === null) return null;
+  const trip = await ownTrip(userId, tripId);
+  if (!trip) throw new Error("Viagem não encontrada.");
+  return trip.id;
+}
 
 /* ---------------- Schema v10: notificações e afins ----------------
    Notificações internas (sino), notícias, banners, denúncias,
@@ -3127,6 +3550,11 @@ async function deleteUserCascade(target: UserRow) {
     stmt("DELETE FROM user_goals WHERE user_id = ?"),
     stmt("DELETE FROM user_preferences WHERE user_id = ?"),
     stmt("DELETE FROM subscription_payments WHERE user_id = ?"),
+    // Schema v21: divisões dos dois lados somem (o lançamento da
+    // outra pessoa fica), viagens e assinaturas dispensadas idem.
+    stmt("DELETE FROM split_requests WHERE creator_id = ? OR target_id = ?", [id, id]),
+    stmt("DELETE FROM subscription_dismissals WHERE user_id = ?"),
+    stmt("DELETE FROM trips WHERE user_id = ?"),
     stmt("UPDATE subscription_payments SET recorded_by = NULL WHERE recorded_by = ?"),
     stmt("DELETE FROM follows WHERE follower_id = ? OR followed_id = ?", [id, id]),
     stmt("DELETE FROM reports WHERE reporter_id = ? OR reported_user_id = ?", [id, id]),
@@ -3136,11 +3564,11 @@ async function deleteUserCascade(target: UserRow) {
     stmt("UPDATE licenses SET created_by = NULL WHERE created_by = ?"),
     stmt("UPDATE audit_log SET actor_user_id = NULL, actor_email = NULL WHERE actor_user_id = ?"),
     stmt(
-      "DELETE FROM login_attempts WHERE key IN (?, ?, ?, ?, ?, ?)",
+      "DELETE FROM login_attempts WHERE key IN (?, ?, ?, ?, ?, ?, ?)",
       [`login:email:${target.email}`, `totp:email:${target.email}`,
        `recover:email:${target.email}`,
        target.username ? `login:email:${target.username}` : "",
-       `coupon:user:${id}`, `license:user:${id}`],
+       `coupon:user:${id}`, `license:user:${id}`, `code:user:${id}`],
     ),
     ...(isOwnerAdmin ? [stmt("DELETE FROM backup_config", [])] : []),
     stmt("DELETE FROM users WHERE id = ?"),
@@ -3791,6 +4219,11 @@ export const actions: Record<string, Handler> = {
       }
       const socialLinks = validateSocialLinks(args.socialLinks, user.socialLinks);
       const publicExpenses = args.publicExpenses ?? user.publicExpenses;
+      // Trava do plano só ao LIGAR os gastos públicos; quem já tinha
+      // ligado não é forçado a desligar ao salvar o perfil.
+      if (publicExpenses && !user.publicExpenses) {
+        await assertEntitlement(user, "gastos_publicos");
+      }
       const publicExpensesMask = args.publicExpensesMaskValues
         ?? user.publicExpensesMaskValues;
       try {
@@ -4706,33 +5139,50 @@ export const actions: Record<string, Handler> = {
       features: z.string().max(2000).default(""),
       active: z.boolean().default(true),
       supportPriority: z.enum(TICKET_PRIORITIES).default("baixa"),
+      // Interruptores de recursos do plano (schema v21). Opcional e
+      // parcial: mescla sobre o plano atual (edição) ou sobre o
+      // padrão pelo preço (plano novo, inclusive objeto vazio).
+      entitlements: z.record(z.string(), z.boolean()).optional(),
     }),
     async (args, ctx) => {
       const admin = await requireAdmin(args.token);
       const now = Date.now();
       if (args.id) {
+        const current = await queryOne(
+          "SELECT * FROM plans WHERE id = ?", [args.id], toPlanRow,
+        );
+        if (!current) throw new Error("Plano não encontrado.");
+        const entitlements = mergeEntitlements(
+          current.entitlements, args.entitlements,
+        );
         const rows = await query(
           `UPDATE plans SET name = ?, price_cents = ?, features = ?,
-                  active = ?, support_priority = ?, updated_at = ?
+                  active = ?, support_priority = ?, entitlements = ?,
+                  updated_at = ?
            WHERE id = ? RETURNING id`,
           [args.name, args.priceCents, args.features.trim(),
-           args.active ? 1 : 0, args.supportPriority, now, args.id],
+           args.active ? 1 : 0, args.supportPriority,
+           JSON.stringify(entitlements), now, args.id],
           (r) => num(r.id),
         );
         if (rows.length === 0) throw new Error("Plano não encontrado.");
         await logAudit(admin, "plano_editado", args.name, ctx);
-        return { ok: true, id: args.id };
+        return { ok: true, id: args.id, entitlements };
       }
+      const entitlements = mergeEntitlements(
+        defaultEntitlementsForPrice(args.priceCents), args.entitlements,
+      );
       const sort = await count("SELECT count(*) AS n FROM plans");
       const created = await queryOne(
-        `INSERT INTO plans (name, price_cents, features, active, support_priority, sort, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        `INSERT INTO plans (name, price_cents, features, active, support_priority, entitlements, sort, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
         [args.name, args.priceCents, args.features.trim(),
-         args.active ? 1 : 0, args.supportPriority, sort, now, now],
+         args.active ? 1 : 0, args.supportPriority,
+         JSON.stringify(entitlements), sort, now, now],
         (r) => num(r.id),
       );
       await logAudit(admin, "plano_criado", args.name, ctx);
-      return { ok: true, id: created ?? 0 };
+      return { ok: true, id: created ?? 0, entitlements };
     },
   ),
 
@@ -4957,6 +5407,7 @@ export const actions: Record<string, Handler> = {
           [], toPlanRow,
         ),
       ]);
+      const effective = await effectiveEntitlements(user);
       return {
         subscriptionStatus: user.subscriptionStatus,
         plan: plan ? planOut(plan) : null,
@@ -4966,12 +5417,72 @@ export const actions: Record<string, Handler> = {
           user.planExpiresAt && user.planExpiresAt < Date.now(),
         ),
         plans: plans.map(planOut),
+        // Recursos que valem agora (admin = todos; vencido/atrasado/
+        // sem plano = plano gratuito) e o catálogo para a tela
+        // comparativa e os interruptores do admin.
+        entitlements: effective.entitlements,
+        effectivePlan: effective.plan,
+        catalog: ENTITLEMENT_CATALOG,
       };
     },
   ),
 
-  /* Resgatar licença VIP: ativa o plano na conta (validade a partir
-     do resgate; vitalícia não vence). Uso único, atômico. */
+  /* Campo único cupom/licença (schema v21): reconhece sozinho o
+     que foi digitado. Licença disponível ativa o plano (uso único,
+     atômico); cupom confere o desconto e, sendo 100% para um plano,
+     consome um uso e ativa o plano por 30 dias. Abaixo de 100% o
+     cupom não é consumido (sem pagamento integrado). Tentativas
+     inválidas compartilham o mesmo limite das ações antigas. */
+  redeemCode: defineAction(
+    z.object({
+      token: tokenField,
+      code: z.string().trim().min(3, "Informe o código do cupom ou da licença.").max(60),
+      planId: z.number().int().positive().nullable().optional(),
+    }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      await assertCodeAttempts(codeAttemptKey(user.id));
+      const code = args.code.trim().toUpperCase().replace(/\s+/g, "");
+      const license = await loadLicense(code);
+      if (license && license.status === "disponivel") {
+        return redeemLicenseHit(user, license, ctx);
+      }
+      const coupon = await queryOne(
+        "SELECT id FROM coupons WHERE code = ?", [code], (r) => num(r.id),
+      );
+      if (coupon) {
+        return checkCoupon(user, code, args.planId, true, ctx);
+      }
+      await recordAttempt(codeAttemptKey(user.id));
+      throw new Error(license
+        ? "Licença inválida, já resgatada ou revogada. Confira o código."
+        : "Código inválido. Confira o cupom ou a licença e tente de novo.");
+    },
+  ),
+
+  /* O recurso está liberado para esta conta? Para telas que rodam
+     no aparelho (simulador, importar por foto) consultarem a trava
+     do plano sem tentar a ação. Não lança erro de plano: devolve
+     allowed true/false. */
+  featureAccess: defineAction(
+    z.object({
+      token: tokenField,
+      feature: z.enum(ENTITLEMENT_KEYS, "Recurso inválido."),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const { entitlements, plan } = await effectiveEntitlements(user);
+      return {
+        allowed: entitlements[args.feature],
+        feature: args.feature,
+        planName: plan?.name ?? null,
+      };
+    },
+  ),
+
+  /* Resgatar licença VIP (compatível): ativa o plano na conta
+     (validade a partir do resgate; vitalícia não vence). Uso único,
+     atômico. O campo único é redeemCode. */
   licenseRedeem: defineAction(
     z.object({
       token: tokenField,
@@ -4979,106 +5490,509 @@ export const actions: Record<string, Handler> = {
     }),
     async (args, ctx) => {
       const user = await requireUser(args.token);
-      const attemptKey = `license:user:${user.id}`;
-      await assertCodeAttempts(attemptKey);
-      const code = args.code.trim().toUpperCase();
-      const license = await queryOne(
-        `SELECT l.*, p.name AS plan_name, p.price_cents AS plan_price
-         FROM licenses l JOIN plans p ON p.id = l.plan_id
-         WHERE l.code = ?`,
-        [code],
-        (r) => ({
-          id: num(r.id), planId: num(r.plan_id),
-          planName: String(r.plan_name), planPrice: num(r.plan_price),
-          durationDays: numOrNull(r.duration_days), status: String(r.status),
-        }),
-      );
+      await assertCodeAttempts(codeAttemptKey(user.id));
+      const code = args.code.trim().toUpperCase().replace(/\s+/g, "");
+      const license = await loadLicense(code);
       if (!license || license.status !== "disponivel") {
-        await recordAttempt(attemptKey);
+        await recordAttempt(codeAttemptKey(user.id));
         throw new Error("Licença inválida, já resgatada ou revogada. Confira o código.");
       }
-      const now = Date.now();
-      const claimed = await query(
-        `UPDATE licenses SET status = 'resgatada', redeemed_by = ?,
-                redeemed_at = ?
-         WHERE id = ? AND status = 'disponivel' RETURNING id`,
-        [user.id, now, license.id], (r) => num(r.id),
-      );
-      if (claimed.length === 0) {
-        await recordAttempt(attemptKey);
-        throw new Error("Licença inválida, já resgatada ou revogada. Confira o código.");
-      }
-      const expiresAt = license.durationDays
-        ? now + license.durationDays * 24 * 60 * 60 * 1000 : null;
-      await exec(
-        `UPDATE users SET plan_id = ?, plan_expires_at = ?,
-                subscription_status = ?, subscription_updated_at = ?
-         WHERE id = ?`,
-        [license.planId, expiresAt,
-         license.planPrice > 0 ? "paga" : "gratuita", now, user.id],
-      );
-      await logAudit(user, "licenca_resgatada",
-        `${license.planName} (${license.durationDays ? license.durationDays + " dias" : "vitalícia"})`, ctx);
-      await notifyUser(user.id, {
-        type: "license", title: "Licença ativada",
-        message: `O plano ${license.planName} foi ativado na sua conta`
-          + (license.durationDays
-            ? ` por ${license.durationDays} dias.` : " (vitalício)."),
-        linkKind: "plan", linkId: null,
-      });
-      return {
-        ok: true, planName: license.planName,
-        planExpiresAt: expiresAt ? new Date(expiresAt).toISOString() : null,
-      };
+      return redeemLicenseHit(user, license, ctx);
     },
   ),
 
-  /* Validar cupom (não consome uso — sem cobrança real, é só a
-     conferência do desconto para o plano escolhido). */
+  /* Validar cupom (compatível; não consome uso nem ativa — quem
+     ativa cupom de 100% é o campo único redeemCode). */
   couponValidate: defineAction(
     z.object({
       token: tokenField,
       code: z.string().trim().min(3, "Informe o código do cupom.").max(40),
       planId: z.number().int().positive().nullable().optional(),
     }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      await assertCodeAttempts(codeAttemptKey(user.id));
+      const code = args.code.trim().toUpperCase().replace(/\s+/g, "");
+      return checkCoupon(user, code, args.planId, false, ctx);
+    },
+  ),
+
+  /* ---------- Dividir conta (schema v21) ----------
+     Quem cria pede pelo @ da outra pessoa; ela recebe notificação
+     e aceita/recusa. Aceitar cria a despesa de cada lado (criador:
+     total − parte; alvo: a parte), recusar não lança nada e o
+     criador é avisado dos dois desfechos. Responder/cancelar/listar
+     não têm trava de plano: ninguém fica preso a um pedido por ter
+     perdido o plano. Só criar exige o recurso dividir_conta. */
+
+  splitCreate: defineAction(
+    z.object({
+      token: tokenField,
+      username: z.string().trim().min(1, "Informe o @ da outra pessoa.").max(32),
+      description: z.string().trim().min(1, "Descreva a conta dividida.").max(140),
+      totalCents: amountField("Informe o valor total da conta."),
+      shareCents: amountField("Informe a parte da outra pessoa."),
+      date: dateField,
+      categoryName: z.string().trim().max(60).nullable().optional(),
+    }),
     async (args) => {
       const user = await requireUser(args.token);
-      const attemptKey = `coupon:user:${user.id}`;
-      await assertCodeAttempts(attemptKey);
-      const code = args.code.trim().toUpperCase().replace(/\s+/g, "");
-      const coupon = await queryOne(
-        `SELECT c.*, p.name AS plan_name FROM coupons c
-         LEFT JOIN plans p ON p.id = c.plan_id WHERE c.code = ?`,
-        [code], toCouponRow,
+      await assertEntitlement(user, "dividir_conta");
+      if (args.shareCents >= args.totalCents) {
+        throw new Error("A parte da outra pessoa precisa ser menor que o valor total da conta.");
+      }
+      const pending = await count(
+        `SELECT count(*) AS n FROM split_requests
+         WHERE creator_id = ? AND status = 'pendente'`,
+        [user.id],
       );
-      if (!coupon || !coupon.active) {
-        await recordAttempt(attemptKey);
-        throw new Error("Cupom inválido ou desativado.");
+      if (pending >= 20) {
+        throw new Error("Você já tem 20 divisões aguardando resposta. Aguarde ou cancele alguma antes de criar outra.");
       }
-      if (coupon.expiresAt && coupon.expiresAt < Date.now()) {
-        await recordAttempt(attemptKey);
-        throw new Error("Esse cupom já venceu.");
+      // Erro genérico igual para @ inexistente, suspenso ou o
+      // próprio: não vaza e-mail nem confirma existência de conta.
+      const generic = "Não encontramos uma conta com esse @ para dividir. Confira o @ e tente de novo.";
+      const target = await queryOne(
+        "SELECT * FROM users WHERE lower(username) = ?",
+        [normalizeUsername(args.username)], toUserRow,
+      );
+      if (!target || target.suspended || target.id === user.id) {
+        throw new Error(generic);
       }
-      if (coupon.maxUses !== null && coupon.usedCount >= coupon.maxUses) {
-        await recordAttempt(attemptKey);
-        throw new Error("Esse cupom já atingiu o limite de usos.");
-      }
-      if (coupon.planId && args.planId && coupon.planId !== args.planId) {
-        await recordAttempt(attemptKey);
-        throw new Error(`Esse cupom vale só para o plano ${coupon.planName ?? ""}.`);
-      }
-      const planId = args.planId ?? coupon.planId;
-      const plan = planId
-        ? await queryOne("SELECT * FROM plans WHERE id = ?", [planId], toPlanRow)
-        : null;
+      const now = Date.now();
+      const inserted = await queryOne(
+        `INSERT INTO split_requests
+           (creator_id, target_id, description, total_cents, share_cents,
+            date, category_name, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'pendente', ?) RETURNING id`,
+        [user.id, target.id, args.description, args.totalCents,
+         args.shareCents, args.date, args.categoryName?.trim() || null, now],
+        (r) => num(r.id),
+      );
+      const id = inserted ?? 0;
+      await notifyUser(target.id, {
+        type: "split_request", title: "Divisão de conta",
+        message: `${atHandle(user.username, user.name)} dividiu essa conta `
+          + `no valor de ${formatBRL(args.shareCents)} com você`,
+        linkKind: "split", linkId: id,
+      });
+      const row = await queryOne(
+        `${SPLIT_SELECT} WHERE s.id = ?`, [id], toSplitRow,
+      );
+      return { ok: true, id, status: "pendente", split: row ? splitOut(row, user.id) : null };
+    },
+  ),
+
+  splitList: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const [received, sent] = await Promise.all([
+        query(
+          `${SPLIT_SELECT} WHERE s.target_id = ?
+           ORDER BY s.created_at DESC, s.id DESC LIMIT 100`,
+          [user.id], toSplitRow,
+        ),
+        query(
+          `${SPLIT_SELECT} WHERE s.creator_id = ?
+           ORDER BY s.created_at DESC, s.id DESC LIMIT 100`,
+          [user.id], toSplitRow,
+        ),
+      ]);
       return {
-        code: coupon.code, percent: coupon.percent,
-        planName: plan?.name ?? coupon.planName,
-        priceCents: plan?.priceCents ?? null,
-        discountedPriceCents: plan
-          ? Math.round(plan.priceCents * (100 - coupon.percent) / 100)
-          : null,
+        received: received.map((s) => splitOut(s, user.id)),
+        sent: sent.map((s) => splitOut(s, user.id)),
       };
+    },
+  ),
+
+  splitRespond: defineAction(
+    z.object({
+      token: tokenField,
+      id: z.number().int().positive(),
+      accept: z.boolean(),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const split = await queryOne(
+        `${SPLIT_SELECT} WHERE s.id = ?`, [args.id], toSplitRow,
+      );
+      // Só o alvo responde, e só pedido pendente. Erro genérico:
+      // quem não é o alvo não descobre que o pedido existe.
+      if (!split || split.targetId !== user.id || split.status !== "pendente") {
+        throw new Error("Solicitação não encontrada ou já respondida.");
+      }
+      const now = Date.now();
+      let creatorTxId: number | null = null;
+      let targetTxId: number | null = null;
+      if (!args.accept) {
+        const rows = await query(
+          `UPDATE split_requests SET status = 'recusada', responded_at = ?
+           WHERE id = ? AND target_id = ? AND status = 'pendente'
+           RETURNING id`,
+          [now, split.id, user.id], (r) => num(r.id),
+        );
+        if (rows.length === 0) {
+          throw new Error("Solicitação não encontrada ou já respondida.");
+        }
+      } else {
+        const [creatorCatId, targetCatId] = await Promise.all([
+          splitCategoryId(split.creatorId, split.categoryName),
+          splitCategoryId(split.targetId, split.categoryName),
+        ]);
+        const creatorAmount = split.totalCents - split.shareCents;
+        const creatorDesc = `Divisão: ${split.description} `
+          + `(${atHandle(split.targetUsername, split.targetName)})`;
+        const targetDesc = `Divisão: ${split.description} `
+          + `(${atHandle(split.creatorUsername, split.creatorName)})`;
+        // Lote transacional: os lançamentos só entram se o pedido
+        // ainda estiver pendente, e a virada de status fecha o lote.
+        // Resposta duplicada/concorrente não duplica lançamento.
+        const results = await batchExec([
+          {
+            sql: `INSERT INTO transactions
+                    (user_id, type, amount_cents, date, category_id,
+                     description, recurring, series_id, status,
+                     installment_current, installment_total,
+                     payment_method, card_label, caixinha_id, trip_id,
+                     created_at, updated_at)
+                  SELECT ?, 'despesa', ?, ?, ?, ?, 0, NULL, 'pago',
+                         NULL, NULL, NULL, NULL, NULL, NULL, ?, ?
+                  WHERE EXISTS (SELECT 1 FROM split_requests
+                                WHERE id = ? AND target_id = ?
+                                  AND status = 'pendente')
+                  RETURNING id`,
+            args: [split.creatorId, creatorAmount, split.date, creatorCatId,
+              creatorDesc.slice(0, 200), now, now, split.id, user.id],
+          },
+          {
+            sql: `INSERT INTO transactions
+                    (user_id, type, amount_cents, date, category_id,
+                     description, recurring, series_id, status,
+                     installment_current, installment_total,
+                     payment_method, card_label, caixinha_id, trip_id,
+                     created_at, updated_at)
+                  SELECT ?, 'despesa', ?, ?, ?, ?, 0, NULL, 'pago',
+                         NULL, NULL, NULL, NULL, NULL, NULL, ?, ?
+                  WHERE EXISTS (SELECT 1 FROM split_requests
+                                WHERE id = ? AND target_id = ?
+                                  AND status = 'pendente')
+                  RETURNING id`,
+            args: [split.targetId, split.shareCents, split.date, targetCatId,
+              targetDesc.slice(0, 200), now, now, split.id, user.id],
+          },
+          {
+            sql: `UPDATE split_requests
+                  SET status = 'aceita', responded_at = ?
+                  WHERE id = ? AND target_id = ? AND status = 'pendente'
+                  RETURNING id`,
+            args: [now, split.id, user.id],
+          },
+        ]);
+        const idOf = (i: number): number | null => {
+          const row = results[i]?.rows[0] as
+            Record<string, unknown> | undefined;
+          return row ? num(row.id) : null;
+        };
+        creatorTxId = idOf(0);
+        targetTxId = idOf(1);
+        if (!idOf(2)) {
+          throw new Error("Solicitação não encontrada ou já respondida.");
+        }
+        await exec(
+          `UPDATE split_requests
+           SET creator_tx_id = ?, target_tx_id = ? WHERE id = ?`,
+          [creatorTxId, targetTxId, split.id],
+        );
+      }
+      const status = args.accept ? "aceita" : "recusada";
+      await notifyUser(split.creatorId, {
+        type: "split_response",
+        title: args.accept ? "Divisão aceita" : "Divisão recusada",
+        message: args.accept
+          ? `${atHandle(user.username, user.name)} aceitou a divisão de `
+            + `"${split.description}". Sua parte: `
+            + `${formatBRL(split.totalCents - split.shareCents)} já foi lançada.`
+          : `${atHandle(user.username, user.name)} recusou a divisão de `
+            + `"${split.description}". Nenhum lançamento foi criado.`,
+        linkKind: "split", linkId: split.id,
+      });
+      return { ok: true, id: split.id, status, creatorTxId, targetTxId };
+    },
+  ),
+
+  splitCancel: defineAction(
+    z.object({ token: tokenField, id: z.number().int().positive() }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const split = await queryOne(
+        `${SPLIT_SELECT} WHERE s.id = ?`, [args.id], toSplitRow,
+      );
+      if (!split || split.creatorId !== user.id || split.status !== "pendente") {
+        throw new Error("Solicitação não encontrada ou já respondida.");
+      }
+      const rows = await query(
+        `UPDATE split_requests SET status = 'cancelada', responded_at = ?
+         WHERE id = ? AND creator_id = ? AND status = 'pendente'
+         RETURNING id`,
+        [Date.now(), split.id, user.id], (r) => num(r.id),
+      );
+      if (rows.length === 0) {
+        throw new Error("Solicitação não encontrada ou já respondida.");
+      }
+      await notifyUser(split.targetId, {
+        type: "split_cancelled", title: "Divisão cancelada",
+        message: `${atHandle(user.username, user.name)} cancelou a divisão `
+          + `de "${split.description}" (${formatBRL(split.shareCents)}).`,
+        linkKind: "split", linkId: split.id,
+      });
+      return { ok: true, id: split.id, status: "cancelada" };
+    },
+  ),
+
+  /* ---------- Assinaturas detectadas (schema v21) ----------
+     Analisa as despesas pagas dos últimos 13 meses e agrupa pela
+     descrição normalizada (sem números/datas/parcelas). Entra quem
+     repete em ritmo mensal (≥3 ocorrências em ≥3 meses, intervalo
+     mediano de 25–35 dias) ou está na categoria Assinaturas em ≥2
+     meses. Parcelas ficam fora. Dispensar guarda a chave e some
+     da lista; restore=true traz de volta. */
+
+  subscriptionsDetected: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      await assertEntitlement(user, "assinaturas");
+      const today = saoPauloDateKey(Date.now());
+      const since = addMonthsToDate(today, -13);
+      const [rows, dismissed] = await Promise.all([
+        query(
+          `SELECT t.date, t.amount_cents, t.description,
+                  c.name AS category_name
+           FROM transactions t
+           JOIN categories c ON c.id = t.category_id
+           WHERE t.user_id = ? AND t.type = 'despesa' AND t.status = 'pago'
+             AND t.date >= ? AND t.date <= ?
+             AND (t.installment_total IS NULL OR t.installment_total <= 1)
+           ORDER BY t.date ASC, t.id ASC`,
+          [user.id, since, today],
+          (r) => ({
+            date: String(r.date), amountCents: num(r.amount_cents),
+            description: String(r.description ?? ""),
+            categoryName: String(r.category_name ?? "Outros"),
+          }),
+          LARGE_QUERY_TIMEOUT_MS,
+        ),
+        query(
+          "SELECT merchant_key FROM subscription_dismissals WHERE user_id = ?",
+          [user.id], (r) => String(r.merchant_key),
+        ),
+      ]);
+      const dismissedSet = new Set(dismissed);
+      type Group = {
+        key: string; dates: string[]; amounts: number[];
+        names: Map<string, number>; categories: Map<string, number>;
+        subscriptionMonths: Set<string>;
+      };
+      const groups = new Map<string, Group>();
+      for (const r of rows) {
+        const key = merchantKey(r.description);
+        if (!key || dismissedSet.has(key)) continue;
+        const g: Group = groups.get(key) ?? {
+          key, dates: [], amounts: [], names: new Map(),
+          categories: new Map(), subscriptionMonths: new Set(),
+        };
+        g.dates.push(r.date);
+        g.amounts.push(r.amountCents);
+        const name = r.description.trim();
+        if (name) g.names.set(name, (g.names.get(name) ?? 0) + 1);
+        g.categories.set(
+          r.categoryName, (g.categories.get(r.categoryName) ?? 0) + 1,
+        );
+        if (normalizeText(r.categoryName) === "assinaturas") {
+          g.subscriptionMonths.add(r.date.slice(0, 7));
+        }
+        groups.set(key, g);
+      }
+      const mostCommon = (m: Map<string, number>): string =>
+        [...m.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
+      const subscriptions = [];
+      for (const g of groups.values()) {
+        const months = new Set(g.dates.map((d) => d.slice(0, 7)));
+        const uniqueDates = [...new Set(g.dates)].sort();
+        const intervals: number[] = [];
+        for (let i = 1; i < uniqueDates.length; i++) {
+          intervals.push(diffDaysKey(uniqueDates[i - 1] ?? "", uniqueDates[i] ?? ""));
+        }
+        const medianInterval = intervals.length ? medianOf(intervals) : 0;
+        const monthly = g.dates.length >= 3 && months.size >= 3
+          && medianInterval >= 25 && medianInterval <= 35;
+        const byCategory = g.subscriptionMonths.size >= 2;
+        if (!monthly && !byCategory) continue;
+        const amountCents = medianOf(g.amounts);
+        const minAmountCents = Math.min(...g.amounts);
+        const maxAmountCents = Math.max(...g.amounts);
+        const lastDate = uniqueDates[uniqueDates.length - 1] ?? today;
+        subscriptions.push({
+          key: g.key,
+          name: mostCommon(g.names) || g.key,
+          categoryName: mostCommon(g.categories) || "Outros",
+          amountCents,
+          minAmountCents, maxAmountCents,
+          amountVariationPct: amountCents > 0
+            ? Math.round(((maxAmountCents - minAmountCents) / amountCents) * 1000) / 10
+            : 0,
+          occurrences: g.dates.length,
+          months: months.size,
+          lastDate,
+          nextExpectedDate: addMonthsToDate(lastDate, 1),
+          totalMonthlyCents: amountCents,
+        });
+      }
+      subscriptions.sort((a, b) => b.amountCents - a.amountCents);
+      const top = subscriptions.slice(0, 50);
+      return {
+        subscriptions: top,
+        totalMonthlyCents: top.reduce((s, x) => s + x.totalMonthlyCents, 0),
+      };
+    },
+  ),
+
+  subscriptionDismiss: defineAction(
+    z.object({
+      token: tokenField,
+      key: z.string().trim().min(1, "Informe a assinatura.").max(200),
+      restore: z.boolean().optional(),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const key = args.key.trim().toLowerCase();
+      if (args.restore) {
+        await exec(
+          `DELETE FROM subscription_dismissals
+           WHERE user_id = ? AND merchant_key = ?`,
+          [user.id, key],
+        );
+        return { ok: true, key, dismissed: false };
+      }
+      await exec(
+        `INSERT INTO subscription_dismissals (user_id, merchant_key, created_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(user_id, merchant_key) DO NOTHING`,
+        [user.id, key, Date.now()],
+      );
+      return { ok: true, key, dismissed: true };
+    },
+  ),
+
+  /* ---------- Modo viagem (schema v21) ----------
+     Criar/editar exige o recurso viagem; listar e excluir não têm
+     trava (dado existente não fica sequestrado). Excluir desvincula
+     os lançamentos, nunca apaga. Gasto = despesas pagas vinculadas;
+     pendentes vão à parte. */
+
+  tripsList: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const rows = await query(
+        `SELECT tr.*,
+           coalesce(sum(CASE WHEN t.type = 'despesa' AND t.status = 'pago'
+                             THEN t.amount_cents ELSE 0 END), 0) AS spent_cents,
+           coalesce(sum(CASE WHEN t.type = 'despesa' AND t.status = 'pendente'
+                             THEN t.amount_cents ELSE 0 END), 0) AS pending_cents,
+           count(t.id) AS tx_count
+         FROM trips tr
+         LEFT JOIN transactions t
+           ON t.trip_id = tr.id AND t.user_id = tr.user_id
+         WHERE tr.user_id = ?
+         GROUP BY tr.id
+         ORDER BY tr.start_date IS NULL ASC, tr.start_date DESC, tr.id DESC`,
+        [user.id],
+        (r) => ({ trip: toTripRow(r), spentCents: num(r.spent_cents),
+          pendingCents: num(r.pending_cents), txCount: num(r.tx_count) }),
+      );
+      return {
+        trips: rows.map(({ trip, spentCents, pendingCents, txCount }) => ({
+          id: trip.id, name: trip.name, destination: trip.destination ?? "",
+          budgetCents: trip.budgetCents,
+          startDate: trip.startDate, endDate: trip.endDate,
+          spentCents, pendingCents, txCount,
+          remainingCents: trip.budgetCents === null
+            ? null : trip.budgetCents - spentCents,
+          createdAt: new Date(trip.createdAt).toISOString(),
+          updatedAt: new Date(trip.updatedAt).toISOString(),
+        })),
+      };
+    },
+  ),
+
+  tripSave: defineAction(
+    z.object({
+      token: tokenField,
+      id: z.number().int().positive().nullable().optional(),
+      name: z.string().trim().min(1, "Dê um nome à viagem.").max(80),
+      destination: z.string().trim().max(80).nullable().optional(),
+      budgetCents: z.number().int()
+        .min(0, "O orçamento não pode ser negativo.")
+        .max(MAX_CENTS, "Valor alto demais. Confira o valor informado.")
+        .nullable().optional(),
+      startDate: dateField.nullable().optional(),
+      endDate: dateField.nullable().optional(),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      await assertEntitlement(user, "viagem");
+      const startDate = args.startDate ?? null;
+      const endDate = args.endDate ?? null;
+      if (startDate && endDate && endDate < startDate) {
+        throw new Error("A data de volta não pode ser antes da data de ida.");
+      }
+      const now = Date.now();
+      if (args.id) {
+        const rows = await query(
+          `UPDATE trips SET name = ?, destination = ?, budget_cents = ?,
+                  start_date = ?, end_date = ?, updated_at = ?
+           WHERE id = ? AND user_id = ? RETURNING id`,
+          [args.name, args.destination?.trim() || null,
+           args.budgetCents ?? null, startDate, endDate, now,
+           args.id, user.id],
+          (r) => num(r.id),
+        );
+        if (rows.length === 0) throw new Error("Viagem não encontrada.");
+        return { ok: true, id: args.id };
+      }
+      const created = await queryOne(
+        `INSERT INTO trips
+           (user_id, name, destination, budget_cents, start_date,
+            end_date, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        [user.id, args.name, args.destination?.trim() || null,
+         args.budgetCents ?? null, startDate, endDate, now, now],
+        (r) => num(r.id),
+      );
+      return { ok: true, id: created ?? 0 };
+    },
+  ),
+
+  tripDelete: defineAction(
+    z.object({ token: tokenField, id: z.number().int().positive() }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const trip = await ownTrip(user.id, args.id);
+      if (!trip) throw new Error("Viagem não encontrada.");
+      await batchExec([
+        {
+          sql: `UPDATE transactions SET trip_id = NULL
+                WHERE trip_id = ? AND user_id = ?`,
+          args: [trip.id, user.id],
+        },
+        {
+          sql: "DELETE FROM trips WHERE id = ? AND user_id = ?",
+          args: [trip.id, user.id],
+        },
+      ]);
+      return { ok: true, id: trip.id };
     },
   ),
 
@@ -6552,6 +7466,11 @@ export const actions: Record<string, Handler> = {
       const sessionUser = await userFromToken(args.token);
       const { user, readOnly, masked } =
         await resolveReadUser(sessionUser, args.publicUserId);
+      // Trava de relatórios só no próprio painel logado; visitante
+      // do painel público de quem optou continua vendo.
+      if (!readOnly && sessionUser) {
+        await assertEntitlement(sessionUser, "relatorios");
+      }
       const [cats, yearRows, yearList] = await Promise.all([
         query(
           "SELECT * FROM categories WHERE user_id = ? ORDER BY sort ASC, id ASC",
@@ -6688,6 +7607,7 @@ export const actions: Record<string, Handler> = {
       paymentMethod: paymentMethodEnum.nullable().optional(),
       cardLabel: z.string().trim().max(60).nullable().optional(),
       caixinhaId: z.number().int().positive().nullable().optional(),
+      tripId: z.number().int().positive().nullable().optional(),
     }),
     async (args) => {
       const user = await requireUser(args.token);
@@ -6695,6 +7615,7 @@ export const actions: Record<string, Handler> = {
       const cat = await ownCategory(user.id, args.categoryId);
       if (!cat || cat.type !== args.type) throw new Error("Categoria inválida para este tipo de lançamento.");
       const caixinhaId = await validateCaixinhaLink(user.id, cat, args.caixinhaId ?? null);
+      const tripId = await validateTripLink(user.id, args.tripId ?? null);
 
       const parcelado = args.installments > 1;
       const seriesId = args.recurring || parcelado
@@ -6745,12 +7666,12 @@ export const actions: Record<string, Handler> = {
           `INSERT INTO transactions
              (user_id, type, amount_cents, date, category_id, description, recurring,
               series_id, status, installment_current, installment_total,
-              payment_method, card_label, caixinha_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+              payment_method, card_label, caixinha_id, trip_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
           [user.id, args.type, v.amountCents, v.date, args.categoryId, args.description,
             v.recurring ? 1 : 0, seriesId, v.status,
             v.installmentCurrent, v.installmentTotal,
-            payment.paymentMethod, payment.cardLabel, caixinhaId, now, now],
+            payment.paymentMethod, payment.cardLabel, caixinhaId, tripId, now, now],
           (r) => num(r.id),
         );
         if (!firstId) firstId = row ?? 0;
@@ -6774,6 +7695,7 @@ export const actions: Record<string, Handler> = {
       paymentMethod: paymentMethodEnum.nullable().optional(),
       cardLabel: z.string().trim().max(60).nullable().optional(),
       caixinhaId: z.number().int().positive().nullable().optional(),
+      tripId: z.number().int().positive().nullable().optional(),
     }),
     async (args) => {
       const user = await requireUser(args.token);
@@ -6790,6 +7712,10 @@ export const actions: Record<string, Handler> = {
         ? (isInvestimentos(cat) ? tx.caixinhaId : null)
         : args.caixinhaId;
       const caixinhaId = await validateCaixinhaLink(user.id, cat, requested);
+      // Sem tripId no pedido mantém a viagem atual; null desvincula.
+      const tripId = await validateTripLink(
+        user.id, args.tripId === undefined ? tx.tripId : args.tripId,
+      );
       const deltas = new Map<number, number>();
       addEffect(deltas, caixinhaEffectOf(tx), -1);
       addEffect(deltas, caixinhaEffectOf({
@@ -6801,11 +7727,11 @@ export const actions: Record<string, Handler> = {
         `UPDATE transactions
          SET type = ?, amount_cents = ?, date = ?, category_id = ?, description = ?,
              recurring = ?, status = ?, payment_method = ?, card_label = ?,
-             caixinha_id = ?, updated_at = ?
+             caixinha_id = ?, trip_id = ?, updated_at = ?
          WHERE id = ? AND user_id = ?`,
         [args.type, args.amountCents, args.date, args.categoryId, args.description,
           args.recurring ? 1 : 0, args.status, payment.paymentMethod, payment.cardLabel,
-          caixinhaId, Date.now(), args.id, user.id],
+          caixinhaId, tripId, Date.now(), args.id, user.id],
       );
       await commitCaixinhaPlan(user.id, caixinhaPlan);
       return { ok: true };
@@ -7038,6 +7964,7 @@ export const actions: Record<string, Handler> = {
     }),
     async (args) => {
       const user = await requireUser(args.token);
+      await assertEntitlement(user, "exportacao");
       await ensureDefaults(user.id);
       const cats = await query(
         "SELECT * FROM categories WHERE user_id = ?", [user.id], toCatRow,
@@ -7064,6 +7991,7 @@ export const actions: Record<string, Handler> = {
           status: r.status, installmentCurrent: r.installmentCurrent,
           installmentTotal: r.installmentTotal,
           paymentMethod: r.paymentMethod, cardLabel: r.cardLabel,
+          tripId: r.tripId,
         })),
       };
     },
@@ -7094,9 +8022,16 @@ export const actions: Record<string, Handler> = {
         cardLabel: z.string().trim().max(60).nullable().optional(),
       })).min(1, "O arquivo não tem lançamentos para importar.")
         .max(5000, "O arquivo tem lançamentos demais (máximo de 5.000 por importação)."),
+      // Origem opcional: "foto" cobra o recurso importar_foto em vez
+      // de importar_extrato (a leitura da foto é no aparelho; aqui
+      // só chegam os lançamentos já revisados).
+      source: z.enum(["extrato", "foto", "arquivo"]).optional(),
     }),
     async (args) => {
       const user = await requireUser(args.token);
+      await assertEntitlement(
+        user, args.source === "foto" ? "importar_foto" : "importar_extrato",
+      );
       await ensureDefaults(user.id);
 
       // Reimportação atualiza: lançamento do arquivo que casa com um já
@@ -7247,6 +8182,7 @@ export const actions: Record<string, Handler> = {
     }),
     async (args) => {
       const user = await requireUser(args.token);
+      await assertEntitlement(user, "importar_extrato");
       await ensureDefaults(user.id);
       const parsed = parseStatementCsv(args.text, args.source);
 
@@ -7571,6 +8507,7 @@ export const actions: Record<string, Handler> = {
     }),
     async (args) => {
       const user = await requireUser(args.token);
+      await assertEntitlement(user, "faturas");
       const matchText = args.matchText?.trim() ? args.matchText.trim() : null;
       await assertCardMatchAvailable(user.id, matchText, null);
       const now = Date.now();
@@ -7657,6 +8594,7 @@ export const actions: Record<string, Handler> = {
     }),
     async (args) => {
       const user = await requireUser(args.token);
+      await assertEntitlement(user, "caixinhas");
       const now = Date.now();
       const inserted = await queryOne(
         `INSERT INTO caixinhas

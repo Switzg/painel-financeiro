@@ -1,0 +1,1824 @@
+/* Telas novas do Meryw (planos, dividir conta, assinaturas
+   detectadas, simulador, viagens e importação por foto/arquivo).
+
+   Autocontidas de propósito: NÃO importam de App.tsx (evita ciclo);
+   helpers pequenos são replicados aqui e o modal segue o mesmo
+   desenho do Modal do App (portal no body, folha no celular).
+   Cada diálogo recebe token + showNotice/onClose opcionais; sem
+   onClose, rende como cartão embutido em vez de modal. */
+import {
+  useEffect, useMemo, useRef, useState,
+  type FormEvent, type ReactNode,
+} from "react";
+import { createPortal } from "react-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  ArrowDownRight, ArrowUpRight, Camera, Check, Crown, EyeOff,
+  FileUp, Lock, Pencil, Plane, Plus, Repeat, ShieldCheck,
+  Sparkles, Trash2, Users, X,
+} from "lucide-react";
+import {
+  apiX,
+  type EntitlementKey, type PaymentMethod, type RedeemCodeOut,
+  type SplitOut, type TripOut,
+} from "./api";
+import {
+  applyMapping, isMappingComplete, parseImportFile, parseMoneyToCents,
+  parseReceiptText,
+  type ColumnMapping, type ImportParseResult, type ImportRow,
+} from "./importers";
+
+export type FeatureDialogProps = {
+  token: string;
+  showNotice?: (msg: string) => void;
+  onClose?: () => void;
+  /** Abre a tela de planos (botão nas telas bloqueadas pelo plano). */
+  onOpenPlans?: () => void;
+};
+
+export type FeatureCategory = { id: number; name: string; type: "receita" | "despesa" };
+
+/* ------------------------------------------------------------------ */
+/* Helpers locais (replicados do App para não criar ciclo)             */
+/* ------------------------------------------------------------------ */
+
+const brl = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
+export const formatBRL = (cents: number): string => brl.format(cents / 100);
+
+/** "1.234,56" -> 123456; null se inválido ou <= 0. */
+function parseAmountInput(raw: string): number | null {
+  const cents = parseMoneyToCents(raw);
+  return cents !== null && cents > 0 ? cents : null;
+}
+const centsToInput = (cents: number): string =>
+  (cents / 100).toFixed(2).replace(".", ",");
+
+function todayStr(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+function dateLabelBR(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) return `${m[3]}/${m[2]}/${m[1]}`;
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString("pt-BR");
+}
+const errMsg = (e: unknown, fallback: string): string =>
+  e instanceof Error ? e.message : fallback;
+
+const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold text-[var(--text)] outline-none focus:border-[var(--brand)]";
+const labelCls = "block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]";
+const btnPrimary = "inline-flex items-center justify-center gap-1.5 rounded-full bg-[var(--accent)] px-5 py-2.5 text-sm font-black text-[var(--on-accent)] disabled:opacity-60";
+const btnGhost = "inline-flex items-center justify-center gap-1.5 rounded-full border border-[var(--border)] px-4 py-2.5 text-sm font-extrabold text-[var(--text)] hover:border-[var(--brand)] disabled:opacity-60";
+
+function ErrorBox({ message }: { message: string }) {
+  return (
+    <p role="alert" className="rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">
+      {message}
+    </p>
+  );
+}
+function OkBox({ children }: { children: ReactNode }) {
+  return (
+    <p role="status" className="rounded-lg bg-[var(--brand-soft)] px-3 py-2.5 text-sm font-bold text-[var(--brand)]">
+      {children}
+    </p>
+  );
+}
+function Loading({ label }: { label: string }) {
+  return (
+    <div role="status" aria-label={label} className="space-y-3 py-2">
+      <div className="skeleton h-24" aria-hidden />
+      <div className="skeleton h-40" aria-hidden />
+      <span className="sr-only">{label}</span>
+    </div>
+  );
+}
+
+/* Modal no mesmo desenho do App (portal, folha no celular, Esc e
+   clique fora fecham, rolagem do fundo travada). Sem onClose, vira
+   cartão embutido para poder morar numa página. */
+function Shell({ title, onClose, wide = false, children }: {
+  title: string; onClose?: () => void; wide?: boolean; children: ReactNode;
+}) {
+  const panelRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!onClose) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    panelRef.current?.focus({ preventScroll: true });
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [onClose]);
+
+  if (!onClose) {
+    return (
+      <section aria-label={title} className="card min-w-0 p-4 sm:p-5">
+        <h2 className="mb-3 text-lg font-black tracking-tight">{title}</h2>
+        {children}
+      </section>
+    );
+  }
+  return createPortal(
+    <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/55 p-0 sm:items-center sm:p-4"
+      role="dialog" aria-modal="true" aria-label={title}
+      onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div ref={panelRef} tabIndex={-1}
+        className={`modal-panel flex max-h-[94dvh] w-full ${wide ? "max-w-3xl" : "max-w-lg"} flex-col overflow-hidden rounded-t-3xl bg-[var(--surface)] text-[var(--text)] sm:rounded-3xl`}>
+        <div className="flex shrink-0 items-center gap-2 px-4 pb-2 pt-3 sm:px-5">
+          <h2 className="min-w-0 flex-1 truncate text-lg font-black tracking-tight">{title}</h2>
+          <button type="button" aria-label="Fechar" onClick={onClose}
+            className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-[var(--surface-alt)]">
+            <X size={18} />
+          </button>
+        </div>
+        <div className="min-h-0 overflow-y-auto overscroll-contain px-4 pb-[calc(env(safe-area-inset-bottom)+1.25rem)] pt-2 sm:px-5 sm:pb-5">
+          {children}
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+/* Gate por plano: pergunta ao servidor (featureAccess) antes de
+   mostrar a tela. Negado -> explicação + caminho para os planos. */
+function useFeatureGate(token: string, feature: EntitlementKey) {
+  return useQuery({
+    queryKey: ["feature-access", feature],
+    queryFn: () => apiX.featureAccess({ token, feature }),
+    staleTime: 60_000,
+  });
+}
+
+function GateView({ token, feature, featureLabel, onOpenPlans, children }: {
+  token: string; feature: EntitlementKey; featureLabel: string;
+  onOpenPlans?: () => void; children: ReactNode;
+}) {
+  const gate = useFeatureGate(token, feature);
+  if (gate.isPending) return <Loading label={`Conferindo seu plano…`} />;
+  if (gate.isError) {
+    return (
+      <div className="space-y-3">
+        <ErrorBox message={errMsg(gate.error, "Não foi possível conferir seu plano.")} />
+        <button type="button" className={btnGhost} onClick={() => void gate.refetch()}>
+          Tentar de novo
+        </button>
+      </div>
+    );
+  }
+  if (!gate.data.allowed) {
+    return (
+      <div className="rounded-2xl border border-[var(--border)] bg-[var(--amber-soft)] p-5 text-center">
+        <Lock size={26} className="mx-auto text-[var(--amber)]" aria-hidden />
+        <p className="mt-2 text-base font-black">{featureLabel} é um recurso de plano pago</p>
+        <p className="mx-auto mt-1 max-w-sm text-sm font-semibold text-[var(--dim)]">
+          Seu plano atual não libera este recurso. Veja os planos e ative
+          com uma licença ou cupom para usar.
+        </p>
+        {onOpenPlans && (
+          <button type="button" className={`${btnPrimary} mt-4`} onClick={onOpenPlans}>
+            <Crown size={16} /> Ver planos
+          </button>
+        )}
+      </div>
+    );
+  }
+  return <>{children}</>;
+}
+
+/* ------------------------------------------------------------------ */
+/* 1) Planos: comparativo + campo único cupom/licença                  */
+/* ------------------------------------------------------------------ */
+
+export function PlansDialog({ token, showNotice, onClose }: FeatureDialogProps) {
+  const queryClient = useQueryClient();
+  const [code, setCode] = useState("");
+  const [planId, setPlanId] = useState<number | 0>(0);
+  const [result, setResult] = useState<RedeemCodeOut | null>(null);
+  const [hint, setHint] = useState("");
+  const [error, setError] = useState("");
+  const codeRef = useRef<HTMLInputElement>(null);
+
+  const my = useQuery({
+    queryKey: ["my-plan"],
+    queryFn: () => apiX.myPlan({ token }),
+  });
+
+  const redeem = useMutation({
+    mutationFn: () => apiX.redeemCode({
+      token, code: code.trim(), planId: planId || undefined,
+    }),
+    onSuccess: (r) => {
+      setError("");
+      setResult(r);
+      if (r.kind === "licenca" || r.activated) {
+        setCode("");
+        void queryClient.invalidateQueries({ queryKey: ["my-plan"] });
+        void queryClient.invalidateQueries({ queryKey: ["auth"] });
+        void queryClient.invalidateQueries({ queryKey: ["feature-access"] });
+        showNotice?.(`Plano ${r.planName ?? ""} ativado.`);
+      }
+    },
+    onError: (e) => {
+      setResult(null);
+      setError(errMsg(e, "Código inválido. Confira e tente de novo."));
+    },
+  });
+
+  const focusCode = (selectedPlanId: number, planName: string) => {
+    setPlanId(selectedPlanId);
+    setHint(
+      `Para assinar o plano ${planName}, use o campo abaixo: ainda não há `
+      + "pagamento dentro do site, então a assinatura é ativada com uma "
+      + "licença ou um cupom. Cole o código e toque em Aplicar.",
+    );
+    codeRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    codeRef.current?.focus({ preventScroll: true });
+  };
+
+  const d = my.data;
+  const plans = useMemo(
+    () => [...(d?.plans ?? [])].sort((a, b) => a.priceCents - b.priceCents),
+    [d],
+  );
+
+  return (
+    <Shell title="Planos" onClose={onClose} wide>
+      {my.isPending && <Loading label="Carregando planos…" />}
+      {my.isError && (
+        <div className="space-y-3">
+          <ErrorBox message={errMsg(my.error, "Não foi possível carregar os planos.")} />
+          <button type="button" className={btnGhost} onClick={() => void my.refetch()}>
+            Tentar de novo
+          </button>
+        </div>
+      )}
+      {d && (
+        <div className="space-y-5">
+          <div className="rounded-2xl bg-[var(--surface-alt)] p-4">
+            <p className="flex flex-wrap items-center gap-2 text-sm font-black">
+              <Crown size={16} className="text-[var(--brand)]" aria-hidden />
+              {d.plan ? `Seu plano: ${d.plan.name}` : "Sem plano ativo"}
+              <span className="rounded-full bg-[var(--surface)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--dim)]">
+                assinatura {d.subscriptionStatus}
+              </span>
+            </p>
+            <p className="mt-1 text-sm font-semibold text-[var(--dim)]">
+              {d.plan
+                ? d.planExpiresAt
+                  ? d.planExpired
+                    ? `Venceu em ${dateLabelBR(d.planExpiresAt)}. Aplique uma nova licença abaixo para renovar.`
+                    : `Válido até ${dateLabelBR(d.planExpiresAt)}.`
+                  : "Licença vitalícia, sem vencimento."
+                : "Aplique uma licença abaixo para ativar um plano."}
+            </p>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {plans.map((pl) => {
+              const isCurrent = d.plan?.id === pl.id;
+              return (
+                <article key={pl.id}
+                  className={`flex min-w-0 flex-col rounded-2xl border p-4 ${isCurrent
+                    ? "border-[var(--brand)] bg-[var(--brand-soft)] ring-1 ring-[var(--brand)]"
+                    : "border-[var(--border)]"}`}>
+                  <p className="flex flex-wrap items-center gap-2 text-sm font-black">
+                    {pl.name}
+                    {isCurrent && (
+                      <span className="rounded-full bg-[var(--brand)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--on-brand)]">
+                        {d.planExpired ? "atual (vencido)" : "plano atual"}
+                      </span>
+                    )}
+                  </p>
+                  <p className="num mt-1 text-2xl font-black tracking-tight">
+                    {pl.priceCents === 0 ? "Grátis" : formatBRL(pl.priceCents)}
+                    {pl.priceCents > 0 && (
+                      <span className="text-xs font-bold text-[var(--dim)]">/mês</span>
+                    )}
+                  </p>
+
+                  <ul className="mt-3 space-y-1.5 text-[13px] font-semibold">
+                    {d.catalog.map((item) => {
+                      const included = pl.entitlements?.[item.key] === true;
+                      return (
+                        <li key={item.key} title={item.description}
+                          className={`flex items-start gap-1.5 ${included ? "" : "text-[var(--dim)] opacity-70"}`}>
+                          {included
+                            ? <Check size={15} className="mt-0.5 shrink-0 text-[var(--income)]" aria-hidden />
+                            : <X size={15} className="mt-0.5 shrink-0 text-[var(--expense)]" aria-hidden />}
+                          <span>
+                            {item.label}
+                            <span className="sr-only">{included ? " (incluído)" : " (não incluído)"}</span>
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+
+                  {pl.features.length > 0 && (
+                    <ul className="mt-3 space-y-1 border-t border-[var(--border)] pt-3 text-xs font-semibold text-[var(--dim)]">
+                      {pl.features.map((f) => (
+                        <li key={f} className="flex gap-1.5">
+                          <Sparkles size={13} className="mt-0.5 shrink-0 text-[var(--amber)]" aria-hidden />
+                          {f}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+
+                  <div className="mt-auto pt-4">
+                    {isCurrent && !d.planExpired ? (
+                      <p className="text-center text-sm font-extrabold text-[var(--brand)]">
+                        Você já está neste plano
+                      </p>
+                    ) : pl.priceCents > 0 ? (
+                      <button type="button" className={`${btnPrimary} w-full`}
+                        onClick={() => focusCode(pl.id, pl.name)}>
+                        Assinar {pl.name}
+                      </button>
+                    ) : (
+                      <p className="text-center text-sm font-bold text-[var(--dim)]">
+                        Plano gratuito
+                      </p>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+
+          <form
+            onSubmit={(e: FormEvent) => {
+              e.preventDefault();
+              if (code.trim()) redeem.mutate();
+            }}
+            className="rounded-2xl border border-[var(--border)] p-4">
+            <p className="flex items-center gap-2 text-sm font-black">
+              <ShieldCheck size={16} className="text-[var(--brand)]" aria-hidden />
+              Tem um código? Cupom ou licença
+            </p>
+            <p className="mt-1 text-sm font-semibold text-[var(--dim)]">
+              Cole o código aqui — o Meryw descobre sozinho se é cupom de
+              desconto ou licença de plano. O seletor de plano é opcional e
+              só serve para calcular o desconto do cupom.
+            </p>
+            {hint && <p role="status" className="mt-2 rounded-lg bg-[var(--amber-soft)] px-3 py-2.5 text-sm font-bold">{hint}</p>}
+            <div className="mt-3 flex flex-wrap items-end gap-2">
+              <label className={`${labelCls} min-w-0 flex-1 basis-52`}>
+                Código
+                <input ref={codeRef} aria-label="Código de cupom ou licença"
+                  value={code} maxLength={60} autoComplete="off"
+                  onChange={(e) => setCode(e.target.value.toUpperCase())}
+                  placeholder="Ex.: BEMVINDO20 ou PF-XXXX-XXXX"
+                  className={`${inputCls} font-mono uppercase`} />
+              </label>
+              <label className={`${labelCls} basis-44`}>
+                Plano (só p/ cupom)
+                <select aria-label="Plano para calcular o cupom" value={planId}
+                  onChange={(e) => setPlanId(Number(e.target.value))}
+                  className={inputCls}>
+                  <option value={0}>Qualquer</option>
+                  {plans.filter((p) => p.priceCents > 0).map((p) => (
+                    <option key={p.id} value={p.id}>{p.name}</option>
+                  ))}
+                </select>
+              </label>
+              <button type="submit" disabled={redeem.isPending || !code.trim()}
+                className={btnPrimary}>
+                {redeem.isPending ? "Aplicando…" : "Aplicar"}
+              </button>
+            </div>
+            {error && <div className="mt-3"><ErrorBox message={error} /></div>}
+            {result && (
+              <div className="mt-3">
+                {result.kind === "licenca" || result.activated ? (
+                  <OkBox>
+                    {result.kind === "cupom"
+                      ? `Cupom de ${result.percent ?? 100}% aplicado: plano ${result.planName ?? ""} ativado`
+                      : `Licença aplicada: plano ${result.planName ?? ""} ativado`}
+                    {result.planExpiresAt
+                      ? ` até ${dateLabelBR(result.planExpiresAt)}.`
+                      : " (vitalício, sem vencimento)."}
+                  </OkBox>
+                ) : (
+                  <OkBox>
+                    Cupom {result.code ?? code.trim()} válido: −{result.percent ?? 0}%
+                    {result.planName ? ` no plano ${result.planName}` : ""}
+                    {result.priceCents != null && result.discountedPriceCents != null ? (
+                      <>
+                        {" — de "}
+                        <s className="num">{formatBRL(result.priceCents)}</s>
+                        {" por "}
+                        <strong className="num">{formatBRL(result.discountedPriceCents)}</strong>
+                        /mês.
+                      </>
+                    ) : ". Escolha um plano ao lado para ver o preço com desconto."}
+                    {" "}Como ainda não há pagamento dentro do site, o desconto
+                    fica guardado para a sua assinatura e o código{" "}
+                    <strong>não foi consumido</strong> — ele continua válido.
+                  </OkBox>
+                )}
+              </div>
+            )}
+          </form>
+        </div>
+      )}
+    </Shell>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* 2) Dividir conta com outra pessoa (@usuário)                        */
+/* ------------------------------------------------------------------ */
+
+type SplitKind = "pendente" | "aceita" | "recusada" | "cancelada" | "outra";
+function splitKind(status: string): SplitKind {
+  const s = status.toLowerCase();
+  if (["pendente", "pending", "aguardando"].includes(s)) return "pendente";
+  if (["aceita", "aceito", "accepted", "aprovada"].includes(s)) return "aceita";
+  if (["recusada", "recusado", "rejected", "negada"].includes(s)) return "recusada";
+  if (["cancelada", "cancelado", "cancelled", "canceled"].includes(s)) return "cancelada";
+  return "outra";
+}
+const SPLIT_LABEL: Record<SplitKind, string> = {
+  pendente: "aguardando resposta", aceita: "aceita",
+  recusada: "recusada", cancelada: "cancelada", outra: "registrada",
+};
+
+function SplitRow({ split, mine, busy, onRespond, onCancel }: {
+  split: SplitOut; mine: boolean; busy: boolean;
+  onRespond?: (id: number, accept: boolean) => void;
+  onCancel?: (id: number) => void;
+}) {
+  const kind = splitKind(split.status);
+  const otherName = mine ? split.targetName : split.creatorName;
+  const otherUser = mine ? split.targetUsername : split.creatorUsername;
+  return (
+    <li className="rounded-2xl border border-[var(--border)] p-3.5">
+      <p className="flex flex-wrap items-center gap-2 text-sm font-black">
+        {split.description}
+        <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${kind === "aceita"
+          ? "bg-[var(--brand-soft)] text-[var(--brand)]"
+          : kind === "pendente"
+            ? "bg-[var(--amber-soft)] text-[var(--amber)]"
+            : "bg-[var(--surface-alt)] text-[var(--dim)]"}`}>
+          {SPLIT_LABEL[kind]}
+        </span>
+      </p>
+      <p className="mt-1 text-[13px] font-semibold text-[var(--dim)]">
+        {mine ? "Você dividiu com " : "Divisão de "}
+        <strong className="text-[var(--text)]">
+          {otherName}{otherUser ? ` (@${otherUser})` : ""}
+        </strong>
+        {" · "}{dateLabelBR(split.date)}
+        {split.categoryName ? ` · ${split.categoryName}` : ""}
+      </p>
+      <p className="num mt-1 text-sm font-bold">
+        Total {formatBRL(split.totalCents)}
+        {" · "}
+        {mine
+          ? `parte dela(e): ${formatBRL(split.shareCents)}`
+          : `sua parte: ${formatBRL(split.shareCents)}`}
+      </p>
+      {kind === "pendente" && !mine && onRespond && (
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button type="button" disabled={busy} className={btnPrimary}
+            onClick={() => onRespond(split.id, true)}>
+            <Check size={16} /> Aceitar
+          </button>
+          <button type="button" disabled={busy} className={btnGhost}
+            onClick={() => onRespond(split.id, false)}>
+            Recusar
+          </button>
+        </div>
+      )}
+      {kind === "pendente" && mine && onCancel && (
+        <div className="mt-3">
+          <button type="button" disabled={busy} className={btnGhost}
+            onClick={() => onCancel(split.id)}>
+            Cancelar divisão
+          </button>
+        </div>
+      )}
+    </li>
+  );
+}
+
+export function SplitDialog({
+  token, showNotice, onClose, onOpenPlans, categories,
+}: FeatureDialogProps & { categories?: FeatureCategory[] }) {
+  const queryClient = useQueryClient();
+  const [username, setUsername] = useState("");
+  const [description, setDescription] = useState("");
+  const [total, setTotal] = useState("");
+  const [share, setShare] = useState("");
+  const [date, setDate] = useState(todayStr());
+  const [categoryName, setCategoryName] = useState("");
+  const [error, setError] = useState("");
+
+  const list = useQuery({
+    queryKey: ["splits"],
+    queryFn: () => apiX.splitList({ token }),
+  });
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: ["splits"] });
+    void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+  };
+  const done = (msg: string) => { setError(""); refresh(); showNotice?.(msg); };
+  const fail = (e: unknown) =>
+    setError(errMsg(e, "Não foi possível concluir. Tente de novo."));
+
+  const create = useMutation({
+    mutationFn: (args: {
+      username: string; description: string; totalCents: number;
+      shareCents: number; date: string; categoryName: string;
+    }) => apiX.splitCreate({ token, ...args }),
+    onSuccess: () => {
+      setUsername(""); setDescription(""); setTotal(""); setShare("");
+      done("Divisão enviada. O lançamento só entra quando a outra pessoa aceitar.");
+    },
+    onError: fail,
+  });
+  const respond = useMutation({
+    mutationFn: (args: { id: number; accept: boolean }) =>
+      apiX.splitRespond({ token, ...args }),
+    onSuccess: (_r, args) => done(args.accept
+      ? "Divisão aceita: o lançamento entrou no seu painel."
+      : "Divisão recusada. Nada foi lançado."),
+    onError: fail,
+  });
+  const cancel = useMutation({
+    mutationFn: (id: number) => apiX.splitCancel({ token, id }),
+    onSuccess: () => done("Divisão cancelada."),
+    onError: fail,
+  });
+  const busy = create.isPending || respond.isPending || cancel.isPending;
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const totalCents = parseAmountInput(total);
+    const shareCents = parseAmountInput(share);
+    const user = username.trim().replace(/^@/, "");
+    if (!user) { setError("Informe o @usuário da outra pessoa."); return; }
+    if (!description.trim()) { setError("Descreva a conta (ex.: jantar de sábado)."); return; }
+    if (totalCents === null) { setError("Informe o valor total, por exemplo 180,00."); return; }
+    if (shareCents === null) { setError("Informe a parte da outra pessoa, por exemplo 90,00."); return; }
+    if (shareCents >= totalCents) {
+      setError("A parte da outra pessoa precisa ser menor que o total da conta.");
+      return;
+    }
+    if (!date) { setError("Escolha a data da conta."); return; }
+    create.mutate({
+      username: user, description: description.trim(),
+      totalCents, shareCents, date,
+      categoryName: categoryName.trim() || "Outros",
+    });
+  };
+
+  const half = () => {
+    const totalCents = parseAmountInput(total);
+    if (totalCents !== null) setShare(centsToInput(Math.round(totalCents / 2)));
+  };
+
+  const received = list.data?.received ?? [];
+  const sent = list.data?.sent ?? [];
+  const receivedPending = received.filter((s) => splitKind(s.status) === "pendente");
+  const receivedDone = received.filter((s) => splitKind(s.status) !== "pendente");
+  const expenseCategories = (categories ?? []).filter((c) => c.type === "despesa");
+
+  return (
+    <Shell title="Dividir conta" onClose={onClose} wide>
+      <GateView token={token} feature="dividir_conta" featureLabel="Dividir conta"
+        onOpenPlans={onOpenPlans}>
+        <div className="space-y-5">
+          <p className="rounded-2xl bg-[var(--surface-alt)] p-4 text-sm font-semibold text-[var(--dim)]">
+            <Users size={16} className="mr-1.5 inline text-[var(--brand)]" aria-hidden />
+            Você lança a conta e a parte da outra pessoa (pelo @usuário dela
+            no Meryw). <strong className="text-[var(--text)]">Nada entra nos
+            painéis agora</strong>: os lançamentos só são criados quando ela
+            aceitar a divisão.
+          </p>
+
+          <form onSubmit={submit} className="grid gap-3 sm:grid-cols-2">
+            <label className={labelCls}>
+              @usuário da outra pessoa
+              <input aria-label="@usuário da outra pessoa" value={username}
+                maxLength={40} autoComplete="off" placeholder="@maria"
+                onChange={(e) => setUsername(e.target.value)} className={inputCls} />
+            </label>
+            <label className={labelCls}>
+              Descrição
+              <input aria-label="Descrição da conta" value={description}
+                maxLength={140} placeholder="Ex.: jantar de sábado"
+                onChange={(e) => setDescription(e.target.value)} className={inputCls} />
+            </label>
+            <label className={labelCls}>
+              Valor total (R$)
+              <input aria-label="Valor total" value={total} inputMode="decimal"
+                placeholder="180,00" onChange={(e) => setTotal(e.target.value)}
+                className={`${inputCls} num`} />
+            </label>
+            <div>
+              <label className={labelCls}>
+                Parte da outra pessoa (R$)
+                <input aria-label="Parte da outra pessoa" value={share}
+                  inputMode="decimal" placeholder="90,00"
+                  onChange={(e) => setShare(e.target.value)}
+                  className={`${inputCls} num`} />
+              </label>
+              <button type="button" onClick={half}
+                className="mt-1.5 text-xs font-extrabold text-[var(--brand)] underline underline-offset-2">
+                Metade do total
+              </button>
+            </div>
+            <label className={labelCls}>
+              Data
+              <input aria-label="Data da conta" type="date" value={date}
+                onChange={(e) => setDate(e.target.value)} className={`${inputCls} num`} />
+            </label>
+            <label className={labelCls}>
+              Categoria
+              <input aria-label="Categoria" value={categoryName} maxLength={40}
+                placeholder="Ex.: Alimentação" list="split-categories"
+                onChange={(e) => setCategoryName(e.target.value)} className={inputCls} />
+              <datalist id="split-categories">
+                {expenseCategories.map((c) => <option key={c.id} value={c.name} />)}
+              </datalist>
+            </label>
+            <div className="sm:col-span-2">
+              {error && <div className="mb-3"><ErrorBox message={error} /></div>}
+              <button type="submit" disabled={busy} className={btnPrimary}>
+                {create.isPending ? "Enviando…" : "Enviar divisão"}
+              </button>
+            </div>
+          </form>
+
+          {list.isPending && <Loading label="Carregando divisões…" />}
+          {list.isError && (
+            <ErrorBox message={errMsg(list.error, "Não foi possível carregar as divisões.")} />
+          )}
+          {list.data && (
+            <>
+              <section aria-label="Divisões recebidas">
+                <h3 className="text-sm font-black uppercase tracking-wide text-[var(--dim)]">
+                  Recebidas{receivedPending.length > 0 ? ` · ${receivedPending.length} aguardando você` : ""}
+                </h3>
+                {received.length === 0 ? (
+                  <p className="mt-2 text-sm font-semibold text-[var(--dim)]">
+                    Ninguém dividiu uma conta com você ainda.
+                  </p>
+                ) : (
+                  <ul className="mt-2 space-y-2">
+                    {[...receivedPending, ...receivedDone].map((s) => (
+                      <SplitRow key={s.id} split={s} mine={false} busy={busy}
+                        onRespond={(id, accept) => respond.mutate({ id, accept })} />
+                    ))}
+                  </ul>
+                )}
+              </section>
+              <section aria-label="Divisões enviadas">
+                <h3 className="text-sm font-black uppercase tracking-wide text-[var(--dim)]">
+                  Enviadas por você
+                </h3>
+                {sent.length === 0 ? (
+                  <p className="mt-2 text-sm font-semibold text-[var(--dim)]">
+                    Você ainda não dividiu nenhuma conta.
+                  </p>
+                ) : (
+                  <ul className="mt-2 space-y-2">
+                    {sent.map((s) => (
+                      <SplitRow key={s.id} split={s} mine busy={busy}
+                        onCancel={(id) => cancel.mutate(id)} />
+                    ))}
+                  </ul>
+                )}
+              </section>
+            </>
+          )}
+        </div>
+      </GateView>
+    </Shell>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* 3) Assinaturas detectadas nos lançamentos                           */
+/* ------------------------------------------------------------------ */
+
+export function SubscriptionsDialog({
+  token, showNotice, onClose, onOpenPlans,
+}: FeatureDialogProps) {
+  const queryClient = useQueryClient();
+  const [error, setError] = useState("");
+  const detected = useQuery({
+    queryKey: ["subscriptions-detected"],
+    queryFn: () => apiX.subscriptionsDetected({ token }),
+  });
+  const dismiss = useMutation({
+    mutationFn: (key: string) => apiX.subscriptionDismiss({ token, key }),
+    onSuccess: () => {
+      setError("");
+      void queryClient.invalidateQueries({ queryKey: ["subscriptions-detected"] });
+      showNotice?.("Removido da lista de assinaturas detectadas.");
+    },
+    onError: (e) => setError(errMsg(e, "Não foi possível dispensar. Tente de novo.")),
+  });
+
+  const subs = detected.data?.subscriptions ?? [];
+  return (
+    <Shell title="Assinaturas detectadas" onClose={onClose} wide>
+      <GateView token={token} feature="assinaturas" featureLabel="Assinaturas detectadas"
+        onOpenPlans={onOpenPlans}>
+        <div className="space-y-4">
+          <p className="text-sm font-semibold text-[var(--dim)]">
+            <Repeat size={16} className="mr-1.5 inline text-[var(--brand)]" aria-hidden />
+            Cobranças de valor parecido que se repetem mês a mês nos seus
+            lançamentos. A próxima data é uma estimativa pelo ritmo das
+            cobranças anteriores.
+          </p>
+          {detected.isPending && <Loading label="Procurando assinaturas…" />}
+          {detected.isError && (
+            <div className="space-y-3">
+              <ErrorBox message={errMsg(detected.error, "Não foi possível detectar assinaturas.")} />
+              <button type="button" className={btnGhost}
+                onClick={() => void detected.refetch()}>
+                Tentar de novo
+              </button>
+            </div>
+          )}
+          {error && <ErrorBox message={error} />}
+          {detected.data && (
+            <>
+              <div className="hero-panel rounded-2xl p-4">
+                <p className="eyebrow text-white/70">Total mensal estimado</p>
+                <p className="num mt-1 text-3xl font-black tracking-tight">
+                  {formatBRL(detected.data.totalMonthlyCents)}
+                  <span className="text-sm font-bold text-white/70">/mês</span>
+                </p>
+                <p className="mt-1 text-sm font-semibold text-white/80">
+                  {subs.length === 0
+                    ? "Nenhuma assinatura detectada por enquanto."
+                    : `${subs.length} ${subs.length === 1 ? "assinatura detectada" : "assinaturas detectadas"} · ${formatBRL(detected.data.totalMonthlyCents * 12)} por ano`}
+                </p>
+              </div>
+              {subs.length === 0 ? (
+                <p className="rounded-2xl border border-[var(--border)] p-4 text-sm font-semibold text-[var(--dim)]">
+                  Quando uma cobrança (streaming, academia, aplicativo…) se
+                  repetir por alguns meses com valor parecido, ela aparece
+                  aqui automaticamente.
+                </p>
+              ) : (
+                <ul className="space-y-2">
+                  {subs.map((s) => (
+                    <li key={s.key}
+                      className="flex flex-wrap items-center gap-3 rounded-2xl border border-[var(--border)] p-3.5">
+                      <div className="min-w-0 flex-1 basis-48">
+                        <p className="text-sm font-black">{s.name}</p>
+                        <p className="text-[13px] font-semibold text-[var(--dim)]">
+                          {s.categoryName ? `${s.categoryName} · ` : ""}
+                          {s.occurrences}x em {s.months} {s.months === 1 ? "mês" : "meses"}
+                          {" · última em "}{dateLabelBR(s.lastDate)}
+                        </p>
+                        <p className="text-[13px] font-bold text-[var(--amber)]">
+                          Próxima cobrança estimada: {dateLabelBR(s.nextExpectedDate)}
+                        </p>
+                      </div>
+                      <p className="num text-base font-black">
+                        {formatBRL(s.amountCents)}
+                        <span className="text-xs font-bold text-[var(--dim)]">/mês</span>
+                      </p>
+                      <button type="button" disabled={dismiss.isPending}
+                        aria-label={`Não é assinatura: ${s.name}`}
+                        title="Não é assinatura (tirar da lista)"
+                        className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] px-3 py-2 text-xs font-extrabold hover:border-[var(--brand)] disabled:opacity-60"
+                        onClick={() => dismiss.mutate(s.key)}>
+                        <EyeOff size={14} /> Não é assinatura
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
+          )}
+        </div>
+      </GateView>
+    </Shell>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* 4) Simulador de guardar/investir (juros compostos)                  */
+/* ------------------------------------------------------------------ */
+
+const parseDecimal = (raw: string): number | null => {
+  const s = raw.trim().replace(/\s/g, "");
+  if (!s) return null;
+  const normalized = s.includes(",")
+    ? s.replace(/\./g, "").replace(",", ".")
+    : s;
+  const v = Number(normalized);
+  return Number.isFinite(v) ? v : null;
+};
+
+export function SimulatorDialog({
+  token, onClose, onOpenPlans,
+}: FeatureDialogProps) {
+  const [monthly, setMonthly] = useState("500,00");
+  const [initial, setInitial] = useState("1.000,00");
+  const [rate, setRate] = useState("10,5");
+  const [ratePeriod, setRatePeriod] = useState<"mes" | "ano">("ano");
+  const [period, setPeriod] = useState("10");
+  const [periodUnit, setPeriodUnit] = useState<"anos" | "meses">("anos");
+
+  const calc = useMemo(() => {
+    const monthlyCents = parseMoneyToCents(monthly) ?? 0;
+    const initialCents = parseMoneyToCents(initial) ?? 0;
+    const rateValue = parseDecimal(rate) ?? 0;
+    const periodValue = Math.max(0, Math.floor(parseDecimal(period) ?? 0));
+    const months = Math.min(
+      periodUnit === "anos" ? periodValue * 12 : periodValue, 600);
+    const monthlyRate = ratePeriod === "mes"
+      ? rateValue / 100
+      : Math.pow(1 + rateValue / 100, 1 / 12) - 1;
+    const balanceAt = (n: number): number => {
+      if (n <= 0) return initialCents;
+      if (monthlyRate === 0) return initialCents + monthlyCents * n;
+      const factor = Math.pow(1 + monthlyRate, n);
+      // Aporte no fim de cada mês.
+      return initialCents * factor
+        + monthlyCents * ((factor - 1) / monthlyRate);
+    };
+    const finalCents = Math.round(balanceAt(months));
+    const savedCents = initialCents + monthlyCents * months;
+    const years = Math.max(1, Math.ceil(months / 12));
+    const bars = Array.from({ length: years }, (_, i) => {
+      const m = Math.min((i + 1) * 12, months);
+      return { year: i + 1, months: m, cents: Math.round(balanceAt(m)) };
+    });
+    return {
+      months, monthlyCents, initialCents, monthlyRate,
+      finalCents, savedCents, interestCents: finalCents - savedCents, bars,
+    };
+  }, [monthly, initial, rate, ratePeriod, period, periodUnit]);
+
+  const maxBar = Math.max(1, ...calc.bars.map((b) => b.cents));
+  const valid = calc.months > 0 && (calc.monthlyCents > 0 || calc.initialCents > 0);
+
+  return (
+    <Shell title="Simulador" onClose={onClose} wide>
+      <GateView token={token} feature="simulador" featureLabel="Simulador"
+        onOpenPlans={onOpenPlans}>
+        <div className="space-y-5">
+          <p className="text-sm font-semibold text-[var(--dim)]">
+            Quanto você junta guardando todo mês, com juros compostos.
+            É uma simulação: não inclui impostos, taxas nem inflação, e
+            rendimento passado não garante o futuro.
+          </p>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className={labelCls}>
+              Guardar por mês (R$)
+              <input aria-label="Guardar por mês" value={monthly} inputMode="decimal"
+                onChange={(e) => setMonthly(e.target.value)}
+                className={`${inputCls} num`} />
+            </label>
+            <label className={labelCls}>
+              Valor inicial (R$)
+              <input aria-label="Valor inicial" value={initial} inputMode="decimal"
+                onChange={(e) => setInitial(e.target.value)}
+                className={`${inputCls} num`} />
+            </label>
+            <div className="flex items-end gap-2">
+              <label className={`${labelCls} min-w-0 flex-1`}>
+                Juros (%)
+                <input aria-label="Taxa de juros" value={rate} inputMode="decimal"
+                  onChange={(e) => setRate(e.target.value)}
+                  className={`${inputCls} num`} />
+              </label>
+              <label className={`${labelCls} basis-28`}>
+                Período da taxa
+                <select aria-label="Período da taxa" value={ratePeriod}
+                  onChange={(e) => setRatePeriod(e.target.value as "mes" | "ano")}
+                  className={inputCls}>
+                  <option value="ano">% ao ano</option>
+                  <option value="mes">% ao mês</option>
+                </select>
+              </label>
+            </div>
+            <div className="flex items-end gap-2">
+              <label className={`${labelCls} min-w-0 flex-1`}>
+                Por quanto tempo
+                <input aria-label="Tempo" value={period} inputMode="numeric"
+                  onChange={(e) => setPeriod(e.target.value)}
+                  className={`${inputCls} num`} />
+              </label>
+              <label className={`${labelCls} basis-28`}>
+                Unidade
+                <select aria-label="Unidade do tempo" value={periodUnit}
+                  onChange={(e) => setPeriodUnit(e.target.value as "anos" | "meses")}
+                  className={inputCls}>
+                  <option value="anos">anos</option>
+                  <option value="meses">meses</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          {!valid ? (
+            <p className="rounded-2xl border border-[var(--border)] p-4 text-sm font-semibold text-[var(--dim)]">
+              Informe um valor para guardar (ou um valor inicial) e um tempo
+              maior que zero para ver o resultado.
+            </p>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="rounded-2xl bg-[var(--surface-alt)] p-4">
+                  <p className="eyebrow text-[var(--dim)]">Você guarda</p>
+                  <p className="num mt-1 text-xl font-black">{formatBRL(calc.savedCents)}</p>
+                  <p className="text-xs font-semibold text-[var(--dim)]">
+                    em {calc.months} {calc.months === 1 ? "mês" : "meses"}
+                  </p>
+                </div>
+                <div className="rounded-2xl bg-[var(--surface-alt)] p-4">
+                  <p className="eyebrow text-[var(--dim)]">Juros a seu favor</p>
+                  <p className="num mt-1 text-xl font-black text-[var(--income)]">
+                    {formatBRL(calc.interestCents)}
+                  </p>
+                  <p className="text-xs font-semibold text-[var(--dim)]">
+                    {(calc.monthlyRate * 100).toLocaleString("pt-BR", {
+                      minimumFractionDigits: 2, maximumFractionDigits: 2,
+                    })}% ao mês
+                  </p>
+                </div>
+                <div className="hero-panel rounded-2xl p-4">
+                  <p className="eyebrow text-white/70">Total no fim</p>
+                  <p className="num mt-1 text-xl font-black">{formatBRL(calc.finalCents)}</p>
+                  <p className="text-xs font-semibold text-white/80">
+                    guardado + juros
+                  </p>
+                </div>
+              </div>
+
+              <figure aria-label="Evolução do saldo ano a ano">
+                <div className="chart-track flex h-36 items-end gap-1 sm:gap-1.5">
+                  {calc.bars.map((b) => (
+                    <div key={b.year}
+                      title={`Ano ${b.year}: ${formatBRL(b.cents)}`}
+                      className="chart-bar min-w-0 flex-1 bg-[var(--brand)]"
+                      style={{ height: `${Math.max(2, (b.cents / maxBar) * 100)}%` }} />
+                  ))}
+                </div>
+                <figcaption className="mt-1.5 flex justify-between text-[11px] font-bold text-[var(--dim)]">
+                  <span>Ano 1 · {formatBRL(calc.bars[0]?.cents ?? 0)}</span>
+                  <span>
+                    Ano {calc.bars.length} · {formatBRL(calc.finalCents)}
+                  </span>
+                </figcaption>
+              </figure>
+            </>
+          )}
+        </div>
+      </GateView>
+    </Shell>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* 5) Viagens com orçamento                                            */
+/* ------------------------------------------------------------------ */
+
+export function TripsDialog({
+  token, showNotice, onClose, onOpenPlans,
+}: FeatureDialogProps) {
+  const queryClient = useQueryClient();
+  const [editing, setEditing] = useState<TripOut | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [destination, setDestination] = useState("");
+  const [budget, setBudget] = useState("");
+  const [startDate, setStartDate] = useState(todayStr());
+  const [endDate, setEndDate] = useState(todayStr());
+  const [deletingId, setDeletingId] = useState<number | null>(null);
+  const [error, setError] = useState("");
+
+  const trips = useQuery({
+    queryKey: ["trips"],
+    queryFn: () => apiX.tripsList({ token }),
+  });
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: ["trips"] });
+    void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+  };
+  const fail = (e: unknown) =>
+    setError(errMsg(e, "Não foi possível concluir. Tente de novo."));
+
+  const save = useMutation({
+    mutationFn: (args: {
+      id?: number; name: string; destination: string;
+      budgetCents: number; startDate: string; endDate: string;
+    }) => apiX.tripSave({ token, ...args }),
+    onSuccess: () => {
+      setError(""); setFormOpen(false); setEditing(null);
+      refresh();
+      showNotice?.(editing ? "Viagem atualizada." : "Viagem criada.");
+    },
+    onError: fail,
+  });
+  const remove = useMutation({
+    mutationFn: (id: number) => apiX.tripDelete({ token, id }),
+    onSuccess: () => {
+      setError(""); setDeletingId(null); refresh();
+      showNotice?.("Viagem excluída. Os lançamentos dela continuam no painel.");
+    },
+    onError: fail,
+  });
+
+  const openNew = () => {
+    setEditing(null); setName(""); setDestination(""); setBudget("");
+    setStartDate(todayStr()); setEndDate(todayStr());
+    setError(""); setFormOpen(true);
+  };
+  const openEdit = (trip: TripOut) => {
+    setEditing(trip); setName(trip.name); setDestination(trip.destination);
+    setBudget(centsToInput(trip.budgetCents));
+    setStartDate(trip.startDate); setEndDate(trip.endDate);
+    setError(""); setFormOpen(true);
+  };
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const budgetCents = parseMoneyToCents(budget);
+    if (!name.trim()) { setError("Dê um nome à viagem (ex.: Férias em julho)."); return; }
+    if (budgetCents === null || budgetCents < 0) {
+      setError("Informe o orçamento da viagem, por exemplo 3.000,00.");
+      return;
+    }
+    if (!startDate || !endDate) { setError("Informe as datas da viagem."); return; }
+    if (endDate < startDate) {
+      setError("A data de volta não pode ser antes da data de ida.");
+      return;
+    }
+    save.mutate({
+      ...(editing ? { id: editing.id } : {}),
+      name: name.trim(), destination: destination.trim(),
+      budgetCents, startDate, endDate,
+    });
+  };
+
+  const list = trips.data?.trips ?? [];
+  return (
+    <Shell title="Viagens" onClose={onClose} wide>
+      <GateView token={token} feature="viagem" featureLabel="Viagens"
+        onOpenPlans={onOpenPlans}>
+        <div className="space-y-4">
+          <p className="text-sm font-semibold text-[var(--dim)]">
+            <Plane size={16} className="mr-1.5 inline text-[var(--brand)]" aria-hidden />
+            Crie a viagem com um orçamento e vincule os lançamentos a ela
+            no formulário de lançamento (campo Viagem): o gasto e o que
+            resta do orçamento aparecem aqui.
+          </p>
+
+          {!formOpen && (
+            <button type="button" className={btnPrimary} onClick={openNew}>
+              <Plus size={16} /> Nova viagem
+            </button>
+          )}
+
+          {formOpen && (
+            <form onSubmit={submit}
+              className="grid gap-3 rounded-2xl border border-[var(--border)] p-4 sm:grid-cols-2">
+              <p className="text-sm font-black sm:col-span-2">
+                {editing ? `Editar viagem: ${editing.name}` : "Nova viagem"}
+              </p>
+              <label className={labelCls}>
+                Nome
+                <input aria-label="Nome da viagem" value={name} maxLength={80}
+                  placeholder="Ex.: Férias em julho"
+                  onChange={(e) => setName(e.target.value)} className={inputCls} />
+              </label>
+              <label className={labelCls}>
+                Destino
+                <input aria-label="Destino" value={destination} maxLength={80}
+                  placeholder="Ex.: Salvador, BA"
+                  onChange={(e) => setDestination(e.target.value)} className={inputCls} />
+              </label>
+              <label className={labelCls}>
+                Orçamento (R$)
+                <input aria-label="Orçamento da viagem" value={budget}
+                  inputMode="decimal" placeholder="3.000,00"
+                  onChange={(e) => setBudget(e.target.value)}
+                  className={`${inputCls} num`} />
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <label className={labelCls}>
+                  Ida
+                  <input aria-label="Data de ida" type="date" value={startDate}
+                    onChange={(e) => setStartDate(e.target.value)}
+                    className={`${inputCls} num`} />
+                </label>
+                <label className={labelCls}>
+                  Volta
+                  <input aria-label="Data de volta" type="date" value={endDate}
+                    onChange={(e) => setEndDate(e.target.value)}
+                    className={`${inputCls} num`} />
+                </label>
+              </div>
+              {error && <div className="sm:col-span-2"><ErrorBox message={error} /></div>}
+              <div className="flex flex-wrap gap-2 sm:col-span-2">
+                <button type="submit" disabled={save.isPending} className={btnPrimary}>
+                  {save.isPending ? "Salvando…" : editing ? "Salvar viagem" : "Criar viagem"}
+                </button>
+                <button type="button" className={btnGhost}
+                  onClick={() => { setFormOpen(false); setEditing(null); }}>
+                  Cancelar
+                </button>
+              </div>
+            </form>
+          )}
+
+          {error && !formOpen && <ErrorBox message={error} />}
+          {trips.isPending && <Loading label="Carregando viagens…" />}
+          {trips.isError && (
+            <div className="space-y-3">
+              <ErrorBox message={errMsg(trips.error, "Não foi possível carregar as viagens.")} />
+              <button type="button" className={btnGhost}
+                onClick={() => void trips.refetch()}>
+                Tentar de novo
+              </button>
+            </div>
+          )}
+          {trips.data && list.length === 0 && (
+            <p className="rounded-2xl border border-[var(--border)] p-4 text-sm font-semibold text-[var(--dim)]">
+              Nenhuma viagem ainda. Crie a primeira para acompanhar o
+              orçamento dela separado do resto do mês.
+            </p>
+          )}
+          <ul className="space-y-3">
+            {list.map((trip) => {
+              const pct = trip.budgetCents > 0
+                ? Math.min(100, Math.round((trip.spentCents / trip.budgetCents) * 100))
+                : 0;
+              const over = trip.remainingCents < 0;
+              return (
+                <li key={trip.id} className="rounded-2xl border border-[var(--border)] p-4">
+                  <div className="flex flex-wrap items-start gap-2">
+                    <div className="min-w-0 flex-1 basis-48">
+                      <p className="text-base font-black">{trip.name}</p>
+                      <p className="text-[13px] font-semibold text-[var(--dim)]">
+                        {trip.destination ? `${trip.destination} · ` : ""}
+                        {dateLabelBR(trip.startDate)} a {dateLabelBR(trip.endDate)}
+                        {" · "}{trip.txCount} {trip.txCount === 1 ? "lançamento" : "lançamentos"}
+                      </p>
+                    </div>
+                    <div className="flex gap-1.5">
+                      <button type="button" aria-label={`Editar ${trip.name}`}
+                        className="grid h-10 w-10 place-items-center rounded-full bg-[var(--surface-alt)]"
+                        onClick={() => openEdit(trip)}>
+                        <Pencil size={16} />
+                      </button>
+                      <button type="button" aria-label={`Excluir ${trip.name}`}
+                        className="grid h-10 w-10 place-items-center rounded-full bg-[var(--surface-alt)] text-[var(--expense)]"
+                        onClick={() => setDeletingId(trip.id)}>
+                        <Trash2 size={16} />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="mt-3 h-2.5 overflow-hidden rounded-full bg-[var(--surface-alt)]"
+                    role="progressbar" aria-valuenow={pct} aria-valuemin={0}
+                    aria-valuemax={100} aria-label={`Orçamento usado: ${pct}%`}>
+                    <div className={`bar-fill h-full rounded-full ${over ? "bg-[var(--expense)]" : "bg-[var(--amber)]"}`}
+                      style={{ width: `${pct}%` }} />
+                  </div>
+                  <dl className="num mt-3 grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
+                    <div>
+                      <dt className="text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">Orçamento</dt>
+                      <dd className="font-black">{formatBRL(trip.budgetCents)}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">Gasto</dt>
+                      <dd className="font-black">{formatBRL(trip.spentCents)}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">A pagar</dt>
+                      <dd className="font-black">{formatBRL(trip.pendingCents)}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">
+                        {over ? "Passou do orçamento" : "Resta"}
+                      </dt>
+                      <dd className={`font-black ${over ? "text-[var(--expense)]" : "text-[var(--income)]"}`}>
+                        {formatBRL(Math.abs(trip.remainingCents))}
+                      </dd>
+                    </div>
+                  </dl>
+                  {deletingId === trip.id && (
+                    <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl bg-[var(--surface-alt)] p-3">
+                      <p className="min-w-0 flex-1 basis-52 text-sm font-bold">
+                        Excluir a viagem “{trip.name}”? Os lançamentos dela
+                        continuam no painel, só perdem o vínculo.
+                      </p>
+                      <button type="button" disabled={remove.isPending}
+                        className="rounded-full bg-[var(--expense)] px-4 py-2.5 text-sm font-black text-[var(--on-expense)] disabled:opacity-60"
+                        onClick={() => remove.mutate(trip.id)}>
+                        {remove.isPending ? "Excluindo…" : "Excluir"}
+                      </button>
+                      <button type="button" className={btnGhost}
+                        onClick={() => setDeletingId(null)}>
+                        Manter
+                      </button>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      </GateView>
+    </Shell>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* 6) Importar: foto do comprovante (OCR no aparelho) ou arquivo       */
+/* ------------------------------------------------------------------ */
+
+/* OCR nativo do navegador (Shape Detection API). Nem todo navegador
+   tem: sem ele, a tela avisa com honestidade e a pessoa preenche os
+   campos à mão (a foto continua só no aparelho). */
+type DetectedTextLike = { rawValue: string };
+type TextDetectorLike = {
+  detect: (source: ImageBitmap) => Promise<DetectedTextLike[]>;
+};
+declare global {
+  interface Window {
+    TextDetector?: new (options?: { languages?: string[] }) => TextDetectorLike;
+  }
+}
+
+const PAYMENT_METHODS: PaymentMethod[] = [
+  "Pix", "Transferência bancária", "Cartão de Crédito", "Cartão de Débito",
+  "Dinheiro", "Cartão Corp (VR)", "Boleto", "Outro",
+];
+
+function TypeToggle({ value, onChange }: {
+  value: "receita" | "despesa";
+  onChange: (v: "receita" | "despesa") => void;
+}) {
+  return (
+    <div className="grid grid-cols-2 gap-2" role="group" aria-label="Tipo de lançamento">
+      <button type="button" aria-pressed={value === "despesa"}
+        onClick={() => onChange("despesa")}
+        className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-3 text-sm font-black ${value === "despesa"
+          ? "border-[var(--expense)] bg-[var(--expense)] text-[var(--on-expense)]"
+          : "border-[var(--border)] text-[var(--dim)]"}`}>
+        <ArrowDownRight size={16} /> Despesa
+      </button>
+      <button type="button" aria-pressed={value === "receita"}
+        onClick={() => onChange("receita")}
+        className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-3 text-sm font-black ${value === "receita"
+          ? "border-[var(--income)] bg-[var(--income)] text-[var(--on-income)]"
+          : "border-[var(--border)] text-[var(--dim)]"}`}>
+        <ArrowUpRight size={16} /> Receita
+      </button>
+    </div>
+  );
+}
+
+function PhotoImportTab({ token, categories, showNotice, onImported }: {
+  token: string; categories: FeatureCategory[];
+  showNotice?: (msg: string) => void; onImported?: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [ocrStatus, setOcrStatus] = useState<
+    "idle" | "reading" | "done" | "unsupported" | "failed">("idle");
+  const [pastedText, setPastedText] = useState("");
+  const [type, setType] = useState<"receita" | "despesa">("despesa");
+  const [amount, setAmount] = useState("");
+  const [date, setDate] = useState(todayStr());
+  const [description, setDescription] = useState("");
+  const [paymentMethod, setPaymentMethod] = useState<string>("");
+  const [categoryId, setCategoryId] = useState<number | 0>(0);
+  const [error, setError] = useState("");
+  const [savedMsg, setSavedMsg] = useState("");
+
+  const options = categories.filter((c) => c.type === type);
+  useEffect(() => {
+    if (!options.some((c) => c.id === categoryId)) {
+      setCategoryId(options[0]?.id ?? 0);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [type, categories]);
+  useEffect(() => () => {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const applyReceipt = (text: string) => {
+    const parsed = parseReceiptText(text);
+    if (parsed.amountCents !== null) setAmount(centsToInput(parsed.amountCents));
+    if (parsed.date) setDate(parsed.date);
+    if (parsed.description) setDescription(parsed.description);
+    if (parsed.paymentMethod) setPaymentMethod(parsed.paymentMethod);
+    setType(parsed.type);
+  };
+
+  const onPhoto = async (file: File | undefined) => {
+    if (!file) return;
+    setError(""); setSavedMsg("");
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    setPreviewUrl(URL.createObjectURL(file));
+    if (typeof window.TextDetector === "undefined") {
+      setOcrStatus("unsupported");
+      return;
+    }
+    setOcrStatus("reading");
+    try {
+      const bitmap = await createImageBitmap(file);
+      const detector = new window.TextDetector({ languages: ["pt", "en"] });
+      const found = await detector.detect(bitmap);
+      bitmap.close();
+      const text = found.map((f) => f.rawValue).join("\n").trim();
+      if (!text) { setOcrStatus("failed"); return; }
+      setPastedText(text);
+      applyReceipt(text);
+      setOcrStatus("done");
+    } catch {
+      setOcrStatus("failed");
+    }
+  };
+
+  const save = useMutation({
+    mutationFn: (amountCents: number) => apiX.addTransaction({
+      token, type, amountCents, date, categoryId,
+      description: description.trim(), recurring: false,
+      status: "pago", installments: 1,
+      paymentMethod: (paymentMethod || null) as PaymentMethod | null,
+    }),
+    onSuccess: () => {
+      setError("");
+      setSavedMsg("Lançamento salvo a partir da foto. Você pode importar outra.");
+      void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      showNotice?.("Lançamento salvo a partir da foto.");
+      onImported?.();
+    },
+    onError: (e) => setError(errMsg(e, "Não foi possível salvar. Tente de novo.")),
+  });
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const amountCents = parseAmountInput(amount);
+    if (amountCents === null) { setError("Confira o valor, por exemplo 150,00."); return; }
+    if (!date) { setError("Escolha a data do lançamento."); return; }
+    if (!description.trim()) { setError("Escreva uma descrição para o lançamento."); return; }
+    if (!categoryId) { setError("Escolha uma categoria."); return; }
+    save.mutate(amountCents);
+  };
+
+  return (
+    <div className="space-y-4">
+      <p className="rounded-2xl bg-[var(--surface-alt)] p-4 text-sm font-semibold text-[var(--dim)]">
+        <ShieldCheck size={16} className="mr-1.5 inline text-[var(--brand)]" aria-hidden />
+        A foto é lida <strong className="text-[var(--text)]">só no seu
+        aparelho</strong> e nunca é enviada ao servidor. Confira os campos
+        abaixo antes de salvar — a leitura automática pode errar.
+      </p>
+
+      <label className={`${btnPrimary} w-full cursor-pointer sm:w-auto`}>
+        <Camera size={17} />
+        {previewUrl ? "Trocar foto do comprovante" : "Fotografar ou escolher comprovante"}
+        <input type="file" accept="image/*" capture="environment" className="sr-only"
+          aria-label="Foto do comprovante"
+          onChange={(e) => { void onPhoto(e.target.files?.[0]); e.target.value = ""; }} />
+      </label>
+
+      {previewUrl && (
+        <img src={previewUrl} alt="Prévia do comprovante"
+          className="max-h-72 w-full rounded-2xl border border-[var(--border)] object-contain" />
+      )}
+      {ocrStatus === "reading" && (
+        <p role="status" className="text-sm font-bold text-[var(--dim)]">
+          Lendo o comprovante no aparelho…
+        </p>
+      )}
+      {ocrStatus === "done" && (
+        <OkBox>Li o comprovante e preenchi os campos abaixo. Confira tudo antes de salvar.</OkBox>
+      )}
+      {ocrStatus === "unsupported" && (
+        <p role="status" className="rounded-lg bg-[var(--amber-soft)] px-3 py-2.5 text-sm font-bold">
+          Este navegador não lê texto de foto no aparelho (OCR indisponível),
+          então não consigo preencher sozinho. Preencha os campos abaixo à
+          mão — ou cole o texto do comprovante no campo de texto.
+        </p>
+      )}
+      {ocrStatus === "failed" && (
+        <p role="status" className="rounded-lg bg-[var(--amber-soft)] px-3 py-2.5 text-sm font-bold">
+          Não consegui ler o texto desta foto. Tente uma foto mais nítida e
+          reta, ou preencha os campos abaixo à mão.
+        </p>
+      )}
+
+      <details className="rounded-2xl border border-[var(--border)] p-3.5">
+        <summary className="cursor-pointer text-sm font-extrabold">
+          Colar o texto do comprovante
+        </summary>
+        <label className={`${labelCls} mt-3`}>
+          Texto
+          <textarea aria-label="Texto do comprovante" value={pastedText} rows={4}
+            placeholder="Cole aqui o texto do comprovante (ex.: do aplicativo do banco)"
+            onChange={(e) => setPastedText(e.target.value)}
+            className={`${inputCls} normal-case tracking-normal`} />
+        </label>
+        <button type="button" className={`${btnGhost} mt-2`}
+          disabled={!pastedText.trim()}
+          onClick={() => { applyReceipt(pastedText); setSavedMsg(""); }}>
+          Preencher pelos dados do texto
+        </button>
+      </details>
+
+      <form onSubmit={submit} className="space-y-3">
+        <p className="text-sm font-black">Revise antes de salvar</p>
+        <TypeToggle value={type} onChange={setType} />
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className={labelCls}>
+            Valor (R$)
+            <input aria-label="Valor" value={amount} inputMode="decimal"
+              placeholder="150,00" onChange={(e) => setAmount(e.target.value)}
+              className={`${inputCls} num text-lg`} />
+          </label>
+          <label className={labelCls}>
+            Data
+            <input aria-label="Data" type="date" value={date}
+              onChange={(e) => setDate(e.target.value)} className={`${inputCls} num`} />
+          </label>
+          <label className={`${labelCls} sm:col-span-2`}>
+            Descrição
+            <input aria-label="Descrição" value={description} maxLength={140}
+              placeholder="Ex.: Pix para Maria Silva"
+              onChange={(e) => setDescription(e.target.value)} className={inputCls} />
+          </label>
+          <label className={labelCls}>
+            Categoria
+            <select aria-label="Categoria" value={categoryId}
+              onChange={(e) => setCategoryId(Number(e.target.value))}
+              className={inputCls}>
+              {options.length === 0 && <option value={0}>Sem categorias</option>}
+              {options.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+          </label>
+          <label className={labelCls}>
+            Forma de pagamento
+            <select aria-label="Forma de pagamento" value={paymentMethod}
+              onChange={(e) => setPaymentMethod(e.target.value)}
+              className={inputCls}>
+              <option value="">Não informar</option>
+              {PAYMENT_METHODS.map((m) => <option key={m} value={m}>{m}</option>)}
+            </select>
+          </label>
+        </div>
+        {error && <ErrorBox message={error} />}
+        {savedMsg && <OkBox>{savedMsg}</OkBox>}
+        <button type="submit" disabled={save.isPending} className={btnPrimary}>
+          {save.isPending ? "Salvando…" : "Salvar lançamento"}
+        </button>
+      </form>
+    </div>
+  );
+}
+
+type EditableRow = ImportRow & { include: boolean };
+const MAPPING_FIELDS: { key: keyof ColumnMapping; label: string }[] = [
+  { key: "date", label: "Data *" },
+  { key: "description", label: "Descrição *" },
+  { key: "amount", label: "Valor (com sinal)" },
+  { key: "credit", label: "Crédito / entrada" },
+  { key: "debit", label: "Débito / saída" },
+  { key: "type", label: "Tipo (receita/despesa)" },
+  { key: "category", label: "Categoria" },
+];
+const PREVIEW_LIMIT = 300;
+
+function FileImportTab({ token, categories, showNotice, onImported }: {
+  token: string; categories: FeatureCategory[];
+  showNotice?: (msg: string) => void; onImported?: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [fileName, setFileName] = useState("");
+  const [result, setResult] = useState<ImportParseResult | null>(null);
+  const [mapping, setMapping] = useState<ColumnMapping | null>(null);
+  const [rows, setRows] = useState<EditableRow[]>([]);
+  const [reading, setReading] = useState(false);
+  const [error, setError] = useState("");
+  const [doneMsg, setDoneMsg] = useState("");
+
+  const toEditable = (list: ImportRow[]): EditableRow[] =>
+    list.map((r) => ({ ...r, include: true }));
+
+  const onFile = async (file: File | undefined) => {
+    if (!file) return;
+    setReading(true); setError(""); setDoneMsg("");
+    setFileName(file.name);
+    try {
+      const parsed = await parseImportFile(file);
+      setResult(parsed);
+      setMapping(parsed.mapping);
+      setRows(toEditable(parsed.rows));
+      if (!parsed.needsMapping && parsed.rows.length === 0) {
+        setError("Li o arquivo, mas não achei lançamentos válidos (data + valor). Confira o período exportado e tente de novo.");
+      }
+    } catch (e) {
+      setResult(null); setRows([]);
+      setError(errMsg(e, "Não foi possível ler este arquivo."));
+    } finally {
+      setReading(false);
+    }
+  };
+
+  const applyChosenMapping = () => {
+    if (!result || !mapping) return;
+    const mapped = applyMapping(result.table, mapping);
+    setRows(toEditable(mapped));
+    setResult({ ...result, rows: mapped, needsMapping: false });
+    setError(mapped.length === 0
+      ? "Com esse mapeamento não achei lançamentos válidos. Confira as colunas de data e valor."
+      : "");
+  };
+
+  const patchRow = (idx: number, patch: Partial<EditableRow>) =>
+    setRows((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+
+  const selected = rows.filter((r) => r.include);
+  const totals = useMemo(() => ({
+    receitas: selected.filter((r) => r.type === "receita")
+      .reduce((s, r) => s + r.amountCents, 0),
+    despesas: selected.filter((r) => r.type === "despesa")
+      .reduce((s, r) => s + r.amountCents, 0),
+  }), [selected]);
+
+  const importAll = useMutation({
+    mutationFn: async () => {
+      const entries = selected.map((r) => ({
+        date: r.date, type: r.type,
+        category: r.category.trim() || "Outros",
+        description: r.description.trim() || "Lançamento importado",
+        amountCents: r.amountCents,
+        paymentMethod: (r.paymentMethod as PaymentMethod | null) ?? null,
+      }));
+      // Em lotes: extrato grande não estoura uma chamada só.
+      const total = { imported: 0, updated: 0, skipped: 0, categoriesCreated: 0 };
+      for (let i = 0; i < entries.length; i += 500) {
+        const r = await apiX.importTransactions({
+          token, entries: entries.slice(i, i + 500),
+        });
+        total.imported += r.imported;
+        total.updated += r.updated;
+        total.skipped += r.skipped;
+        total.categoriesCreated += r.categoriesCreated;
+      }
+      return total;
+    },
+    onSuccess: (r) => {
+      setError("");
+      const parts = [
+        `${r.imported} ${r.imported === 1 ? "lançamento importado" : "lançamentos importados"}`,
+      ];
+      if (r.skipped > 0) parts.push(`${r.skipped} já existiam e foram pulados`);
+      if (r.updated > 0) parts.push(`${r.updated} atualizados`);
+      if (r.categoriesCreated > 0) {
+        parts.push(`${r.categoriesCreated} ${r.categoriesCreated === 1 ? "categoria criada" : "categorias criadas"}`);
+      }
+      const msg = `${parts.join(" · ")}.`;
+      setDoneMsg(msg);
+      setRows([]); setResult(null); setFileName("");
+      void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      showNotice?.(msg);
+      onImported?.();
+    },
+    onError: (e) => setError(errMsg(e, "Não foi possível importar. Tente de novo.")),
+  });
+
+  const categoryNames = [...new Set(categories.map((c) => c.name))];
+
+  return (
+    <div className="space-y-4">
+      <p className="rounded-2xl bg-[var(--surface-alt)] p-4 text-sm font-semibold text-[var(--dim)]">
+        <FileUp size={16} className="mr-1.5 inline text-[var(--brand)]" aria-hidden />
+        Extrato ou fatura de <strong className="text-[var(--text)]">qualquer
+        banco</strong>: CSV, TSV, TXT, OFX, XLSX ou PDF. O arquivo é lido só
+        no seu aparelho; você revisa a prévia e só os lançamentos marcados
+        são importados. Duplicados são barrados na importação.
+      </p>
+
+      <label className={`${btnPrimary} w-full cursor-pointer sm:w-auto`}>
+        <FileUp size={17} />
+        {reading ? "Lendo arquivo…" : "Escolher arquivo do extrato"}
+        <input type="file" className="sr-only" aria-label="Arquivo do extrato"
+          accept=".csv,.tsv,.txt,.ofx,.xlsx,.xls,.pdf"
+          onChange={(e) => { void onFile(e.target.files?.[0]); e.target.value = ""; }} />
+      </label>
+      {fileName && !reading && (
+        <p className="text-sm font-bold text-[var(--dim)]">
+          {fileName}{result ? ` · ${result.sourceLabel}` : ""}
+        </p>
+      )}
+      {error && <ErrorBox message={error} />}
+      {doneMsg && <OkBox>{doneMsg}</OkBox>}
+
+      {result && result.columns.length > 0 && mapping && (
+        <fieldset className="rounded-2xl border border-[var(--border)] p-4">
+          <legend className="px-1 text-sm font-black">
+            {result.needsMapping
+              ? "Quais colunas são quais? (não reconheci tudo sozinho)"
+              : "Colunas reconhecidas (ajuste se precisar)"}
+          </legend>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {MAPPING_FIELDS.map((field) => (
+              <label key={field.key} className={labelCls}>
+                {field.label}
+                <select aria-label={`Coluna de ${field.label}`}
+                  value={mapping[field.key]}
+                  onChange={(e) => setMapping({
+                    ...mapping, [field.key]: Number(e.target.value),
+                  })}
+                  className={inputCls}>
+                  <option value={-1}>— nenhuma —</option>
+                  {result.columns.map((col, i) => (
+                    <option key={i} value={i}>{col}</option>
+                  ))}
+                </select>
+              </label>
+            ))}
+          </div>
+          <p className="mt-2 text-xs font-semibold text-[var(--dim)]">
+            * obrigatórias. Informe Valor (com sinal) ou Crédito/Débito
+            separados. Depois toque em aplicar para montar a prévia.
+          </p>
+          <button type="button" className={`${btnGhost} mt-3`}
+            disabled={!isMappingComplete(mapping)} onClick={applyChosenMapping}>
+            Aplicar mapeamento
+          </button>
+        </fieldset>
+      )}
+
+      {rows.length > 0 && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="min-w-0 flex-1 basis-56 text-sm font-black">
+              Prévia: {selected.length} de {rows.length} marcados
+              <span className="num block text-[13px] font-bold text-[var(--dim)]">
+                Receitas {formatBRL(totals.receitas)} · Despesas {formatBRL(totals.despesas)}
+              </span>
+            </p>
+            <button type="button" className={btnGhost}
+              onClick={() => setRows((p) => p.map((r) => ({ ...r, include: true })))}>
+              Marcar todos
+            </button>
+            <button type="button" className={btnGhost}
+              onClick={() => setRows((p) => p.map((r) => ({ ...r, include: false })))}>
+              Desmarcar todos
+            </button>
+          </div>
+
+          <div className="overflow-x-auto rounded-2xl border border-[var(--border)]">
+            <table className="w-full min-w-[680px] text-sm">
+              <thead>
+                <tr className="bg-[var(--surface-alt)] text-left text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">
+                  <th className="px-3 py-2">Importar</th>
+                  <th className="px-3 py-2">Data</th>
+                  <th className="px-3 py-2">Descrição</th>
+                  <th className="px-3 py-2">Categoria</th>
+                  <th className="px-3 py-2">Tipo</th>
+                  <th className="px-3 py-2 text-right">Valor</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.slice(0, PREVIEW_LIMIT).map((row, idx) => (
+                  <tr key={idx}
+                    className={`border-t border-[var(--border)] ${row.include ? "" : "opacity-50"}`}>
+                    <td className="px-3 py-2">
+                      <input type="checkbox" checked={row.include}
+                        aria-label={`Importar ${row.description}`}
+                        className="h-5 w-5 accent-[var(--brand)]"
+                        onChange={(e) => patchRow(idx, { include: e.target.checked })} />
+                    </td>
+                    <td className="num whitespace-nowrap px-3 py-2 font-semibold">
+                      {dateLabelBR(row.date)}
+                    </td>
+                    <td className="px-3 py-1.5">
+                      <input aria-label="Descrição" value={row.description}
+                        maxLength={140}
+                        onChange={(e) => patchRow(idx, { description: e.target.value })}
+                        className="w-full min-w-40 rounded-lg border border-transparent bg-transparent px-2 py-1.5 font-semibold outline-none focus:border-[var(--brand)] focus:bg-[var(--bg)]" />
+                    </td>
+                    <td className="px-3 py-1.5">
+                      <input aria-label="Categoria" value={row.category}
+                        maxLength={40} placeholder="Outros" list="import-categories"
+                        onChange={(e) => patchRow(idx, { category: e.target.value })}
+                        className="w-full min-w-28 rounded-lg border border-transparent bg-transparent px-2 py-1.5 font-semibold outline-none focus:border-[var(--brand)] focus:bg-[var(--bg)]" />
+                    </td>
+                    <td className="px-3 py-1.5">
+                      <select aria-label="Tipo" value={row.type}
+                        onChange={(e) => patchRow(idx, {
+                          type: e.target.value as "receita" | "despesa",
+                        })}
+                        className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5 font-semibold outline-none focus:border-[var(--brand)]">
+                        <option value="despesa">Despesa</option>
+                        <option value="receita">Receita</option>
+                      </select>
+                    </td>
+                    <td className={`num whitespace-nowrap px-3 py-2 text-right font-black ${row.type === "receita" ? "text-[var(--income)]" : "text-[var(--expense)]"}`}>
+                      {row.type === "receita" ? "+" : "−"} {formatBRL(row.amountCents)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {rows.length > PREVIEW_LIMIT && (
+            <p className="text-xs font-semibold text-[var(--dim)]">
+              Mostrando os primeiros {PREVIEW_LIMIT} de {rows.length} na
+              prévia — os marcados além daqui também são importados.
+            </p>
+          )}
+          <datalist id="import-categories">
+            {categoryNames.map((name) => <option key={name} value={name} />)}
+          </datalist>
+
+          <button type="button" className={btnPrimary}
+            disabled={selected.length === 0 || importAll.isPending}
+            onClick={() => importAll.mutate()}>
+            {importAll.isPending
+              ? "Importando…"
+              : `Importar ${selected.length} ${selected.length === 1 ? "lançamento" : "lançamentos"}`}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function ImportDialog({
+  token, showNotice, onClose, onOpenPlans, categories, onImported,
+}: FeatureDialogProps & {
+  categories?: FeatureCategory[];
+  onImported?: () => void;
+}) {
+  const [tab, setTab] = useState<"foto" | "arquivo">("foto");
+  // Categorias: da prop quando o App já tem; senão busca no dashboard.
+  const dash = useQuery({
+    queryKey: ["dashboard", "auth", "categorias-importacao"],
+    queryFn: () => apiX.getDashboard({
+      token, month: todayStr().slice(0, 7),
+    }),
+    enabled: categories === undefined,
+    staleTime: 60_000,
+  });
+  const cats: FeatureCategory[] = categories
+    ?? (dash.data?.categories ?? []).map((c) => ({
+      id: c.id, name: c.name, type: c.type,
+    }));
+
+  return (
+    <Shell title="Importar lançamentos" onClose={onClose} wide>
+      <div className="space-y-4">
+        <div className="seg grid grid-cols-2 gap-1 rounded-full bg-[var(--surface-alt)] p-1"
+          role="tablist" aria-label="Forma de importar">
+          <button type="button" role="tab" aria-selected={tab === "foto"}
+            onClick={() => setTab("foto")}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-2.5 text-sm font-black ${tab === "foto"
+              ? "bg-[var(--brand)] text-[var(--on-brand)]"
+              : "text-[var(--dim)]"}`}>
+            <Camera size={16} /> Foto
+          </button>
+          <button type="button" role="tab" aria-selected={tab === "arquivo"}
+            onClick={() => setTab("arquivo")}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-2.5 text-sm font-black ${tab === "arquivo"
+              ? "bg-[var(--brand)] text-[var(--on-brand)]"
+              : "text-[var(--dim)]"}`}>
+            <FileUp size={16} /> Arquivo
+          </button>
+        </div>
+
+        {tab === "foto" ? (
+          <GateView token={token} feature="importar_foto"
+            featureLabel="Importar por foto" onOpenPlans={onOpenPlans}>
+            <PhotoImportTab token={token} categories={cats}
+              showNotice={showNotice} onImported={onImported} />
+          </GateView>
+        ) : (
+          <GateView token={token} feature="importar_extrato"
+            featureLabel="Importar extrato/planilha" onOpenPlans={onOpenPlans}>
+            <FileImportTab token={token} categories={cats}
+              showNotice={showNotice} onImported={onImported} />
+          </GateView>
+        )}
+      </div>
+    </Shell>
+  );
+}

@@ -174,6 +174,8 @@ const SCHEMA_STATEMENTS = [
     -- Caixinha vinculada (lançamento de Investimentos: aporte/resgate
     -- ajusta o saldo dela automaticamente). NULL = sem vínculo.
     caixinha_id INTEGER,
+    -- Viagem vinculada (schema v21, modo viagem): NULL = sem viagem.
+    trip_id INTEGER,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
@@ -408,6 +410,11 @@ const SCHEMA_STATEMENTS = [
     name TEXT NOT NULL,
     price_cents INTEGER NOT NULL DEFAULT 0,
     features TEXT NOT NULL DEFAULT '',
+    -- Recursos liberados por plano (schema v21): JSON com as chaves
+    -- exportacao, relatorios, caixinhas, faturas, gastos_publicos,
+    -- dividir_conta, assinaturas, simulador, viagem, importar_foto e
+    -- importar_extrato (booleanos). Vazio = padrão pelo preço.
+    entitlements TEXT NOT NULL DEFAULT '',
     active INTEGER NOT NULL DEFAULT 1,
     sort INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
@@ -563,6 +570,51 @@ const SCHEMA_STATEMENTS = [
     in_library INTEGER NOT NULL DEFAULT 0,
     added_at INTEGER
   )`,
+  // ---- Schema v21: dividir conta, assinaturas detectadas e viagem. ----
+  // Divisão de conta entre contas pelo @: quem cria pede, a outra
+  // pessoa aceita/recusa pela notificação; aceitar cria um lançamento
+  // para cada lado. creator_tx_id/target_tx_id sem FK rígida: o
+  // lançamento do outro lado sobrevive à exclusão de uma das contas
+  // (a solicitação some, o lançamento de quem ficou permanece).
+  `CREATE TABLE IF NOT EXISTS split_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    creator_id INTEGER NOT NULL REFERENCES users(id),
+    target_id INTEGER NOT NULL REFERENCES users(id),
+    description TEXT NOT NULL,
+    total_cents INTEGER NOT NULL,
+    share_cents INTEGER NOT NULL,
+    date TEXT NOT NULL,
+    category_name TEXT,
+    status TEXT NOT NULL DEFAULT 'pendente',
+    creator_tx_id INTEGER,
+    target_tx_id INTEGER,
+    created_at INTEGER NOT NULL,
+    responded_at INTEGER
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_split_creator ON split_requests(creator_id, status, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_split_target ON split_requests(target_id, status, created_at DESC)`,
+  // Assinaturas recorrentes detectadas que a pessoa dispensou
+  // ("não é assinatura"): a chave é a descrição normalizada.
+  `CREATE TABLE IF NOT EXISTS subscription_dismissals (
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    merchant_key TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, merchant_key)
+  )`,
+  // Modo viagem: orçamento da viagem e lançamentos vinculados
+  // (transactions.trip_id). Excluir a viagem desvincula, não apaga.
+  `CREATE TABLE IF NOT EXISTS trips (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    name TEXT NOT NULL,
+    destination TEXT,
+    budget_cents INTEGER,
+    start_date TEXT,
+    end_date TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_trips_user ON trips(user_id, id DESC)`,
 ];
 
 // Colunas acrescentadas depois da primeira versão: em bancos que já
@@ -637,6 +689,11 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: "media", column: "purpose", definition: "TEXT NOT NULL DEFAULT 'geral'" },
   { table: "media", column: "in_library", definition: "INTEGER NOT NULL DEFAULT 0" },
   { table: "media", column: "added_at", definition: "INTEGER" },
+  // Recursos por plano (schema v21): JSON de booleanos; vazio recebe
+  // o padrão pelo preço na migração única abaixo.
+  { table: "plans", column: "entitlements", definition: "TEXT NOT NULL DEFAULT ''" },
+  // Viagem vinculada ao lançamento (schema v21).
+  { table: "transactions", column: "trip_id", definition: "INTEGER" },
 ];
 
 async function addMissingColumns() {
@@ -662,6 +719,30 @@ async function addMissingColumns() {
     }
   }
 }
+
+/* Padrões de recursos por plano (schema v21), espelhados em
+   server/actions.ts (defaultEntitlementsForPrice): grátis libera o
+   essencial que atrai sem entregar o painel inteiro (simulador,
+   importar extrato e dividir conta); plano intermediário libera
+   tudo menos gastos públicos; plano de R$ 30,00+ libera tudo. */
+const ENTITLEMENTS_FREE_JSON = JSON.stringify({
+  exportacao: false, relatorios: false, caixinhas: false, faturas: false,
+  gastos_publicos: false, dividir_conta: true, assinaturas: false,
+  simulador: true, viagem: false, importar_foto: false,
+  importar_extrato: true,
+});
+const ENTITLEMENTS_MID_JSON = JSON.stringify({
+  exportacao: true, relatorios: true, caixinhas: true, faturas: true,
+  gastos_publicos: false, dividir_conta: true, assinaturas: true,
+  simulador: true, viagem: true, importar_foto: true,
+  importar_extrato: true,
+});
+const ENTITLEMENTS_ALL_JSON = JSON.stringify({
+  exportacao: true, relatorios: true, caixinhas: true, faturas: true,
+  gastos_publicos: true, dividir_conta: true, assinaturas: true,
+  simulador: true, viagem: true, importar_foto: true,
+  importar_extrato: true,
+});
 
 /** Migra a configuração antiga de fatura única (card_configs) para a
     tabela de vários cartões, uma única vez: cada conta com config
@@ -701,22 +782,22 @@ async function finishSchemaSetup() {
       // migração de colunas acima.
       "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username) WHERE username IS NOT NULL",
       {
-        sql: `INSERT INTO plans (name, price_cents, features, active, sort, created_at, updated_at)
-              SELECT 'Grátis', 0, 'Lançamentos e categorias\nResumo do mês', 1, 0, ?, ?
+        sql: `INSERT INTO plans (name, price_cents, features, entitlements, active, sort, created_at, updated_at)
+              SELECT 'Grátis', 0, 'Lançamentos e categorias\nResumo do mês', ?, 1, 0, ?, ?
               WHERE NOT EXISTS (SELECT 1 FROM plans)`,
-        args: [now, now],
+        args: [ENTITLEMENTS_FREE_JSON, now, now],
       },
       {
-        sql: `INSERT INTO plans (name, price_cents, features, active, sort, created_at, updated_at)
-              SELECT 'PRO', 1990, 'Tudo do Grátis\nCaixinhas e faturas\nRelatórios e exportação', 1, 1, ?, ?
+        sql: `INSERT INTO plans (name, price_cents, features, entitlements, active, sort, created_at, updated_at)
+              SELECT 'PRO', 1990, 'Tudo do Grátis\nCaixinhas e faturas\nRelatórios e exportação', ?, 1, 1, ?, ?
               WHERE (SELECT count(*) FROM plans) = 1`,
-        args: [now, now],
+        args: [ENTITLEMENTS_MID_JSON, now, now],
       },
       {
-        sql: `INSERT INTO plans (name, price_cents, features, active, sort, created_at, updated_at)
-              SELECT 'Business', 4990, 'Tudo do PRO\nSuporte prioritário por ticket', 1, 2, ?, ?
+        sql: `INSERT INTO plans (name, price_cents, features, entitlements, active, sort, created_at, updated_at)
+              SELECT 'Business', 4990, 'Tudo do PRO\nSuporte prioritário por ticket', ?, 1, 2, ?, ?
               WHERE (SELECT count(*) FROM plans) = 2`,
-        args: [now, now],
+        args: [ENTITLEMENTS_ALL_JSON, now, now],
       },
       // Categorias padrão de ticket (uma vez; admin edita depois).
       {
@@ -772,6 +853,28 @@ async function finishSchemaSetup() {
       // números legados são zerados uma vez para não inflar.
       "UPDATE news SET views = (SELECT count(*) FROM content_engagement e WHERE e.kind = 'news' AND e.item_id = news.id AND e.action = 'view')",
       "UPDATE banners SET views = (SELECT count(*) FROM content_engagement e WHERE e.kind = 'banner' AND e.item_id = banners.id AND e.action = 'view'), clicks = (SELECT count(*) FROM content_engagement e WHERE e.kind = 'banner' AND e.item_id = banners.id AND e.action = 'click')",
+      // Índice da viagem vinculada (coluna nova só existe após a
+      // migração de colunas em banco antigo).
+      "CREATE INDEX IF NOT EXISTS idx_tx_trip ON transactions(trip_id)",
+      // Schema v21: recursos por plano. Planos que já existiam (sem
+      // entitlements) recebem o padrão pelo preço UMA vez: grátis =
+      // simulador + importar extrato + dividir conta; intermediário
+      // (até R$ 29,99) = tudo menos gastos públicos (vitrine pública
+      // é o recurso premium); R$ 30,00+ = tudo. O marcador impede
+      // sobrescrever o que o admin ajustar depois nos interruptores.
+      {
+        sql: `UPDATE plans SET entitlements = CASE
+                WHEN price_cents <= 0 THEN ?
+                WHEN price_cents >= 3000 THEN ?
+                ELSE ? END
+              WHERE (entitlements IS NULL OR trim(entitlements) = '')
+                AND NOT EXISTS (SELECT 1 FROM app_settings
+                                WHERE key = 'entitlements_migrated_v21')`,
+        args: [ENTITLEMENTS_FREE_JSON, ENTITLEMENTS_ALL_JSON, ENTITLEMENTS_MID_JSON],
+      },
+      `INSERT INTO app_settings (key, value)
+       VALUES ('entitlements_migrated_v21', '1')
+       ON CONFLICT(key) DO UPDATE SET value = '1'`,
       // Schema v18: quem já tinha a visão pública ligada (o admin,
       // único dono possível até aqui) entra como opt-in para a
       // página inicial não esvaziar na atualização. Uma vez só:
@@ -869,7 +972,7 @@ async function finishSchemaSetup() {
 // maior parte do atraso ao abrir o painel. Com o marcador, a instância
 // fria faz 1 consulta e segue. Ao mudar o schema, suba a versão do
 // marcador para a preparação completa rodar de novo uma vez.
-const SCHEMA_MARKER = "schema_ready_v20";
+const SCHEMA_MARKER = "schema_ready_v21";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {

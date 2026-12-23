@@ -3,9 +3,10 @@ import { ArrowLeft, Cookie, ShieldCheck } from "lucide-react";
 import { BrandName } from "./Brand";
 import { LegalFooter, type LegalPageKind } from "./LegalFooter";
 import {
+  COOKIES_EFFECTIVE_DATE,
   COOKIES_POLICY_VERSION,
   LEGAL_CHANGELOG,
-  LEGAL_EFFECTIVE_DATE,
+  PRIVACY_EFFECTIVE_DATE,
   PRIVACY_POLICY_VERSION,
 } from "../server/legal";
 
@@ -87,10 +88,12 @@ function PrivacyText() {
         <Bullets items={[
           <><strong>Conta e acesso:</strong> nome, nickname (@), e-mail, senha guardada apenas como hash (nunca em texto puro), papel na conta (usuário ou administrador), data de criação e o registro do aceite desta política e da de cookies (data e versões aceitas). Servem para criar e proteger a conta e para você entrar com e-mail ou @.</>,
           <><strong>Segurança da conta (opcional):</strong> se você ativar, o segredo do 2FA (guardado só no servidor), códigos de recuperação guardados como hash e a chave pública da passkey (a chave privada nunca sai do seu aparelho). Servem para confirmar que é você ao entrar.</>,
-          <><strong>Seus dados financeiros, lançados por você:</strong> receitas e despesas (valor, data, descrição, categoria, forma de pagamento, cartão, parcelas, recorrência e situação pago/pendente), categorias, orçamentos, cartões cadastrados (nome, dias de fechamento/vencimento e limite), caixinhas (nome, tipo, valores, meta e vencimento), metas pessoais e o conteúdo de arquivos que você importar (planilha ou extrato). Servem para montar seu painel, relatórios, projeções e exportações. O site não acessa sua conta bancária nem movimenta dinheiro.</>,
+          <><strong>Seus dados financeiros, lançados por você:</strong> receitas e despesas (valor, data, descrição, categoria, forma de pagamento, cartão, parcelas, recorrência e situação pago/pendente), categorias, orçamentos, cartões cadastrados (nome, dias de fechamento/vencimento e limite), caixinhas (nome, tipo, valores, meta e vencimento), metas pessoais, viagens (nome, destino, orçamento, datas e os lançamentos vinculados a elas), pedidos de divisão de conta (descrição, valor total, parte da outra pessoa, data, categoria e situação) e as assinaturas recorrentes que você dispensou na detecção automática. Servem para montar seu painel, relatórios, projeções e exportações. O site não acessa sua conta bancária nem movimenta dinheiro.</>,
+          <><strong>Importar por foto ou extrato (leitura no seu aparelho):</strong> ao importar por foto, a leitura do texto da imagem (OCR) acontece no seu próprio aparelho; ao importar extrato/fatura em arquivo, a leitura do arquivo também é feita no aparelho. <strong>A foto e o arquivo não são enviados ao servidor.</strong> Só os lançamentos que você revisar e confirmar na prévia são gravados na sua conta, como qualquer lançamento manual.</>,
+          <><strong>Dividir conta com outra pessoa:</strong> ao dividir uma conta pelo @ de outra conta, você compartilha com essa pessoa o seu nome, o seu @, a descrição, o valor total, a parte dela, a data e a categoria informados — ela vê esses dados na notificação e na lista de divisões, mesmo que o seu perfil seja privado (e você vê nome e @ dela). Se ela aceitar, nasce um lançamento de despesa para cada lado; se recusar ou você cancelar, nenhum lançamento é criado. Não divida conta com descrição que você não queira que a outra pessoa leia.</>,
           <><strong>Perfil de membro (opcional):</strong> bio, links sociais e e-mail de contato que você informar, selo de verificado, quem você segue e quem segue você. O perfil nasce <strong>privado</strong>; só fica visível para outros membros se você mudar para público. Dados financeiros nunca fazem parte do perfil.</>,
           <><strong>Suporte e comunidade:</strong> tickets e mensagens trocadas com o administrador, denúncias feitas ou recebidas, notificações e suas preferências de notificação, e o registro de quais avisos/banners cada conta já viu ou clicou (para contar visualizações uma vez por conta).</>,
-          <><strong>Plano e assinatura:</strong> plano atual, validade, situação da assinatura (gratuita, paga ou atrasada), cupons e licenças resgatados e pagamentos de assinatura registrados pelo administrador (valor, forma e observação). Não há cobrança automática nem coleta de dados de cartão de pagamento pelo site.</>,
+          <><strong>Plano e assinatura:</strong> plano atual, validade, situação da assinatura (gratuita, paga ou atrasada), os recursos que o seu plano libera (exportação, relatórios, caixinhas, faturas, gastos públicos, dividir conta, assinaturas detectadas, simulador, modo viagem e importações — configuráveis pelo administrador), cupons e licenças resgatados e pagamentos de assinatura registrados pelo administrador (valor, forma e observação). No campo único de código, uma licença ativa o plano e um cupom de 100% ativa o plano por 30 dias consumindo um uso; cupom abaixo de 100% só confere o desconto, sem consumir uso. Não há cobrança automática nem coleta de dados de cartão de pagamento pelo site.</>,
           <><strong>Registros de segurança:</strong> sessões ativas (rótulo aproximado do aparelho/navegador, último uso e um hash do endereço IP — o IP em texto puro não fica gravado nesses registros), aparelhos confiáveis (identificador aleatório do navegador/app guardado só como hash, nome aproximado/renomeado por você, primeiro e último acesso e nº de entradas — serve para não repetir o alerta de novo acesso no mesmo celular ou PC; você pode esquecer um aparelho em Configurações da conta → Segurança, o que encerra as sessões dele), eventos de login, tentativas de login/registro (para bloquear força bruta, a chave da tentativa pode conter o e-mail/@ ou IP usado) e o log de auditoria de ações relevantes (quem fez, o quê, quando e o hash do IP). Servem para proteger as contas e investigar abuso.</>,
           <><strong>Conteúdo publicado pelo administrador:</strong> avisos, banners e imagens. Imagens enviadas pelo administrador do aparelho dele ou informadas por link externo ficam guardadas dentro do próprio site, na biblioteca de imagens (bytes da imagem, nome, uso e, no caso de link, o endereço de origem), para os membros não carregarem imagem de fora. As imagens ficam só dentro do site, em endereço com código aleatório longo que não dá para adivinhar: sem o código certo o acesso dá erro e outro site embutindo a imagem é bloqueado.</>,
           <><strong>Backup (somente administrador):</strong> se o administrador conectar o OneDrive, ficam guardados o nome da conta Microsoft conectada, o token de acesso protegido no servidor e o histórico dos backups. O arquivo de backup é criptografado (só abre com a senha de backup do administrador) e é uma cópia completa do site: todas as contas (nome, @, e-mail, hash de senha — nunca a senha em texto puro —, segredo de 2FA ativo, códigos de recuperação como hash e chave pública de passkey), os dados financeiros de todas as contas, tickets e mensagens, avisos, banners, imagens, planos, cupons, licenças, notificações, denúncias, seguidores, metas, preferências, pagamentos de assinatura e registros de segurança (eventos de login e log de auditoria). Não contém sessões ativas, desafios temporários, tentativas de login nem o token do OneDrive — e esse token fica criptografado também no banco de dados do site.</>,
@@ -101,7 +104,7 @@ function PrivacyText() {
         <Bullets items={[
           <><strong>Execução do contrato e procedimentos preliminares</strong> (art. 7º, V): criar e manter a conta, guardar seus lançamentos e entregar as funções do painel que você pede ao usar o site.</>,
           <><strong>Legítimo interesse</strong> (art. 7º, IX): segurança, prevenção a fraude e abuso (limites de tentativas, sessões, auditoria), estatísticas internas de uso em números agregados e melhoria do serviço, sempre com o mínimo de dados.</>,
-          <><strong>Consentimento</strong> (art. 7º, I): tornar o perfil público, receber os tipos de notificação que você deixar ligados e o aceite registrado no cadastro. Você pode mudar essas escolhas quando quiser; revogar o consentimento não apaga automaticamente o que é necessário para a conta existir.</>,
+          <><strong>Consentimento</strong> (art. 7º, I): tornar o perfil público, deixar os gastos públicos, dividir uma conta compartilhando os dados da divisão com a outra pessoa (e aceitar uma divisão, o que cria o lançamento na sua conta), receber os tipos de notificação que você deixar ligados e o aceite registrado no cadastro. Você pode mudar essas escolhas quando quiser; revogar o consentimento não apaga automaticamente o que é necessário para a conta existir.</>,
           <><strong>Cumprimento de obrigação legal ou regulatória</strong> (art. 7º, II) e <strong>exercício regular de direitos</strong> (art. 7º, VI), quando aplicáveis: guardar o mínimo necessário para responder a uma ordem válida ou a uma disputa.</>,
         ]} />
       </Section>
@@ -136,12 +139,13 @@ function PrivacyText() {
           <>A <strong>visão pública do site</strong> é a chave geral do administrador e nasce desligada: desligada, nenhum painel público aparece, mesmo de quem optou; ligada, aparecem só as contas que optaram.</>,
           <>As imagens de avisos e banners ficam em endereço interno com código aleatório longo: sem o código certo o acesso dá erro, outro site embutindo a imagem é bloqueado e buscadores não indexam essas imagens.</>,
           <>Avisos e banners publicados aparecem para os membros; conteúdo suspenso some para os membros sem ser excluído.</>,
+          <>Na <strong>divisão de conta</strong>, a outra pessoa vê seu nome, seu @, a descrição, o valor total, a parte dela, a data e a categoria do pedido — e você vê nome e @ dela — independentemente de o perfil ser público ou privado. Nenhum outro dado financeiro seu aparece para ela: nem saldo, nem outros lançamentos, nem e-mail.</>,
         ]} />
       </Section>
 
       <Section title="6. Por quanto tempo os dados ficam guardados">
         <Bullets items={[
-          <><strong>Conta e dados financeiros:</strong> enquanto a conta existir. Você pode excluir lançamentos e, ao excluir a conta, os dados dela são apagados em cascata (veja a seção 8).</>,
+          <><strong>Conta e dados financeiros:</strong> enquanto a conta existir — incluindo viagens, pedidos de divisão de conta e assinaturas dispensadas. Você pode excluir lançamentos e viagens (excluir a viagem só desvincula os lançamentos, não os apaga) e, ao excluir a conta, os dados dela são apagados em cascata (veja a seção 8).</>,
           <><strong>Sessões:</strong> expiram após 7 dias sem uso (renovam com o uso) e podem ser revogadas por você a qualquer momento. <strong>Aparelhos confiáveis:</strong> ficam reconhecidos até você esquecê-los em Segurança (ou excluir a conta); o cookie do aparelho dura até 400 dias e é renovado pelo uso.</>,
           <><strong>Desafios temporários</strong> (código de login, passkey, conexão do OneDrive): minutos, e são apagados ao expirar ou serem usados.</>,
           <><strong>Tentativas de login/registro:</strong> usadas nas janelas de bloqueio (15 minutos no login, 1 hora no registro) e limpas quando uma nova verificação da mesma chave acontece após 24 horas.</>,
@@ -181,9 +185,12 @@ function PrivacyText() {
         <p>
           Em Configurações da conta você pode <strong>excluir a própria conta</strong>,
           confirmando com a senha. A exclusão apaga em cascata lançamentos,
-          categorias, orçamentos, caixinhas, cartões, sessões, aparelhos confiáveis, códigos, passkeys,
+          categorias, orçamentos, caixinhas, cartões, viagens, assinaturas
+          dispensadas, sessões, aparelhos confiáveis, códigos, passkeys,
           notificações, metas, preferências, tickets, denúncias, seguidores e o
-          registro de aceite. Conteúdo compartilhado que precisa continuar
+          registro de aceite. Os pedidos de divisão de conta são apagados dos
+          dois lados, mas o lançamento de uma divisão já aceita que ficou na
+          conta da outra pessoa permanece lá (é um lançamento dela). Conteúdo compartilhado que precisa continuar
           existindo perde o vínculo com você (por exemplo, um aviso publicado
           fica sem autor) e o log de auditoria é anonimizado. O único
           administrador não pode excluir a conta sem deixar outro administrador.
@@ -357,6 +364,8 @@ export function LegalPage({ kind }: { kind: LegalPageKind }) {
   const isPrivacy = kind === "privacidade";
   const title = isPrivacy ? "Política de Privacidade" : "Política de Cookies";
   const version = isPrivacy ? PRIVACY_POLICY_VERSION : COOKIES_POLICY_VERSION;
+  const effectiveDate = isPrivacy
+    ? PRIVACY_EFFECTIVE_DATE : COOKIES_EFFECTIVE_DATE;
   const Icon = isPrivacy ? ShieldCheck : Cookie;
   useEffect(() => {
     document.title = `${title} · Meryw`;
@@ -374,7 +383,7 @@ export function LegalPage({ kind }: { kind: LegalPageKind }) {
             <Icon size={30} aria-hidden /> {title}
           </h1>
           <p className="mt-2 text-sm opacity-90">
-            Versão {version} · vigente desde {LEGAL_EFFECTIVE_DATE}.{" "}
+            Versão {version} · vigente desde {effectiveDate}.{" "}
             {isPrivacy
               ? "Como seus dados são coletados, usados, compartilhados e protegidos, conforme a LGPD."
               : "Quais cookies e preferências o site usa — somente o essencial para funcionar."}

@@ -1,8 +1,8 @@
 import { Suspense, createContext, lazy, useContext, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDownRight, ArrowUpRight, Bell, CalendarClock, CalendarRange, Check, ChevronDown, ChevronLeft, ChevronRight, Cloud, Copy, CreditCard, Download, Eye, EyeOff, FileText, Gauge, Landmark, Lock, LogOut, Pencil, PiggyBank, Fingerprint, KeyRound, Layers, MonitorSmartphone, Plus, Receipt, Repeat, Search, Sparkles, Trophy, Zap, LayoutGrid, ShieldCheck, SlidersHorizontal, Target, Trash2, TrendingDown, TrendingUp, Upload, UserPlus, Users, Wallet, X, ArrowLeft, AtSign, BadgeCheck, BarChart3, Crown, ExternalLink, Flag, Image as ImageIcon, Megaphone, MoreHorizontal, Newspaper, Pause, Play, RefreshCw, Send, Star, Tag, Terminal, Ticket, Wrench, AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, Code2, Italic, Link2, List, ListOrdered, Quote, RemoveFormatting, Strikethrough, Underline, Undo2, Redo2, Highlighter, IndentDecrease, IndentIncrease, SeparatorHorizontal, Subscript, Superscript } from "lucide-react";
-import { api, type ApiResponse, type CaixinhaKind, type CardInvoiceOut, type PaymentMethod, type PublicProfileOut, type SubscriptionStatus, type SiteSettingsOut, type TicketOut, type TicketPriority } from "./api";
+import { ArrowDownRight, ArrowUpRight, Bell, CalendarClock, CalendarRange, Check, ChevronDown, ChevronLeft, ChevronRight, Cloud, Copy, CreditCard, Download, Eye, EyeOff, FileText, Gauge, Landmark, Lock, LogOut, Pencil, PiggyBank, Fingerprint, KeyRound, Layers, MonitorSmartphone, Plus, Receipt, Repeat, Search, Sparkles, Trophy, Zap, LayoutGrid, ShieldCheck, Camera, Plane, SlidersHorizontal, Target, Trash2, TrendingDown, TrendingUp, Upload, UserPlus, Users, Wallet, X, ArrowLeft, AtSign, BadgeCheck, BarChart3, Crown, ExternalLink, Flag, Image as ImageIcon, Megaphone, MoreHorizontal, Newspaper, Pause, Play, RefreshCw, Send, Star, Tag, Terminal, Ticket, Wrench, AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, Code2, Italic, Link2, List, ListOrdered, Quote, RemoveFormatting, Strikethrough, Underline, Undo2, Redo2, Highlighter, IndentDecrease, IndentIncrease, SeparatorHorizontal, Subscript, Superscript } from "lucide-react";
+import { api, type ApiResponse, type EntitlementKey, type CaixinhaKind, type CardInvoiceOut, type PaymentMethod, type PublicProfileOut, type SubscriptionStatus, type SiteSettingsOut, type TicketOut, type TicketPriority } from "./api";
 import type { QuickEntryResult } from "./quickEntry";
 import { ErrorCard, ErrorScreen, isKnownPath } from "./ErrorPage";
 import { LegalFooter, legalPageFromPath } from "./LegalFooter";
@@ -26,10 +26,17 @@ const ImportDialog = lazy(() => import("./lazy/DataDialogs").then((m) => ({ defa
 const StatementImportDialog = lazy(() => import("./lazy/DataDialogs").then((m) => ({ default: m.StatementImportDialog })));
 const BulkDeleteDialog = lazy(() => import("./lazy/DataDialogs").then((m) => ({ default: m.BulkDeleteDialog })));
 const LegalPage = lazy(() => import("./LegalPages").then((m) => ({ default: m.LegalPage })));
+const PlansDialog = lazy(() => import("./Features").then((m) => ({ default: m.PlansDialog })));
+const SplitDialog = lazy(() => import("./Features").then((m) => ({ default: m.SplitDialog })));
+const SubscriptionsDialog = lazy(() => import("./Features").then((m) => ({ default: m.SubscriptionsDialog })));
+const SimulatorDialog = lazy(() => import("./Features").then((m) => ({ default: m.SimulatorDialog })));
+const TripsDialog = lazy(() => import("./Features").then((m) => ({ default: m.TripsDialog })));
+const GenericImportDialog = lazy(() => import("./Features").then((m) => ({ default: m.ImportDialog })));
 const preloadLazy = {
   caixinhas: () => { void import("./lazy/CaixinhasPage"); },
   ano: () => { void import("./lazy/YearReviewPage"); },
   acoes: () => {
+    void import("./Features");
     void import("./lazy/DataDialogs");
     void import("./lazy/QuickEntryDialog");
     void import("./lazy/ReportDialog");
@@ -681,6 +688,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
   const [newsOpen, setNewsOpen] = useState(false);
   const [newsInitialId, setNewsInitialId] = useState<number | null>(null);
   const [achievementsOpen, setAchievementsOpen] = useState(false);
+  const [featureOpen, setFeatureOpen] = useState<null | "split" | "subscriptions" | "simulator" | "trips" | "genericImport">(null);
   const [ticketsInitialId, setTicketsInitialId] = useState<number | null>(null);
   const [adminTicketId, setAdminTicketId] = useState<number | null>(null);
   const [notice, setNotice] = useState("");
@@ -700,7 +708,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
   const navSnapshot = {
     view, adminSection, adminSubs, formOpen, deleting, exportOpen, importOpen,
     statementOpen, bulkDeleteOpen, quickOpen, reportOpen, actionsOpen,
-    ticketsOpen, planOpen, profileOpen, accountOpen, newsOpen, achievementsOpen,
+    ticketsOpen, planOpen, profileOpen, accountOpen, newsOpen, achievementsOpen, featureOpen,
   };
   type NavSnapshot = typeof navSnapshot;
   const navStackRef = useRef<NavSnapshot[]>([]);
@@ -750,7 +758,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
       setActionsOpen(target.actionsOpen); setTicketsOpen(target.ticketsOpen);
       setPlanOpen(target.planOpen); setProfileOpen(target.profileOpen);
       setAccountOpen(target.accountOpen); setNewsOpen(target.newsOpen);
-      setAchievementsOpen(target.achievementsOpen);
+      setAchievementsOpen(target.achievementsOpen); setFeatureOpen(target.featureOpen ?? null);
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
@@ -963,7 +971,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
             )}
             {user && (
               <NotificationsBell showNotice={showNotice}
-                onOpenTicket={(id) => { setTicketsInitialId(id); setTicketsOpen(true); }}
+                onOpenTicket={(id) => { setTicketsInitialId(id); setTicketsOpen(true); }} onOpenSplit={() => setFeatureOpen("split")}
                 onOpenNews={(id) => { setNewsInitialId(id); setNewsOpen(true); }} />
             )}
             {user?.role === "admin" && (
@@ -1326,6 +1334,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
           onAchievements={() => { setActionsOpen(false); setAchievementsOpen(true); }}
           onAccount={() => { setActionsOpen(false); setAccountOpen(true); }}
           onLogout={() => { setActionsOpen(false); logout(); }}
+          onFeature={(f) => { setActionsOpen(false); if (!user) { requireLogin(); return; } setFeatureOpen(f); }}
         />
       )}
       {quickOpen && data && (
@@ -1361,7 +1370,18 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
           showNotice={showNotice} />
       )}
       {planOpen && user && (
-        <MyPlanModal onClose={() => setPlanOpen(false)} showNotice={showNotice} />
+        <Suspense fallback={null}>
+          <PlansDialog token={token} onClose={() => setPlanOpen(false)} showNotice={showNotice} />
+        </Suspense>
+      )}
+      {featureOpen && user && (
+        <Suspense fallback={null}>
+          {featureOpen === "split" && <SplitDialog token={token} categories={data?.categories} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} />}
+          {featureOpen === "subscriptions" && <SubscriptionsDialog token={token} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} />}
+          {featureOpen === "simulator" && <SimulatorDialog token={token} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} />}
+          {featureOpen === "trips" && <TripsDialog token={token} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} />}
+          {featureOpen === "genericImport" && <GenericImportDialog token={token} categories={data?.categories} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onImported={() => invalidate()} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} />}
+        </Suspense>
       )}
       {profileOpen && user && (
         <ProfileModal onClose={() => setProfileOpen(false)} showNotice={showNotice}
@@ -3189,7 +3209,7 @@ function AppUpdateItem({ itemClass, hintClass }: { itemClass: string; hintClass:
   );
 }
 
-function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onImport, onStatement, onBulkDelete, onExport, onAdmin, onTickets, onPlan, onProfile, onAccount, onNews, onAchievements, onLogout }: {
+function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onImport, onStatement, onBulkDelete, onExport, onAdmin, onTickets, onPlan, onProfile, onAccount, onNews, onAchievements, onLogout, onFeature }: {
   user: AuthUser; view: string; onClose: () => void;
   onNavigate: (v: "resumo" | "ano") => void;
   onQuick: () => void; onReport: () => void;
@@ -3197,6 +3217,7 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
   onAdmin: () => void; onTickets: () => void; onPlan: () => void;
   onProfile: () => void; onAccount: () => void;
   onNews: () => void; onAchievements: () => void; onLogout: () => void;
+  onFeature: (f: "split" | "subscriptions" | "simulator" | "trips" | "genericImport") => void;
 }) {
   const item = "flex h-full min-h-12 w-full items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-left text-sm font-extrabold hover:border-[var(--brand)]";
   const hint = "block text-xs font-semibold text-[var(--dim)]";
@@ -3233,6 +3254,26 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
             <Receipt size={18} className="shrink-0 text-[var(--brand)]" />
             <span>Importar fatura/extrato (CSV)<span className={hint}>Nubank ou Itaú: confere o que já está lançado e importa só o que falta</span></span>
           </button>
+          <button type="button" onClick={() => onFeature("genericImport")} className={item}>
+            <Camera size={18} className="shrink-0 text-[var(--brand)]" />
+            <span>Importar foto, extrato ou planilha<span className={hint}>Comprovante de qualquer banco, CSV, OFX, XLSX ou PDF — lido no aparelho, com revisão</span></span>
+          </button>
+          <button type="button" onClick={() => onFeature("split")} className={item}>
+            <Users size={18} className="shrink-0 text-[var(--brand)]" />
+            <span>Dividir conta<span className={hint}>Divida com outra pessoa pelo @; ela aceita ou recusa pela notificação</span></span>
+          </button>
+          <button type="button" onClick={() => onFeature("subscriptions")} className={item}>
+            <Repeat size={18} className="shrink-0 text-[var(--brand)]" />
+            <span>Assinaturas detectadas<span className={hint}>Cobranças que se repetem todo mês e o total delas</span></span>
+          </button>
+          <button type="button" onClick={() => onFeature("simulator")} className={item}>
+            <TrendingUp size={18} className="shrink-0 text-[var(--brand)]" />
+            <span>Simulador de economia<span className={hint}>Quanto rende guardar um valor todo mês, com juros</span></span>
+          </button>
+          <button type="button" onClick={() => onFeature("trips")} className={item}>
+            <Plane size={18} className="shrink-0 text-[var(--brand)]" />
+            <span>Modo viagem<span className={hint}>Orçamento da viagem separado, com gasto e restante</span></span>
+          </button>
           <button type="button" onClick={onExport} className={item}>
             <Download size={18} className="shrink-0 text-[var(--brand)]" />
             <span>Exportar planilha<span className={hint}>Excel ou CSV do mês aberto ou de todo o histórico</span></span>
@@ -3268,7 +3309,7 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
               </button>
               <button type="button" onClick={onPlan} className={item}>
                 <Crown size={18} className="shrink-0 text-[var(--brand)]" />
-                <span>Meu plano<span className={hint}>Plano atual, resgatar licença VIP e testar cupom</span></span>
+                <span>Meu plano<span className={hint}>Comparar planos e aplicar cupom ou licença num campo só</span></span>
               </button>
               <button type="button" onClick={onNews} className={item}>
                 <Newspaper size={18} className="shrink-0 text-[var(--brand)]" />
@@ -3525,6 +3566,10 @@ function TransactionForm({ month, categories, editing, initial = null, suggestio
   const [cardLabel, setCardLabel] = useState(editing?.cardLabel ?? initial?.cardLabel ?? "");
   const [caixinhaId, setCaixinhaId] = useState<number | null>(
     editing?.caixinhaId ?? initial?.caixinhaId ?? null);
+  const [tripId, setTripId] = useState<number | null>(editing?.tripId ?? null);
+  const tripsQuery = useQuery({
+    queryKey: ["trips"], queryFn: () => api.tripsList({ token }), enabled: !!token,
+  });
   const [error, setError] = useState("");
   // Sugestão automática: ao digitar uma descrição conhecida, categoria e
   // forma de pagamento mais usadas são preenchidas — sem sobrescrever o
@@ -3591,6 +3636,7 @@ function TransactionForm({ month, categories, editing, initial = null, suggestio
         paymentMethod: paymentMethod === "" ? null : paymentMethod,
         cardLabel: isCardPayment(paymentMethod) && cardLabel.trim() ? cardLabel.trim() : null,
         caixinhaId: isInvestimentos ? caixinhaId : null,
+        tripId,
       };
       if (editing) {
         await api.updateTransaction({
@@ -3679,6 +3725,19 @@ function TransactionForm({ month, categories, editing, initial = null, suggestio
               options={options.map((c) => ({ value: String(c.id), label: c.name }))} />
           </label>
         </div>
+
+        {(tripsQuery.data?.trips.length ?? 0) > 0 && (
+          <label className={labelCls}>
+            Viagem (opcional)
+            <Dropdown ariaLabel="Viagem vinculada" value={tripId ?? ""}
+              onChange={(v) => setTripId(v === "" ? null : Number(v))}
+              className={inputCls}
+              options={[{ value: "", label: "Nenhuma viagem" },
+                ...(tripsQuery.data?.trips ?? []).map((t) => ({
+                  value: String(t.id), label: t.destination ? `${t.name} · ${t.destination}` : t.name,
+                }))]} />
+          </label>
+        )}
 
         {isInvestimentos && (
           <div>
@@ -5941,6 +6000,22 @@ function UsernameEditor({ user, showNotice }: {
   );
 }
 
+const ENTITLEMENT_LABELS: { key: EntitlementKey; label: string }[] = [
+  { key: "exportacao", label: "Exportar planilha" },
+  { key: "relatorios", label: "Relatórios / Ano em revista" },
+  { key: "caixinhas", label: "Caixinhas" },
+  { key: "faturas", label: "Cartões e faturas" },
+  { key: "gastos_publicos", label: "Gastos públicos" },
+  { key: "dividir_conta", label: "Dividir conta" },
+  { key: "assinaturas", label: "Assinaturas detectadas" },
+  { key: "simulador", label: "Simulador de economia" },
+  { key: "viagem", label: "Modo viagem" },
+  { key: "importar_foto", label: "Importar por foto" },
+  { key: "importar_extrato", label: "Importar extrato/planilha" },
+];
+const emptyEntitlements = (): Record<EntitlementKey, boolean> =>
+  Object.fromEntries(ENTITLEMENT_LABELS.map((e) => [e.key, false])) as Record<EntitlementKey, boolean>;
+
 /* Planos, cupons e licenças VIP (admin). */
 function CommerceSections({ showNotice, sub }: { showNotice: (m: string) => void; sub: string }) {
   const { token } = useAuth();
@@ -5968,6 +6043,7 @@ function CommerceSections({ showNotice, sub }: { showNotice: (m: string) => void
   const [planFeatures, setPlanFeatures] = useState("");
   const [planActive, setPlanActive] = useState(true);
   const [planSupport, setPlanSupport] = useState<TicketPriority>("baixa");
+  const [planEntitlements, setPlanEntitlements] = useState<Record<EntitlementKey, boolean>>(emptyEntitlements);
   const savePlan = useMutation({
     mutationFn: () => {
       const priceCents = parseMoneyAllowZero(planPrice);
@@ -5975,12 +6051,12 @@ function CommerceSections({ showNotice, sub }: { showNotice: (m: string) => void
       return api.adminPlanSave({
         token, id: planId, name: planName.trim(), priceCents,
         features: planFeatures, active: planActive,
-        supportPriority: planSupport,
+        supportPriority: planSupport, entitlements: planEntitlements,
       });
     },
     onSuccess: () => {
       setPlanId(null); setPlanName(""); setPlanPrice("");
-      setPlanFeatures(""); setPlanActive(true); setPlanSupport("baixa");
+      setPlanFeatures(""); setPlanActive(true); setPlanSupport("baixa"); setPlanEntitlements(emptyEntitlements());
       done("Plano salvo.");
     },
     onError: fail,
@@ -6124,7 +6200,7 @@ function CommerceSections({ showNotice, sub }: { showNotice: (m: string) => void
                     setPlanPrice(centsToInput(pl.priceCents));
                     setPlanFeatures(pl.features.join("\n"));
                     setPlanActive(pl.active);
-                    setPlanSupport(pl.supportPriority);
+                    setPlanSupport(pl.supportPriority); setPlanEntitlements({ ...emptyEntitlements(), ...pl.entitlements });
                   }}>
                   <Pencil size={13} className="mr-1 inline" />Editar
                 </button>
@@ -6169,6 +6245,20 @@ function CommerceSections({ showNotice, sub }: { showNotice: (m: string) => void
                 value: pr, label: TICKET_PRIORITY_LABELS[pr],
               }))} />
           </label>
+          <fieldset className="sm:col-span-2">
+            <legend className={labelCls}>O que este plano libera</legend>
+            <div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {ENTITLEMENT_LABELS.map((e) => (
+                <label key={e.key} className="flex cursor-pointer items-center gap-2 rounded-xl border border-[var(--border)] px-3 py-2.5 text-sm font-bold">
+                  <input type="checkbox" checked={planEntitlements[e.key]}
+                    onChange={(ev) => setPlanEntitlements((prev) => ({ ...prev, [e.key]: ev.target.checked }))}
+                    aria-label={`Liberar ${e.label} neste plano`} className="h-5 w-5 shrink-0 accent-[#D97706]" />
+                  {e.label}
+                </label>
+              ))}
+            </div>
+            <p className="mt-1.5 text-xs font-semibold text-[var(--dim)]">Desmarcado bloqueia o recurso no servidor para quem está neste plano. Admin sempre tem tudo.</p>
+          </fieldset>
           <label className="flex cursor-pointer items-center gap-2 text-sm font-black">
             <input type="checkbox" checked={planActive}
               onChange={(e) => setPlanActive(e.target.checked)}
@@ -6180,7 +6270,7 @@ function CommerceSections({ showNotice, sub }: { showNotice: (m: string) => void
               <button type="button" className={ghostCls}
                 onClick={() => {
                   setPlanId(null); setPlanName(""); setPlanPrice("");
-                  setPlanFeatures(""); setPlanActive(true); setPlanSupport("baixa");
+                  setPlanFeatures(""); setPlanActive(true); setPlanSupport("baixa"); setPlanEntitlements(emptyEntitlements());
                 }}>
                 Cancelar edição
               </button>
@@ -8521,10 +8611,11 @@ export function notificationsPosition(rect: { left: number; right: number; top: 
    painel no topo). Fecha clicando fora, no Esc ou no X; a lista
    rola dentro do painel. Clicar numa notificação de ticket/aviso
    abre o destino. */
-function NotificationsBell({ showNotice, onOpenTicket, onOpenNews }: {
+function NotificationsBell({ showNotice, onOpenTicket, onOpenNews, onOpenSplit }: {
   showNotice: (m: string) => void;
   onOpenTicket: (id: number) => void;
   onOpenNews: (id: number) => void;
+  onOpenSplit?: () => void;
 }) {
   const { token } = useAuth();
   const queryClient = useQueryClient();
@@ -8603,6 +8694,7 @@ function NotificationsBell({ showNotice, onOpenTicket, onOpenNews }: {
     else if (n.linkId && (kind.includes("news") || kind.includes("aviso"))) {
       close(); onOpenNews(n.linkId);
     }
+    else if (kind.includes("split")) { close(); onOpenSplit?.(); }
   };
   return (
     <>
