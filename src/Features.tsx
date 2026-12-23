@@ -367,8 +367,7 @@ export function PlansDialog({ token, showNotice, onClose }: FeatureDialogProps) 
             </p>
             <p className="mt-1 text-sm font-semibold text-[var(--dim)]">
               Cole o código aqui — o Meryw descobre sozinho se é cupom de
-              desconto ou licença de plano. O seletor de plano é opcional e
-              só serve para calcular o desconto do cupom.
+              desconto ou licença, e para qual plano ele vale.
             </p>
             {hint && <p role="status" className="mt-2 rounded-lg bg-[var(--amber-soft)] px-3 py-2.5 text-sm font-bold">{hint}</p>}
             <div className="mt-3 flex flex-wrap items-end gap-2">
@@ -379,17 +378,6 @@ export function PlansDialog({ token, showNotice, onClose }: FeatureDialogProps) 
                   onChange={(e) => setCode(e.target.value.toUpperCase())}
                   placeholder="Ex.: BEMVINDO20 ou PF-XXXX-XXXX"
                   className={`${inputCls} font-mono uppercase`} />
-              </label>
-              <label className={`${labelCls} basis-44`}>
-                Plano (só p/ cupom)
-                <select aria-label="Plano para calcular o cupom" value={planId}
-                  onChange={(e) => setPlanId(Number(e.target.value))}
-                  className={inputCls}>
-                  <option value={0}>Qualquer</option>
-                  {plans.filter((p) => p.priceCents > 0).map((p) => (
-                    <option key={p.id} value={p.id}>{p.name}</option>
-                  ))}
-                </select>
               </label>
               <button type="submit" disabled={redeem.isPending || !code.trim()}
                 className={btnPrimary}>
@@ -420,7 +408,22 @@ export function PlansDialog({ token, showNotice, onClose }: FeatureDialogProps) 
                         <strong className="num">{formatBRL(result.discountedPriceCents)}</strong>
                         /mês.
                       </>
-                    ) : ". Escolha um plano ao lado para ver o preço com desconto."}
+                    ) : result.discounts?.length ? (
+                      <>
+                        {" em qualquer plano pago:"}
+                        <span className="mt-1 block">
+                          {result.discounts.map((disc) => (
+                            <span key={disc.planId} className="block">
+                              {disc.planName}: <s className="num">{formatBRL(disc.priceCents)}</s>
+                              {" por "}<strong className="num">{formatBRL(disc.discountedPriceCents)}</strong>/mês
+                            </span>
+                          ))}
+                        </span>
+                        {(result.percent ?? 0) >= 100
+                          ? "Para ativar, toque em Assinar no plano desejado e aplique o código de novo."
+                          : ""}
+                      </>
+                    ) : "."}
                     {" "}Como ainda não há pagamento dentro do site, o desconto
                     fica guardado para a sua assinatura e o código{" "}
                     <strong>não foi consumido</strong> — ele continua válido.

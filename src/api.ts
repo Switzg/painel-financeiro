@@ -166,6 +166,8 @@ export type RedeemCodeOut = {
   planId?: number | null;
   priceCents?: number | null;
   discountedPriceCents?: number | null;
+  /** Cupom sem plano fixo: desconto já calculado p/ cada plano pago. */
+  discounts?: { planId: number; planName: string; priceCents: number; discountedPriceCents: number }[];
   activated?: boolean;
 };
 
@@ -952,8 +954,8 @@ export interface Actions {
       catalog: EntitlementCatalogItem[];
     };
   };
-  /** Campo único "cupom ou licença": o servidor descobre o tipo
-      pelo código. planId só importa para cupom (plano do desconto). */
+  /** Campo único "cupom ou licença": o servidor descobre o tipo e o
+      plano pelo código. planId só vem do botão Assinar (cupom genérico). */
   redeemCode: {
     args: { token: string; code: string; planId?: number | null };
     result: RedeemCodeOut;
