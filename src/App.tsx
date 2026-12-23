@@ -1,7 +1,7 @@
 import { Suspense, createContext, lazy, useContext, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDownRight, ArrowUpRight, Bell, CalendarClock, CalendarRange, Check, ChevronDown, ChevronLeft, ChevronRight, Cloud, Copy, CreditCard, Download, Eye, EyeOff, FileText, Gauge, Landmark, Lock, LogOut, Pencil, PiggyBank, Fingerprint, KeyRound, Layers, MonitorSmartphone, Plus, Receipt, Repeat, Search, Sparkles, Trophy, Zap, LayoutGrid, ShieldCheck, Camera, Plane, SlidersHorizontal, Target, Trash2, TrendingDown, TrendingUp, Upload, UserPlus, Users, Wallet, X, ArrowLeft, AtSign, BadgeCheck, BarChart3, Crown, ExternalLink, Flag, Image as ImageIcon, Megaphone, MoreHorizontal, Newspaper, Pause, Play, RefreshCw, Send, Star, Tag, Terminal, Ticket, Wrench, AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, Code2, Italic, Link2, List, ListOrdered, Quote, RemoveFormatting, Strikethrough, Underline, Undo2, Redo2, Highlighter, IndentDecrease, IndentIncrease, SeparatorHorizontal, Subscript, Superscript } from "lucide-react";
+import { ArrowDownRight, ArrowUpRight, Bell, CalendarClock, CalendarRange, Check, ChevronDown, ChevronLeft, ChevronRight, Cloud, Copy, CreditCard, Download, Eye, EyeOff, FileText, Gauge, Landmark, Lock, LogOut, Pencil, PiggyBank, Fingerprint, KeyRound, Layers, MonitorSmartphone, Plus, Receipt, Repeat, Search, Sparkles, Trophy, Zap, LayoutGrid, ShieldCheck, Camera, Plane, SlidersHorizontal, Target, Trash2, TrendingDown, TrendingUp, Upload, UserPlus, Users, Wallet, X, ArrowLeft, BadgeCheck, BarChart3, Crown, ExternalLink, Flag, Image as ImageIcon, Megaphone, MoreHorizontal, Newspaper, Pause, Play, RefreshCw, Send, Star, Tag, Terminal, Ticket, Wrench, AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, Code2, Italic, Link2, List, ListOrdered, Quote, RemoveFormatting, Strikethrough, Underline, Undo2, Redo2, Highlighter, IndentDecrease, IndentIncrease, SeparatorHorizontal, Subscript, Superscript } from "lucide-react";
 import { api, type ApiResponse, type EntitlementKey, type CaixinhaKind, type CardInvoiceOut, type PaymentMethod, type PublicProfileOut, type SubscriptionStatus, type SiteSettingsOut, type TicketOut, type TicketPriority } from "./api";
 import type { QuickEntryResult } from "./quickEntry";
 import { ErrorCard, ErrorScreen, isKnownPath } from "./ErrorPage";
@@ -6084,54 +6084,6 @@ function SubscriptionsSection({ users, showNotice }: {
   );
 }
 
-/* Edição do nickname (@) de um usuário, dentro da lista do admin. */
-function UsernameEditor({ user, showNotice }: {
-  user: AdminUserRow; showNotice: (m: string) => void;
-}) {
-  const { token } = useAuth();
-  const queryClient = useQueryClient();
-  const [open, setOpen] = useState(false);
-  const [value, setValue] = useState(user.username ?? "");
-  const [error, setError] = useState("");
-  const save = useMutation({
-    mutationFn: () => api.adminSetUsername({
-      token, userId: user.id, username: value.trim() || null,
-    }),
-    onSuccess: (r) => {
-      setError(""); setOpen(false);
-      queryClient.invalidateQueries({ queryKey: ["admin"] });
-      showNotice(r.username ? `Nickname @${r.username} salvo.` : "Nickname removido.");
-    },
-    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível salvar."),
-  });
-  if (!open) {
-    return (
-      <button type="button"
-        onClick={() => { setValue(user.username ?? ""); setOpen(true); }}
-        aria-label={`Editar nickname de ${user.name}`}
-        className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold hover:border-[var(--brand)]">
-        <AtSign size={13} /> {user.username ? "Editar @" : "Definir @"}
-      </button>
-    );
-  }
-  return (
-    <span className="flex flex-wrap items-center gap-1.5">
-      <input value={value} onChange={(e) => setValue(e.target.value)}
-        aria-label={`Nickname de ${user.name}`} placeholder="@nickname" maxLength={32}
-        className="w-36 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-2 text-sm font-bold outline-none focus:border-[var(--brand)]" />
-      <button type="button" disabled={save.isPending} onClick={() => save.mutate()}
-        className="rounded-full bg-[var(--accent)] px-3.5 py-2 text-xs font-black text-[var(--on-accent)] disabled:opacity-60">
-        {save.isPending ? "Salvando…" : "Salvar"}
-      </button>
-      <button type="button" onClick={() => { setOpen(false); setError(""); }}
-        className="rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold">
-        Cancelar
-      </button>
-      {error && <span role="alert" className="w-full text-xs font-bold text-[var(--expense)]">{error}</span>}
-    </span>
-  );
-}
-
 const ENTITLEMENT_LABELS: { key: EntitlementKey; label: string }[] = [
   { key: "exportacao", label: "Exportar planilha" },
   { key: "relatorios", label: "Relatórios / Ano em revista" },
@@ -8147,8 +8099,12 @@ type ExtraApi = {
     token: string; userId: number; name: string; email: string;
     username: string; role: "admin" | "user";
     subscriptionStatus: SubscriptionStatus; planId: number | null;
-    suspended: boolean;
+    suspended?: boolean;
   }) => Promise<{ ok: boolean }>;
+  adminSetUserSuspended: (a: {
+    token: string; userId: number; suspended: boolean;
+    reason?: string; durationDays?: number | null;
+  }) => Promise<{ ok: boolean; suspendedUntil: string | null }>;
   adminDeleteUser: (a: { token: string; userId: number }) => Promise<{ ok: boolean }>;
   deleteMyAccount: (a: { token: string; password: string }) => Promise<{ ok: boolean }>;
   achievementsList: (a: { token: string }) =>
@@ -11263,8 +11219,10 @@ function AdminCreateUserForm({ showNotice }: { showNotice: (m: string) => void }
   );
 }
 
-/* Ações completas por usuário no admin: editar tudo, verificado
-   on/off, registrar pagamento e excluir (com confirmação). */
+/* Ações por usuário no admin, enxutas na lista: Editar (tudo dentro:
+   dados, @, papel/promover, verificado e registrar pagamento),
+   Suspender/Reativar e Apagar conta. Suspender pede motivo e prazo
+   (dias ou permanente), que aparecem para a pessoa no login. */
 function AdminUserActions({ user: u, showNotice }: {
   user: AdminUserRow & ProfileExtras;
   showNotice: (m: string) => void;
@@ -11272,7 +11230,7 @@ function AdminUserActions({ user: u, showNotice }: {
   const { token, user: me } = useAuth();
   const queryClient = useQueryClient();
   const planOptions = usePlanOptions();
-  const [mode, setMode] = useState<"edit" | "payment" | "delete" | null>(null);
+  const [mode, setMode] = useState<"edit" | "payment" | "delete" | "suspend" | null>(null);
   const [name, setName] = useState(u.name);
   const [email, setEmail] = useState(u.email);
   const [username, setUsername] = useState(u.username ?? "");
@@ -11280,12 +11238,15 @@ function AdminUserActions({ user: u, showNotice }: {
   const [subscriptionStatus, setSubscriptionStatus] =
     useState<SubscriptionStatus>(u.subscriptionStatus);
   const [planId, setPlanId] = useState(u.planId ?? 0);
-  const [suspended, setSuspended] = useState(u.suspended);
+  const [verified, setVerifiedState] = useState(Boolean(u.verified));
   const [amount, setAmount] = useState("");
   const [method, setMethod] = useState<string>("Pix");
   const [note, setNote] = useState("");
   const [months, setMonths] = useState("1");
   const [deleteConfirmed, setDeleteConfirmed] = useState(false);
+  const [suspendReason, setSuspendReason] = useState("");
+  const [suspendKind, setSuspendKind] = useState<"temporaria" | "permanente">("temporaria");
+  const [suspendDays, setSuspendDays] = useState("7");
   const [error, setError] = useState("");
   const isMe = u.id === me?.id;
   const refresh = () => {
@@ -11299,27 +11260,22 @@ function AdminUserActions({ user: u, showNotice }: {
   const openEdit = () => {
     setName(u.name); setEmail(u.email); setUsername(u.username ?? "");
     setRole(u.role); setSubscriptionStatus(u.subscriptionStatus);
-    setPlanId(u.planId ?? 0); setSuspended(u.suspended);
+    setPlanId(u.planId ?? 0); setVerifiedState(Boolean(u.verified));
     setError(""); setMode("edit");
   };
   const saveEdit = useMutation({
-    mutationFn: () => apiX.adminUpdateUser({
-      token, userId: u.id, name: name.trim(), email: email.trim(),
-      username: username.trim(), role, subscriptionStatus,
-      planId: planId || null, suspended,
-    }),
-    onSuccess: () => { refresh(); close(); showNotice(`Usuário ${name.trim()} atualizado.`); },
-    onError: fail,
-  });
-  const setVerified = useMutation({
-    mutationFn: (verified: boolean) =>
-      apiX.adminSetVerified({ token, userId: u.id, verified }),
-    onSuccess: (_r, verified) => {
-      setError(""); refresh();
-      showNotice(verified
-        ? `${u.name} agora é verificado.`
-        : `Selo de verificado removido de ${u.name}.`);
+    mutationFn: async () => {
+      const r = await apiX.adminUpdateUser({
+        token, userId: u.id, name: name.trim(), email: email.trim(),
+        username: username.trim(), role, subscriptionStatus,
+        planId: planId || null,
+      });
+      if (verified !== Boolean(u.verified)) {
+        await apiX.adminSetVerified({ token, userId: u.id, verified });
+      }
+      return r;
     },
+    onSuccess: () => { refresh(); close(); showNotice(`Usuário ${name.trim()} atualizado.`); },
     onError: fail,
   });
   const recordPayment = useMutation({
@@ -11342,9 +11298,45 @@ function AdminUserActions({ user: u, showNotice }: {
   });
   const deleteUser = useMutation({
     mutationFn: () => apiX.adminDeleteUser({ token, userId: u.id }),
-    onSuccess: () => { refresh(); close(); showNotice(`Usuário ${u.name} excluído.`); },
+    onSuccess: () => { refresh(); close(); showNotice(`Conta de ${u.name} apagada.`); },
     onError: fail,
   });
+  const suspendUser = useMutation({
+    mutationFn: () => {
+      const reason = suspendReason.trim();
+      if (reason.length < 3) {
+        throw new Error("Informe o motivo da suspensão (ele aparece para a pessoa ao tentar entrar).");
+      }
+      const days = Number.parseInt(suspendDays, 10);
+      if (suspendKind === "temporaria"
+          && (!Number.isInteger(days) || days < 1 || days > 3650)) {
+        throw new Error("Informe o tempo de suspensão em dias (1 a 3650) ou escolha permanente.");
+      }
+      return apiX.adminSetUserSuspended({
+        token, userId: u.id, suspended: true, reason,
+        durationDays: suspendKind === "temporaria" ? days : null,
+      });
+    },
+    onSuccess: (r) => {
+      refresh(); close();
+      showNotice(r.suspendedUntil
+        ? `${u.name} suspenso até ${new Date(r.suspendedUntil).toLocaleDateString("pt-BR")}; sessões encerradas.`
+        : `${u.name} suspenso permanentemente; sessões encerradas.`);
+    },
+    onError: fail,
+  });
+  const reactivateUser = useMutation({
+    mutationFn: () => apiX.adminSetUserSuspended({
+      token, userId: u.id, suspended: false,
+    }),
+    onSuccess: () => { refresh(); setError(""); showNotice(`Conta de ${u.name} reativada.`); },
+    onError: fail,
+  });
+  const suspendDaysNum = Number.parseInt(suspendDays, 10);
+  const suspendUntilPreview = suspendKind === "temporaria"
+    && Number.isInteger(suspendDaysNum) && suspendDaysNum >= 1
+    ? new Date(Date.now() + suspendDaysNum * 24 * 60 * 60 * 1000)
+    : null;
   return (
     <>
       <div className="flex flex-wrap gap-2">
@@ -11352,25 +11344,30 @@ function AdminUserActions({ user: u, showNotice }: {
           aria-label={`Editar ${u.name}`}>
           <Pencil size={13} aria-hidden /> Editar
         </button>
-        <button type="button" className={X_GHOST} disabled={setVerified.isPending}
-          onClick={() => setVerified.mutate(!u.verified)}
-          aria-label={u.verified
-            ? `Remover selo de verificado de ${u.name}`
-            : `Marcar ${u.name} como verificado`}
-          aria-pressed={Boolean(u.verified)}>
-          <BadgeCheck size={13} aria-hidden />
-          {u.verified ? "Remover verificado" : "Verificar"}
-        </button>
-        <button type="button" className={X_GHOST}
-          onClick={() => { setError(""); setMode("payment"); }}
-          aria-label={`Registrar pagamento de ${u.name}`}>
-          <Receipt size={13} aria-hidden /> Registrar pagamento
-        </button>
+        {!isMe && (u.suspended ? (
+          <button type="button" disabled={reactivateUser.isPending}
+            onClick={() => reactivateUser.mutate()}
+            aria-label={`Reativar ${u.name}`}
+            className="inline-flex min-h-10 items-center gap-1.5 rounded-full border border-[var(--income)] px-3.5 py-2 text-xs font-extrabold text-[var(--income)] disabled:opacity-60">
+            <Play size={13} aria-hidden />
+            {reactivateUser.isPending ? "Reativando…" : "Reativar"}
+          </button>
+        ) : (
+          <button type="button"
+            onClick={() => {
+              setSuspendReason(""); setSuspendKind("temporaria");
+              setSuspendDays("7"); setError(""); setMode("suspend");
+            }}
+            aria-label={`Suspender ${u.name}`}
+            className="inline-flex min-h-10 items-center gap-1.5 rounded-full border border-[var(--expense)] px-3.5 py-2 text-xs font-extrabold text-[var(--expense)]">
+            <Pause size={13} aria-hidden /> Suspender
+          </button>
+        ))}
         {!isMe && (
           <button type="button" className={`${X_GHOST} text-[var(--expense)]`}
             onClick={() => { setError(""); setDeleteConfirmed(false); setMode("delete"); }}
-            aria-label={`Excluir ${u.name}`}>
-            <Trash2 size={13} aria-hidden /> Excluir
+            aria-label={`Apagar conta de ${u.name}`}>
+            <Trash2 size={13} aria-hidden /> Apagar conta
           </button>
         )}
       </div>
@@ -11397,6 +11394,9 @@ function AdminUserActions({ user: u, showNotice }: {
               <Dropdown ariaLabel={`Papel de ${u.name}`} value={role}
                 onChange={(v) => setRole(v as "admin" | "user")}
                 className={X_INPUT} options={ROLE_OPTIONS} />
+              <span className="mt-1 block text-[11px] font-semibold normal-case tracking-normal text-[var(--dim)]">
+                Admin promove a administrador; Usuário rebaixa.
+              </span>
             </label>
             <label className={X_LABEL}>Assinatura
               <Dropdown ariaLabel={`Assinatura de ${u.name}`} value={subscriptionStatus}
@@ -11409,17 +11409,91 @@ function AdminUserActions({ user: u, showNotice }: {
                 className={X_INPUT} options={planOptions} />
             </label>
             <label className="flex cursor-pointer items-center gap-2.5 self-end pb-2 text-sm font-bold">
-              <input type="checkbox" checked={suspended} disabled={isMe}
-                onChange={(e) => setSuspended(e.target.checked)}
-                aria-label={`Conta de ${u.name} suspensa`}
+              <input type="checkbox" checked={verified}
+                onChange={(e) => setVerifiedState(e.target.checked)}
+                aria-label={`Selo de verificado de ${u.name}`}
                 className="h-5 w-5 accent-[#D97706]" />
-              Conta suspensa{isMe ? " (você não pode se suspender)" : ""}
+              <BadgeCheck size={15} aria-hidden /> Conta verificada
             </label>
+            <div className="rounded-xl bg-[var(--surface-alt)] px-3.5 py-3 sm:col-span-2">
+              <p className="text-sm font-bold">Pagamento da assinatura</p>
+              <p className="mt-0.5 text-xs font-semibold text-[var(--dim)]">
+                Registra um pagamento recebido no histórico da conta.
+              </p>
+              <button type="button" className={`${X_GHOST} mt-2.5 bg-[var(--surface)]`}
+                onClick={() => { setError(""); setMode("payment"); }}
+                aria-label={`Registrar pagamento de ${u.name}`}>
+                <Receipt size={13} aria-hidden /> Registrar pagamento
+              </button>
+            </div>
+            {u.suspended && (
+              <p className="rounded-lg bg-[var(--amber-soft)] px-3 py-2.5 text-xs font-bold text-[var(--warn)] sm:col-span-2">
+                Conta suspensa
+                {u.suspendedReason ? ` — motivo: ${u.suspendedReason}` : ""}
+                {u.suspendedUntil
+                  ? ` — até ${new Date(u.suspendedUntil).toLocaleDateString("pt-BR")}.`
+                  : " — permanente."}
+                {" "}Use Reativar na lista para liberar o acesso.
+              </p>
+            )}
             {error && <p role="alert" className="rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)] sm:col-span-2">{error}</p>}
             <div className="flex flex-wrap gap-2 sm:col-span-2">
               <button type="submit" className={X_PRIMARY}
                 disabled={saveEdit.isPending || !name.trim() || !email.trim()}>
                 {saveEdit.isPending ? "Salvando…" : "Salvar alterações"}
+              </button>
+              <button type="button" className={X_GHOST} onClick={close}>Cancelar</button>
+            </div>
+          </form>
+        </Modal>
+      )}
+      {mode === "suspend" && (
+        <Modal title={`Suspender: ${u.name}`} onClose={close}>
+          <form className="grid gap-3"
+            onSubmit={(e) => { e.preventDefault(); suspendUser.mutate(); }}>
+            <p className="text-sm font-semibold text-[var(--dim)]">
+              As sessões da conta são encerradas na hora. Ao tentar entrar,
+              a pessoa vê o motivo e o tempo da suspensão.
+            </p>
+            <label className={X_LABEL}>Motivo da suspensão
+              <textarea value={suspendReason} maxLength={300} rows={3}
+                onChange={(e) => setSuspendReason(e.target.value)}
+                placeholder="Ex.: uso indevido da conta; fale com o suporte."
+                aria-label={`Motivo da suspensão de ${u.name}`}
+                className={X_INPUT} />
+            </label>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className={X_LABEL}>Tempo de suspensão
+                <Dropdown ariaLabel="Tempo de suspensão" value={suspendKind}
+                  onChange={(v) => setSuspendKind(v as "temporaria" | "permanente")}
+                  className={X_INPUT}
+                  options={[
+                    { value: "temporaria", label: "Temporária (dias)" },
+                    { value: "permanente", label: "Permanente" },
+                  ]} />
+              </label>
+              {suspendKind === "temporaria" && (
+                <label className={X_LABEL}>Dias suspenso
+                  <input value={suspendDays} inputMode="numeric"
+                    onChange={(e) => setSuspendDays(e.target.value.replace(/[^\d]/g, ""))}
+                    aria-label="Dias de suspensão"
+                    className={`${X_INPUT} num`} />
+                </label>
+              )}
+            </div>
+            <p className="rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-xs font-bold text-[var(--dim)]">
+              {suspendKind === "permanente"
+                ? "Suspensão permanente: só volta se você reativar a conta na lista."
+                : suspendUntilPreview
+                  ? `Acesso volta sozinho em ${suspendUntilPreview.toLocaleDateString("pt-BR")} (${suspendDaysNum} dia${suspendDaysNum === 1 ? "" : "s"}).`
+                  : "Informe quantos dias a conta fica suspensa."}
+            </p>
+            {error && <p role="alert" className="rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+            <div className="flex flex-wrap gap-2">
+              <button type="submit" disabled={suspendUser.isPending}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[var(--expense)] px-4 py-2 text-xs font-black text-[var(--on-expense)] disabled:opacity-60">
+                <Pause size={14} aria-hidden />
+                {suspendUser.isPending ? "Suspendendo…" : "Suspender conta"}
               </button>
               <button type="button" className={X_GHOST} onClick={close}>Cancelar</button>
             </div>
@@ -11461,13 +11535,13 @@ function AdminUserActions({ user: u, showNotice }: {
               <button type="submit" className={X_PRIMARY} disabled={recordPayment.isPending}>
                 {recordPayment.isPending ? "Registrando…" : "Registrar pagamento"}
               </button>
-              <button type="button" className={X_GHOST} onClick={close}>Cancelar</button>
+              <button type="button" className={X_GHOST} onClick={openEdit}>Voltar ao Editar</button>
             </div>
           </form>
         </Modal>
       )}
       {mode === "delete" && (
-        <Modal title={`Excluir usuário: ${u.name}`} onClose={close}>
+        <Modal title={`Apagar conta: ${u.name}`} onClose={close}>
           <p className="text-sm font-semibold text-[var(--dim)]">
             Isso apaga a conta de <strong className="text-[var(--text)]">{u.name}</strong>
             {u.username ? ` (@${u.username})` : ""} e todos os dados dela
@@ -11476,9 +11550,9 @@ function AdminUserActions({ user: u, showNotice }: {
           <label className="mt-4 flex cursor-pointer items-start gap-2.5 text-sm font-bold">
             <input type="checkbox" checked={deleteConfirmed}
               onChange={(e) => setDeleteConfirmed(e.target.checked)}
-              aria-label={`Confirmo a exclusão de ${u.name}`}
+              aria-label={`Confirmo apagar a conta de ${u.name}`}
               className="mt-0.5 h-5 w-5 shrink-0 accent-[#B91C1C]" />
-            <span>Confirmo que quero excluir este usuário e todos os dados dele.</span>
+            <span>Confirmo que quero apagar esta conta e todos os dados dela.</span>
           </label>
           {error && <p role="alert" className="mt-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
           <div className="mt-4 flex flex-wrap gap-2">
@@ -11486,7 +11560,7 @@ function AdminUserActions({ user: u, showNotice }: {
               onClick={() => deleteUser.mutate()}
               className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[var(--expense)] px-4 py-2 text-xs font-black text-[var(--on-expense)] disabled:opacity-60">
               <Trash2 size={14} aria-hidden />
-              {deleteUser.isPending ? "Excluindo…" : "Excluir usuário para sempre"}
+              {deleteUser.isPending ? "Apagando…" : "Apagar conta para sempre"}
             </button>
             <button type="button" className={X_GHOST} onClick={close}>Cancelar</button>
           </div>
@@ -11527,11 +11601,6 @@ function AdminPanel({ section, sub, onSub, showNotice, initialTicketId = null }:
     onSuccess: () => { setError(""); refresh(); showNotice("Configuração de registros salva."); },
     onError: fail,
   });
-  const setRole = useMutation({
-    mutationFn: (args: { userId: number; role: "admin" | "user" }) => api.adminSetUserRole({ token, ...args }),
-    onSuccess: () => { setError(""); refresh(); showNotice("Permissão atualizada."); },
-    onError: fail,
-  });
   const setMask = useMutation({
     mutationFn: (masked: boolean) => api.adminSetPublicMask({ token, masked }),
     onSuccess: (_r, masked) => {
@@ -11564,15 +11633,6 @@ function AdminPanel({ section, sub, onSub, showNotice, initialTicketId = null }:
     },
     onError: fail,
   });
-  const setSuspended = useMutation({
-    mutationFn: (args: { userId: number; suspended: boolean }) => api.adminSetUserSuspended({ token, ...args }),
-    onSuccess: (_r, args) => {
-      setError(""); refresh();
-      showNotice(args.suspended ? "Conta suspensa e sessões encerradas." : "Conta reativada.");
-    },
-    onError: fail,
-  });
-
   if (overview.isPending) return <p className="py-16 text-center text-sm text-[var(--dim)]">Carregando o painel admin…</p>;
   if (overview.error || !data) {
     return (
@@ -11581,7 +11641,7 @@ function AdminPanel({ section, sub, onSub, showNotice, initialTicketId = null }:
     );
   }
 
-  const busy = saveSettings.isPending || setRole.isPending || setSuspended.isPending;
+  const busy = saveSettings.isPending;
 
   return (
     <div className="space-y-6">
@@ -11705,32 +11765,21 @@ function AdminPanel({ section, sub, onSub, showNotice, initialTicketId = null }:
                   {" · assinatura "}{SUBSCRIPTION_LABELS[u.subscriptionStatus].toLowerCase()}
                   {u.planName ? ` · plano ${u.planName}` : ""}
                 </p>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <AdminUserActions user={u as typeof u & ProfileExtras} showNotice={showNotice} />
-                <UsernameEditor user={u} showNotice={showNotice} />
-                {u.id !== user?.id && (
-                  <>
-                    <button type="button" disabled={busy}
-                      onClick={() => setRole.mutate({ userId: u.id, role: u.role === "admin" ? "user" : "admin" })}
-                      aria-label={u.role === "admin" ? `Rebaixar ${u.name} para usuário` : `Promover ${u.name} a admin`}
-                      className="rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold hover:border-[var(--brand)] disabled:opacity-60">
-                      {u.role === "admin" ? "Rebaixar" : "Promover a admin"}
-                    </button>
-                    <button type="button" disabled={busy}
-                      onClick={() => setSuspended.mutate({ userId: u.id, suspended: !u.suspended })}
-                      aria-label={u.suspended ? `Reativar ${u.name}` : `Suspender ${u.name}`}
-                      className={`rounded-full border px-3.5 py-2 text-xs font-extrabold disabled:opacity-60 ${u.suspended ? "border-[var(--income)] text-[var(--income)]" : "border-[var(--expense)] text-[var(--expense)]"}`}>
-                      {u.suspended ? "Reativar" : "Suspender"}
-                    </button>
-                  </>
+                {u.suspended && (
+                  <p className="mt-1 break-words text-xs font-bold text-[var(--expense)]">
+                    Suspenso{u.suspendedReason ? `: ${u.suspendedReason}` : ""}
+                    {u.suspendedUntil
+                      ? ` · até ${new Date(u.suspendedUntil).toLocaleDateString("pt-BR")}`
+                      : " · permanente"}
+                  </p>
                 )}
               </div>
+              <AdminUserActions user={u as typeof u & ProfileExtras} showNotice={showNotice} />
             </li>
           ))}
         </ul>
         <p className="mt-2 text-[11px] text-[var(--dim)]">
-          Cada conta enxerga apenas os próprios lançamentos, categorias e orçamentos. Suspender encerra as sessões da conta na hora.
+          Cada conta enxerga apenas os próprios lançamentos, categorias e orçamentos. Tudo fica dentro do Editar; fora, só Suspender/Reativar e Apagar conta. Suspender pede motivo e prazo (dias ou permanente), encerra as sessões na hora e o motivo aparece para a pessoa ao tentar entrar.
         </p>
       </section>
       )}

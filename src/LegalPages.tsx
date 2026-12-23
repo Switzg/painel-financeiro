@@ -139,6 +139,7 @@ function PrivacyText() {
           <>A <strong>visão pública do site</strong> é a chave geral do administrador e nasce desligada: desligada, nenhum painel público aparece, mesmo de quem optou; ligada, aparecem só as contas que optaram.</>,
           <>As imagens de avisos e banners ficam em endereço interno com código aleatório longo: sem o código certo o acesso dá erro, outro site embutindo a imagem é bloqueado e buscadores não indexam essas imagens.</>,
           <>Avisos e banners publicados aparecem para os membros; conteúdo suspenso some para os membros sem ser excluído.</>,
+          <>Se o administrador <strong>suspender uma conta</strong>, o motivo e o prazo (temporário ou permanente) ficam guardados e aparecem para a própria pessoa ao tentar entrar — para mais ninguém. Suspensão temporária termina sozinha no fim do prazo; reativar apaga o motivo e o prazo guardados.</>,
           <>Na <strong>divisão de conta</strong>, a outra pessoa vê seu nome, seu @, a descrição, o valor total, a parte dela, a data e a categoria do pedido — e você vê nome e @ dela — independentemente de o perfil ser público ou privado. Nenhum outro dado financeiro seu aparece para ela: nem saldo, nem outros lançamentos, nem e-mail.</>,
         ]} />
       </Section>

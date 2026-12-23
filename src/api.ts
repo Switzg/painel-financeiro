@@ -811,7 +811,11 @@ export interface Actions {
       users: {
         id: number; name: string; username: string | null; email: string;
         role: Role;
-        suspended: boolean; createdAt: string; transactionCount: number;
+        suspended: boolean;
+        suspendedReason: string | null;
+        suspendedAt: string | null;
+        suspendedUntil: string | null;
+        createdAt: string; transactionCount: number;
         subscriptionStatus: SubscriptionStatus;
         subscriptionUpdatedAt: string | null;
         planId: number | null; planName: string | null;
@@ -841,8 +845,13 @@ export interface Actions {
     result: { ok: boolean };
   };
   adminSetUserSuspended: {
-    args: { token: string; userId: number; suspended: boolean };
-    result: { ok: boolean };
+    args: {
+      token: string; userId: number; suspended: boolean;
+      // Ao suspender: motivo obrigatório (aparece no login da pessoa)
+      // e prazo em dias; null/ausente = permanente.
+      reason?: string; durationDays?: number | null;
+    };
+    result: { ok: boolean; suspendedUntil: string | null };
   };
   adminSetSubscription: {
     args: { token: string; userId: number; status: SubscriptionStatus };
