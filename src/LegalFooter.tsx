@@ -19,24 +19,39 @@ export function legalPageFromPath(pathname: string): LegalPageKind | null {
   return null;
 }
 
-/** Rodapé visível com ou sem login (painel, entrada e páginas legais). */
+/** Rodapé visível com ou sem login (painel, entrada e páginas legais).
+    Layout em duas faixas: marca à esquerda e links legais agrupados à
+    direita; embaixo, versões e ano. No celular, tudo empilha centrado. */
 export function LegalFooter({ className = "" }: { className?: string }) {
+  const linkClass =
+    "inline-flex min-h-10 items-center justify-center gap-1.5 rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold leading-tight text-[var(--brand)] transition-colors hover:border-[var(--brand)] hover:bg-[var(--brand-soft)]";
   return (
-    <footer className={`border-t border-[var(--border)] pt-4 text-center text-xs font-semibold text-[var(--dim)] ${className}`}>
-      <p className="mb-2 flex items-center justify-center gap-2 text-sm font-black text-[var(--text)]">
-        <BrandLogo size={24} /> Meryw
-      </p>
-      <nav aria-label="Documentos legais" className="mx-auto flex w-full max-w-full flex-col items-stretch justify-center gap-2 px-2 min-[480px]:flex-row min-[480px]:flex-wrap min-[480px]:items-center min-[480px]:gap-x-4">
-        <a href="/privacidade" className="mx-auto inline-flex min-h-11 w-full max-w-[20rem] min-w-0 items-center justify-center gap-1.5 px-3 text-center font-extrabold leading-tight text-[var(--brand)] underline-offset-2 hover:underline min-[480px]:w-auto">
-          <ShieldCheck size={14} aria-hidden className="shrink-0" /> <span className="min-w-0">Política de Privacidade</span>
-        </a>
-        <a href="/cookies" className="mx-auto inline-flex min-h-11 w-full max-w-[20rem] min-w-0 items-center justify-center gap-1.5 px-3 text-center font-extrabold leading-tight text-[var(--brand)] underline-offset-2 hover:underline min-[480px]:w-auto">
-          <Cookie size={14} aria-hidden className="shrink-0" /> <span className="min-w-0">Política de Cookies</span>
-        </a>
-      </nav>
-      <p className="mt-1">
-        Privacidade v{PRIVACY_POLICY_VERSION} · Cookies v{COOKIES_POLICY_VERSION} · vigentes desde {LEGAL_EFFECTIVE_DATE}
-      </p>
+    <footer className={`border-t border-[var(--border)] text-xs font-semibold text-[var(--dim)] ${className}`}>
+      <div className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-6">
+        <div className="flex flex-col items-center gap-4 text-center sm:flex-row sm:items-center sm:justify-between sm:text-left">
+          <div className="flex items-center gap-2.5">
+            <BrandLogo size={30} />
+            <span className="leading-tight">
+              <span className="block text-base font-black tracking-tight text-[var(--text)]">Meryw</span>
+              <span className="block text-[11px] font-bold">Painel financeiro pessoal</span>
+            </span>
+          </div>
+          <nav aria-label="Documentos legais" className="flex flex-wrap items-center justify-center gap-2">
+            <a href="/privacidade" className={linkClass}>
+              <ShieldCheck size={14} aria-hidden className="shrink-0" /> Política de Privacidade
+            </a>
+            <a href="/cookies" className={linkClass}>
+              <Cookie size={14} aria-hidden className="shrink-0" /> Política de Cookies
+            </a>
+          </nav>
+        </div>
+        <div className="mt-5 flex flex-col items-center gap-1 border-t border-[var(--border)] pt-3 text-center text-[11px] sm:flex-row sm:justify-between sm:text-left">
+          <p>
+            Privacidade v{PRIVACY_POLICY_VERSION} · Cookies v{COOKIES_POLICY_VERSION} · vigentes desde {LEGAL_EFFECTIVE_DATE}
+          </p>
+          <p>© {new Date().getFullYear()} Meryw</p>
+        </div>
+      </div>
     </footer>
   );
 }
