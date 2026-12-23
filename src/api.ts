@@ -278,19 +278,29 @@ export type CardInvoiceOut = {
   dueDate: string; daysToClose: number; daysToDue: number;
   nearClosing: boolean;
   cycleTotalCents: number; cycleCount: number;
+  cyclePaidCents: number; cycleRemainingCents: number;
   prevCycleStart: string; prevCycleEnd: string;
   prevDueDate: string; daysToPrevDue: number;
-  prevTotalCents: number; prevCount: number;
-  /** Fatura a pagar = a do próximo vencimento: a anterior fechada
-      enquanto aguarda o vencimento (payableClosed), senão a atual
-      aberta (a anterior, já vencida, é presumida paga). */
+  prevTotalCents: number; prevCount: number; prevPaidCents: number;
+  nextCycleStart: string; nextCycleEnd: string; nextDueDate: string;
+  nextTotalCents: number; nextCount: number; nextPaidCents: number;
+  /** Fatura a pagar = a do próximo vencimento ainda não quitada:
+      a anterior fechada aguardando vencimento, a atual aberta ou,
+      pagas as anteriores, a do mês seguinte (payableKey). */
+  payableKey: "anterior" | "atual" | "proxima";
   payableClosed: boolean;
   payableCycleStart: string; payableCycleEnd: string;
   payableDueDate: string; daysToPayableDue: number;
   payableTotalCents: number; payableCount: number;
-  /** Aproximado a pagar: fatura do próximo vencimento + parcelas
+  payablePaidCents: number; payableRemainingCents: number;
+  /** Aproximado a pagar: restante da fatura a pagar + parcelas
       pendentes de faturas anteriores. */
   approxPayableCents: number;
+  lastPayment: {
+    amountCents: number; paidDate: string;
+    cycleStart: string; cycleEnd: string; dueDate: string;
+    sourceMethod: string | null; sourceLabel: string | null;
+  } | null;
   nearDue: boolean;
   usagePct: number | null;
 };
@@ -1266,6 +1276,19 @@ export interface Actions {
   deleteCard: {
     args: { token: string; id: number };
     result: { deleted: number };
+  };
+  payCardInvoice: {
+    args: {
+      token: string; cardId: number; amountCents: number;
+      paidDate: string; sourceMethod?: PaymentMethod | null;
+      sourceLabel?: string | null;
+    };
+    result: {
+      ok: boolean; cardName: string;
+      cycleStart: string; cycleEnd: string; dueDate: string;
+      paidCents: number; remainingCents: number;
+      settled: boolean; markedPaid: number;
+    };
   };
   addCaixinha: {
     args: {

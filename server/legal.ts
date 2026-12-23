@@ -8,7 +8,7 @@
  * texto foi apresentado. Este arquivo é puro (sem dependências)
  * para poder ser importado tanto pelo servidor quanto pela página. */
 
-export const PRIVACY_POLICY_VERSION = "1.9";
+export const PRIVACY_POLICY_VERSION = "1.10";
 export const COOKIES_POLICY_VERSION = "1.2";
 export const LEGAL_EFFECTIVE_DATE = "23 de dezembro de 2026";
 export const PRIVACY_EFFECTIVE_DATE = LEGAL_EFFECTIVE_DATE;
@@ -31,6 +31,7 @@ export const LEGAL_CHANGELOG: LegalChange[] = [
     privacyVersion: PRIVACY_POLICY_VERSION,
     cookiesVersion: COOKIES_POLICY_VERSION,
     summary: [
+      "Pagar fatura do cartão: ao registrar o pagamento de uma fatura, ficam guardados o valor, a data e a conta de origem que você informar (forma e nome da conta). É só um registro interno para zerar a fatura e mostrar a do mês seguinte — o site não movimenta dinheiro nem acessa sua conta bancária.",
       "Dividir conta pelo @: ao dividir uma conta, a outra pessoa recebe uma notificação e vê seu nome, seu @, a descrição, o valor total, a parte dela, a data e a categoria informados — mesmo com o perfil privado. Se ela aceitar, nasce um lançamento de despesa para cada lado; se recusar ou você cancelar, nenhum lançamento é criado e você é avisado do desfecho. Excluir uma das contas apaga os pedidos de divisão dos dois lados, mas o lançamento já criado na conta de quem ficou permanece.",
       "Importar por foto ou extrato: a leitura da foto (OCR) e do arquivo de extrato acontece no seu próprio aparelho. A foto e o arquivo não são enviados ao servidor; só os lançamentos que você revisar e confirmar na prévia são gravados na sua conta.",
       "Planos e recursos: cada plano libera um conjunto de recursos (exportação, relatórios, caixinhas, faturas, gastos públicos, dividir conta, assinaturas detectadas, simulador, modo viagem e importações), configurável pelo administrador. Campo único de código: licença ativa o plano; cupom de 100% ativa o plano por 30 dias e consome um uso; cupom abaixo de 100% só confere o desconto, sem consumir uso. Viagens (nome, destino, orçamento e datas), lançamentos vinculados a uma viagem e assinaturas recorrentes detectadas/dispensadas passam a fazer parte dos seus dados financeiros guardados.",
