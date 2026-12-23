@@ -15,7 +15,7 @@
     },
     {
       "destination": "/index.html",
-      "source": "/((?!api/).*)"
+      "source": "/((?!api/|images/|banner-meryw\\.png|aviso-meryw\\.png).*)"
     }
   ],
   "crons": [
