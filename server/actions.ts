@@ -174,7 +174,13 @@ function parseSocialLinks(raw: unknown): SocialLinks {
 
 type UserRow = {
   id: number; name: string; username: string | null; email: string; passwordHash: string;
-  role: "admin" | "user"; suspended: boolean; createdAt: number;
+  role: "admin" | "user"; suspended: boolean;
+  // Suspensão pelo admin (schema v23): motivo mostrado no login,
+  // início e fim do prazo (until NULL + suspended = permanente).
+  suspendedReason: string | null;
+  suspendedAt: number | null;
+  suspendedUntil: number | null;
+  createdAt: number;
   subscriptionStatus: SubscriptionStatus; subscriptionUpdatedAt: number | null;
   planId: number | null; planExpiresAt: number | null;
   totpSecret: string | null; totpEnabled: boolean;
@@ -219,7 +225,11 @@ function toUserRow(r: Record<string, unknown>): UserRow {
     email: String(r.email),
     passwordHash: String(r.password_hash),
     role: r.role === "admin" ? "admin" : "user",
-    suspended: bool(r.suspended), createdAt: num(r.created_at),
+    suspended: bool(r.suspended),
+    suspendedReason: r.suspended_reason ? String(r.suspended_reason) : null,
+    suspendedAt: numOrNull(r.suspended_at),
+    suspendedUntil: numOrNull(r.suspended_until),
+    createdAt: num(r.created_at),
     subscriptionStatus: (SUBSCRIPTION_STATUSES as readonly string[]).includes(String(r.subscription_status))
       ? (r.subscription_status as SubscriptionStatus) : "gratuita",
     subscriptionUpdatedAt: numOrNull(r.subscription_updated_at),
@@ -1315,6 +1325,47 @@ async function assertCodeAttempts(key: string) {
   }
 }
 
+/* Suspensão temporária vencida reativa sozinha: limpa motivo/prazo
+   no banco e no objeto. Chamado nos caminhos de entrada e na lista
+   do admin, para ninguém ficar suspenso além do prazo. */
+async function refreshSuspension(user: UserRow): Promise<UserRow> {
+  if (user.suspended && user.suspendedUntil !== null
+      && user.suspendedUntil <= Date.now()) {
+    await exec(
+      `UPDATE users SET suspended = 0, suspended_reason = NULL,
+              suspended_at = NULL, suspended_until = NULL
+       WHERE id = ? AND suspended = 1 AND suspended_until IS NOT NULL
+         AND suspended_until <= ?`,
+      [user.id, Date.now()],
+    );
+    user.suspended = false;
+    user.suspendedReason = null;
+    user.suspendedAt = null;
+    user.suspendedUntil = null;
+  }
+  return user;
+}
+
+/* Mensagem de suspensão para a própria pessoa no login (só depois
+   da senha correta, para não revelar nada a quem só digita o
+   e-mail): motivo + tempo restante ou permanente. */
+function suspensionMessage(user: UserRow): string {
+  const reason = user.suspendedReason?.trim();
+  const base = reason
+    ? `Esta conta está suspensa. Motivo: ${reason}`
+    : "Esta conta está suspensa. Fale com o administrador.";
+  if (user.suspendedUntil === null) {
+    return `${base} Suspensão permanente.`;
+  }
+  const until = new Date(user.suspendedUntil);
+  const daysLeft = Math.max(1,
+    Math.ceil((user.suspendedUntil - Date.now()) / (24 * 60 * 60 * 1000)));
+  return `${base} Suspensão temporária até `
+    + `${until.toLocaleDateString("pt-BR")} `
+    + `(faltam ${daysLeft} dia${daysLeft === 1 ? "" : "s"}); `
+    + "depois disso o acesso volta sozinho.";
+}
+
 async function userFromToken(token: string | undefined): Promise<UserRow | null> {
   if (!token) return null;
   // Sessão + usuário numa consulta só (cada ida ao banco custa dezenas
@@ -1338,6 +1389,7 @@ async function userFromToken(token: string | undefined): Promise<UserRow | null>
     await exec("DELETE FROM sessions WHERE id = ?", [row.sessionId]);
     return null;
   }
+  await refreshSuspension(row.user);
   if (row.user.suspended) return null;
   // Sessão de 7 dias com renovação pelo uso: quem usa o painel não é
   // deslogado; quem some por 7 dias precisa entrar de novo. Renova no
@@ -3839,7 +3891,8 @@ export const actions: Record<string, Handler> = {
         if (user) await logAudit(user, "login_falhou", "senha incorreta", ctx);
         throw new Error("E-mail/nickname ou senha incorretos.");
       }
-      if (user.suspended) throw new Error("Esta conta está suspensa. Fale com o administrador.");
+      await refreshSuspension(user);
+      if (user.suspended) throw new Error(suspensionMessage(user));
       // Hash antigo (menos iterações) é refeito no padrão atual.
       const storedIterations = Number(user.passwordHash.split("$")[1]);
       if (!Number.isInteger(storedIterations) || storedIterations < PBKDF2_ITERATIONS) {
@@ -3912,7 +3965,12 @@ export const actions: Record<string, Handler> = {
         await exec("DELETE FROM login_challenges WHERE id = ?", [challenge.challengeId]);
         throw new Error("Muitas tentativas. Aguarde 15 minutos e faça login de novo.");
       }
-      if (user.suspended || !user.totpEnabled || !user.totpSecret) {
+      await refreshSuspension(user);
+      if (user.suspended) {
+        await exec("DELETE FROM login_challenges WHERE id = ?", [challenge.challengeId]);
+        throw new Error(suspensionMessage(user));
+      }
+      if (!user.totpEnabled || !user.totpSecret) {
         await exec("DELETE FROM login_challenges WHERE id = ?", [challenge.challengeId]);
         throw new Error(invalid);
       }
@@ -4857,6 +4915,7 @@ export const actions: Record<string, Handler> = {
         ),
         query("SELECT * FROM plans ORDER BY sort ASC, id ASC", [], toPlanRow),
       ]);
+      await Promise.all(allUsers.map((u) => refreshSuspension(u)));
       const followRows = await query(
         `SELECT u.id AS user_id,
                 (SELECT count(*) FROM follows f WHERE f.followed_id = u.id)
@@ -4877,7 +4936,13 @@ export const actions: Record<string, Handler> = {
         users: allUsers.map((u) => ({
           id: u.id, name: u.name, username: u.username, email: u.email,
           role: u.role,
-          suspended: u.suspended, createdAt: new Date(u.createdAt).toISOString(),
+          suspended: u.suspended,
+          suspendedReason: u.suspended ? u.suspendedReason : null,
+          suspendedAt: u.suspendedAt
+            ? new Date(u.suspendedAt).toISOString() : null,
+          suspendedUntil: u.suspendedUntil
+            ? new Date(u.suspendedUntil).toISOString() : null,
+          createdAt: new Date(u.createdAt).toISOString(),
           transactionCount: countByUser.get(u.id) ?? 0,
           subscriptionStatus: u.subscriptionStatus,
           subscriptionUpdatedAt: u.subscriptionUpdatedAt
@@ -4940,23 +5005,55 @@ export const actions: Record<string, Handler> = {
   ),
 
   adminSetUserSuspended: defineAction(
-    z.object({ token: tokenField, userId: z.number().int().positive(), suspended: z.boolean() }),
+    z.object({
+      token: tokenField, userId: z.number().int().positive(),
+      suspended: z.boolean(),
+      // Ao suspender: motivo obrigatório (aparece para a pessoa no
+      // login) e prazo em dias; null/ausente = permanente.
+      reason: z.string().trim().max(300).optional(),
+      durationDays: z.number().int().min(1).max(3650).nullable().optional(),
+    }),
     async (args, ctx) => {
       const admin = await requireAdmin(args.token);
       if (args.userId === admin.id) throw new Error("Você não pode suspender a própria conta.");
       const target = await queryOne("SELECT * FROM users WHERE id = ?", [args.userId], toUserRow);
       if (!target) throw new Error("Usuário não encontrado.");
-      await exec(
-        "UPDATE users SET suspended = ? WHERE id = ?",
-        [args.suspended ? 1 : 0, args.userId],
-      );
-      if (args.suspended) {
-        await exec("DELETE FROM sessions WHERE user_id = ?", [args.userId]);
-        await exec("DELETE FROM login_challenges WHERE user_id = ?", [args.userId]);
+      await refreshSuspension(target);
+      if (!args.suspended) {
+        await exec(
+          `UPDATE users SET suspended = 0, suspended_reason = NULL,
+                  suspended_at = NULL, suspended_until = NULL
+           WHERE id = ?`,
+          [args.userId],
+        );
+        await logAudit(admin, "usuario_reativado", target.email, ctx);
+        return { ok: true, suspendedUntil: null };
       }
-      await logAudit(admin, args.suspended ? "usuario_suspenso" : "usuario_reativado",
-        target.email, ctx);
-      return { ok: true };
+      const reason = args.reason?.trim() ?? "";
+      if (reason.length < 3) {
+        throw new Error("Informe o motivo da suspensão (ele aparece para a pessoa ao tentar entrar).");
+      }
+      await assertNotLastAdmin(target, "suspender");
+      const now = Date.now();
+      const until = args.durationDays
+        ? now + args.durationDays * 24 * 60 * 60 * 1000
+        : null;
+      await exec(
+        `UPDATE users SET suspended = 1, suspended_reason = ?,
+                suspended_at = ?, suspended_until = ?
+         WHERE id = ?`,
+        [reason, now, until, args.userId],
+      );
+      await exec("DELETE FROM sessions WHERE user_id = ?", [args.userId]);
+      await exec("DELETE FROM login_challenges WHERE user_id = ?", [args.userId]);
+      await logAudit(admin, "usuario_suspenso",
+        `${target.email} — motivo: ${reason} — `
+        + (until ? `por ${args.durationDays} dia(s), até ${new Date(until).toLocaleDateString("pt-BR")}` : "permanente"),
+        ctx);
+      return {
+        ok: true,
+        suspendedUntil: until ? new Date(until).toISOString() : null,
+      };
     },
   ),
 
@@ -9887,11 +9984,14 @@ export const actions: Record<string, Handler> = {
       if (target.id === admin.id && args.suspended) {
         throw new Error("Você não pode suspender a própria conta.");
       }
+      await refreshSuspension(target);
+      if (args.suspended && !target.suspended) {
+        throw new Error(
+          "Para suspender, use o botão Suspender e informe o motivo e o prazo.",
+        );
+      }
       if (target.role === "admin" && args.role !== "admin") {
         await assertNotLastAdmin(target, "rebaixar");
-      }
-      if (args.suspended && !target.suspended) {
-        await assertNotLastAdmin(target, "suspender");
       }
       let username: string | null = target.username;
       if (args.username !== undefined) {
@@ -9934,11 +10034,19 @@ export const actions: Record<string, Handler> = {
                   subscription_status = ?,
                   subscription_updated_at = CASE WHEN ? <> subscription_status
                     THEN ? ELSE subscription_updated_at END,
-                  plan_id = ?, suspended = ?
+                  plan_id = ?, suspended = ?,
+                  suspended_reason = CASE WHEN ? = 0 THEN NULL
+                    ELSE suspended_reason END,
+                  suspended_at = CASE WHEN ? = 0 THEN NULL
+                    ELSE suspended_at END,
+                  suspended_until = CASE WHEN ? = 0 THEN NULL
+                    ELSE suspended_until END
            WHERE id = ?`,
           [args.name, args.email, username, args.role,
            args.subscriptionStatus, args.subscriptionStatus, now,
-           planId, suspended ? 1 : 0, target.id],
+           planId, suspended ? 1 : 0,
+           suspended ? 1 : 0, suspended ? 1 : 0, suspended ? 1 : 0,
+           target.id],
         );
       } catch (err) {
         if (err instanceof Error && /unique|constraint/i.test(err.message)) {

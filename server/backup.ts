@@ -586,7 +586,8 @@ const BACKUP_TABLES: BackupTable[] = [
   spec("ticket_categories", `id:int slug:text name:text description:text
     base_priority:text active:int suspended:int sort:int created_at:int updated_at:int`),
   spec("users", `id:int name:text username:text? email:text password_hash:text
-    role:text suspended:int subscription_status:text subscription_updated_at:int?
+    role:text suspended:int suspended_reason:text?~ suspended_at:int?~
+    suspended_until:int?~ subscription_status:text subscription_updated_at:int?
     plan_id:int? plan_expires_at:int? totp_secret:text? totp_enabled:int
     totp_last_counter:int? totp_enabled_at:int? profile_visibility:text bio:text?
     verified:int social_links:text? legal_accepted_at:int?

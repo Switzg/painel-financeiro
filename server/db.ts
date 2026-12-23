@@ -65,6 +65,12 @@ const SCHEMA_STATEMENTS = [
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT 'user',
     suspended INTEGER NOT NULL DEFAULT 0,
+    -- Suspensão pelo admin (schema v23): motivo mostrado ao usuário
+    -- no login, quando começou e até quando vai (NULL = permanente
+    -- enquanto suspended=1; prazo vencido reativa sozinho).
+    suspended_reason TEXT,
+    suspended_at INTEGER,
+    suspended_until INTEGER,
     -- Assinatura controlada pelo admin (sem cobrança real):
     -- 'gratuita' | 'paga' | 'atrasada'.
     subscription_status TEXT NOT NULL DEFAULT 'gratuita',
@@ -715,6 +721,10 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: "plans", column: "entitlements", definition: "TEXT NOT NULL DEFAULT ''" },
   // Viagem vinculada ao lançamento (schema v21).
   { table: "transactions", column: "trip_id", definition: "INTEGER" },
+  // Suspensão com motivo e prazo (schema v23).
+  { table: "users", column: "suspended_reason", definition: "TEXT" },
+  { table: "users", column: "suspended_at", definition: "INTEGER" },
+  { table: "users", column: "suspended_until", definition: "INTEGER" },
 ];
 
 async function addMissingColumns() {
@@ -993,7 +1003,7 @@ async function finishSchemaSetup() {
 // maior parte do atraso ao abrir o painel. Com o marcador, a instância
 // fria faz 1 consulta e segue. Ao mudar o schema, suba a versão do
 // marcador para a preparação completa rodar de novo uma vez.
-const SCHEMA_MARKER = "schema_ready_v22";
+const SCHEMA_MARKER = "schema_ready_v23";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {
