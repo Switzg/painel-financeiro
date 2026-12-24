@@ -6,11 +6,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Pencil, PiggyBank, Plus, Target, Trash2, TrendingUp, Wallet } from "lucide-react";
 import { type CaixinhaKind, type CaixinhaOut, api } from "../api";
 import { ErrorCard } from "../ErrorPage";
-import { CAIXINHA_KINDS, Dropdown, FIELDS, Modal, PanelSkeleton, centsToInput, dateKeyLabel, fmt, monthLabel, parseMoneyAllowZero, useAuth, usePrivacy } from "../App";
+import { CAIXINHA_KINDS, Dropdown, FIELDS, Modal, PanelSkeleton, centsToInput, dateKeyLabel, fmt, monthLabel, parseMoneyAllowZero, todayStr, useAuth, usePrivacy } from "../App";
 
+const todayKey = todayStr;
 function parsePercent(raw: string): number | null | undefined {
   const s = raw.trim().replace(/%\s*$/, "").replace(",", ".");
   if (!s) return null;
+  if (!/^\d+(\.\d+)?$/.test(s)) return undefined;
   const value = Number(s);
   if (!Number.isFinite(value) || value < 0 || value > 1000) return undefined;
   return value;
@@ -436,6 +438,13 @@ function CaixinhaForm({ editing, onClose, onSaved }: {
       if (cdiPercent === undefined) throw new Error("Percentual do CDI inválido, por exemplo 115 ou 103,5.");
       if (grossCents === null) throw new Error("Informe o valor bruto, por exemplo 4.012,56.");
       if (netCents === null) throw new Error("Informe o valor líquido, por exemplo 4.001,18.");
+      if (netCents > grossCents) {
+        throw new Error("O valor líquido não pode ser maior que o bruto. Confira os valores da caixinha.");
+      }
+      if (maturity && maturity < todayKey()
+        && maturity !== (editing?.maturityDate ?? "")) {
+        throw new Error("A data de vencimento já passou. Confira a data ou deixe o campo vazio.");
+      }
       if (isGoalKind && goal.trim() && (goalCents === null || goalCents <= 0)) {
         throw new Error("Informe um valor de objetivo maior que zero, por exemplo 50.000,00.");
       }
@@ -482,10 +491,21 @@ function CaixinhaForm({ editing, onClose, onSaved }: {
             <Dropdown ariaLabel="Tipo de caixinha" value={kind}
               onChange={(v) => {
                 const next = v as CaixinhaKind;
+                const prevSuggested = CAIXINHA_KINDS
+                  .find((k) => k.kind === kind)?.suggestedCdi;
+                const suggested = CAIXINHA_KINDS
+                  .find((k) => k.kind === next)?.suggestedCdi;
                 setKind(next);
-                const suggested = CAIXINHA_KINDS.find((k) => k.kind === next)?.suggestedCdi;
-                if (!cdi.trim() && suggested !== null && suggested !== undefined) {
-                  setCdi(String(suggested));
+                // Trocar o tipo atualiza o % do CDI para o sugerido
+                // do novo tipo — a menos que a pessoa tenha digitado
+                // um valor próprio (diferente do sugerido anterior).
+                const current = cdi.trim().replace(",", ".");
+                const isSuggested = !current
+                  || (prevSuggested !== null && prevSuggested !== undefined
+                    && Number(current) === prevSuggested);
+                if (isSuggested) {
+                  setCdi(suggested === null || suggested === undefined
+                    ? "" : String(suggested));
                 }
               }}
               className={inputCls}
@@ -519,7 +539,7 @@ function CaixinhaForm({ editing, onClose, onSaved }: {
         {grossCents !== null && netCents !== null && (
           <p className="rounded-xl bg-[var(--surface-alt)] px-3.5 py-2.5 text-sm font-semibold" aria-live="polite">
             Diferença bruto − líquido: <span className="num font-extrabold">{fmt(grossCents - netCents)}</span>
-            {netCents > grossCents && " — o líquido ficou maior que o bruto, confira os valores."}
+            {netCents > grossCents && " — o líquido não pode ser maior que o bruto; corrija para salvar."}
           </p>
         )}
         {isGoalKind && (
@@ -544,6 +564,8 @@ function CaixinhaForm({ editing, onClose, onSaved }: {
           <label className={labelCls}>
             Data de vencimento (opcional)
             <input type="date" aria-label="Data de vencimento" value={maturity}
+              min={editing?.maturityDate && editing.maturityDate < todayKey()
+                ? editing.maturityDate : todayKey()}
               onChange={(e) => setMaturity(e.target.value)} className={inputCls} />
           </label>
           <p className="mt-1.5 text-xs font-semibold text-[var(--dim)]">

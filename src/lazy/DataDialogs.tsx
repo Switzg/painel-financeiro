@@ -386,11 +386,13 @@ export function StatementImportDialog({ categories, onClose, onImported }: {
   const [result, setResult] = useState<StatementResult | null>(null);
   const [drafts, setDrafts] = useState<Record<number, StatementDraft>>({});
   const [error, setError] = useState("");
+  const [page, setPage] = useState(0);
 
   const parse = useMutation({
     mutationFn: () => api.parseStatement({ token, text, source }),
     onSuccess: (r) => {
       setResult(r);
+      setPage(0);
       setDrafts(Object.fromEntries(r.rows.map((row) => [row.index, {
         checked: row.status === "falta" && row.suggested,
         category: row.category,
@@ -409,9 +411,8 @@ export function StatementImportDialog({ categories, onClose, onImported }: {
   );
 
   const runImport = useMutation({
-    mutationFn: () => api.importTransactions({
-      token,
-      entries: selected.map((row) => {
+    mutationFn: async () => {
+      const entries = selected.map((row) => {
         const draft = drafts[row.index];
         return {
           date: row.date,
@@ -422,8 +423,19 @@ export function StatementImportDialog({ categories, onClose, onImported }: {
           paymentMethod: draft?.paymentMethod ? draft.paymentMethod : null,
           cardLabel: draft?.cardLabel.trim() ? draft.cardLabel.trim() : null,
         };
-      }),
-    }),
+      });
+      const total = { imported: 0, updated: 0, skipped: 0, categoriesCreated: 0 };
+      for (let i = 0; i < entries.length; i += 500) {
+        const r = await api.importTransactions({
+          token, entries: entries.slice(i, i + 500),
+        });
+        total.imported += r.imported;
+        total.updated += r.updated;
+        total.skipped += r.skipped;
+        total.categoriesCreated += r.categoriesCreated;
+      }
+      return total;
+    },
     onSuccess: (r) => {
       const parts = [
         r.imported > 0
@@ -490,12 +502,18 @@ export function StatementImportDialog({ categories, onClose, onImported }: {
 
       <label className="mt-3 block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
         Ou cole o conteúdo do CSV
-        <textarea aria-label="Conteúdo do CSV" value={text}
+        <textarea aria-label="Conteúdo do CSV" value={text} maxLength={2_000_000}
           onChange={(e) => { setText(e.target.value); setResult(null); }}
           rows={5} spellCheck={false}
           placeholder={"date,category,title,amount\n2026-12-10,alimentação,IFOOD,45.90"}
           className="num mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-xs font-semibold normal-case tracking-normal text-[var(--text)] outline-none focus:border-[var(--brand)]" />
       </label>
+      {text.length > 1_800_000 && (
+        <p role="status" className="mt-1.5 text-xs font-bold text-[var(--amber)]">
+          Texto perto do limite de 2 MB ({text.length.toLocaleString("pt-BR")} de
+          2.000.000 caracteres). Se passar, divida em partes menores.
+        </p>
+      )}
 
       <button type="button" disabled={!text.trim() || parse.isPending}
         onClick={() => { setError(""); parse.mutate(); }}
@@ -516,7 +534,10 @@ export function StatementImportDialog({ categories, onClose, onImported }: {
             )}
           </p>
           <ul className="mt-3 max-h-[24rem] space-y-2 overflow-y-auto overscroll-contain pr-1">
-            {result.rows.map((row) => {
+            {result.rows.slice(
+              Math.min(page, Math.max(0, Math.ceil(result.rows.length / 100) - 1)) * 100,
+              Math.min(page, Math.max(0, Math.ceil(result.rows.length / 100) - 1)) * 100 + 100,
+            ).map((row) => {
               const draft = drafts[row.index];
               const already = row.status === "ja-lancado";
               const catsOfType = categories.filter((c) => c.type === row.type);
@@ -592,6 +613,27 @@ export function StatementImportDialog({ categories, onClose, onImported }: {
               );
             })}
           </ul>
+          {result.rows.length > 100 && (
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <p className="min-w-0 flex-1 basis-48 text-xs font-semibold text-[var(--dim)]">
+                Página {Math.min(page, Math.ceil(result.rows.length / 100) - 1) + 1} de{" "}
+                {Math.ceil(result.rows.length / 100)} — dá para revisar todos
+                os {result.rows.length} lançamentos; os marcados de todas as
+                páginas são importados.
+              </p>
+              <button type="button" disabled={page <= 0}
+                onClick={() => setPage((p) => Math.max(0, p - 1))}
+                className="rounded-full border border-[var(--border)] px-4 py-2.5 text-xs font-extrabold disabled:opacity-50">
+                Anterior
+              </button>
+              <button type="button"
+                disabled={page >= Math.ceil(result.rows.length / 100) - 1}
+                onClick={() => setPage((p) => p + 1)}
+                className="rounded-full border border-[var(--border)] px-4 py-2.5 text-xs font-extrabold disabled:opacity-50">
+                Próxima
+              </button>
+            </div>
+          )}
         </div>
       )}
 
