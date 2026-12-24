@@ -19,8 +19,8 @@ import {
 } from "lucide-react";
 import {
   apiX,
-  type EntitlementKey, type PaymentMethod, type RedeemCodeOut,
-  type SplitOut, type TripOut,
+  type EntitlementKey, type InsightsOut, type PaymentMethod,
+  type RedeemCodeOut, type SplitOut, type TripOut,
 } from "./api";
 import {
   applyMapping, isMappingComplete, parseImportFile, parseMoneyToCents,
@@ -1984,6 +1984,171 @@ function SectionTitle({ children }: { children: ReactNode }) {
   return <h3 className="text-base font-black tracking-tight">{children}</h3>;
 }
 
+/* Preço em horas de vida + árvore do patrimônio (schema v27). */
+
+function formatWorkHours(hours: number): string {
+  if (!Number.isFinite(hours) || hours <= 0) return "0 min";
+  const totalMinutes = Math.round(hours * 60);
+  if (totalMinutes < 60) return `${totalMinutes} min`;
+  const h = Math.floor(totalMinutes / 60);
+  const m = totalMinutes % 60;
+  const base = m > 0 ? `${h}h ${String(m).padStart(2, "0")}min` : `${h}h`;
+  if (h >= 16) {
+    const days = (hours / 8).toFixed(1).replace(".", ",").replace(",0", "");
+    return `${base} (${days} dias de jornada de 8h)`;
+  }
+  return base;
+}
+
+type ArvoreData = NonNullable<InsightsOut["arvore"]>;
+
+/* Árvore do patrimônio em SVG: tronco pela altura do patrimônio,
+   um galho com frutos por caixinha (até 6; o resto entra na legenda)
+   e copa que floresce, fica verde, murcha ou seca conforme o mês.
+   Posições determinísticas (semente fixa): a árvore não muda de
+   forma a cada abertura, só cresce/murcha com os números. */
+function PatrimonioTree({ arvore }: { arvore: ArvoreData }) {
+  const health = arvore.health;
+  const leafColor = health === "florindo" || health === "saudavel"
+    ? "#1d9e75" : health === "murcha" ? "#c9a227" : "#9a7b4f";
+  const leafColor2 = health === "florindo" || health === "saudavel"
+    ? "#0b7a6b" : health === "murcha" ? "#a8841c" : "#7d6238";
+  // Escala log: R$ 100 já é muda visível, R$ 1 milhão não estoura.
+  const size = Math.min(1, Math.max(0.12,
+    Math.log10(Math.max(0, arvore.totalCents) / 100 + 1) / 6));
+  const trunkH = 55 + size * 75;
+  const canopyR = 34 + size * 52;
+  const cx = 160;
+  const groundY = 238;
+  const canopyCy = groundY - trunkH - canopyR * 0.55;
+  const leafCount = health === "seca" ? 10
+    : health === "murcha" ? 26 : health === "saudavel" ? 44 : 56;
+  let seed = 42;
+  const rand = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const leaves = Array.from({ length: leafCount }, (_, i) => {
+    const angle = rand() * Math.PI * 2;
+    const dist = Math.sqrt(rand()) * canopyR;
+    return {
+      x: cx + Math.cos(angle) * dist,
+      y: canopyCy + Math.sin(angle) * dist * 0.82,
+      r: 7 + rand() * 11,
+      fill: i % 3 === 0 ? leafColor2 : leafColor,
+      opacity: 0.55 + rand() * 0.45,
+    };
+  });
+  const branches = arvore.caixinhas.slice(0, 6);
+  const maxCaixinha = Math.max(1, ...branches.map((c) => c.netCents));
+  const branchGeo = branches.map((c, i) => {
+    const side = i % 2 === 0 ? -1 : 1;
+    const level = Math.floor(i / 2);
+    return {
+      c, side, level,
+      x2: cx + side * (canopyR * (0.55 + level * 0.22)),
+      y2: canopyCy + canopyR * 0.35 - level * canopyR * 0.42,
+      fruitR: 4 + (c.netCents / maxCaixinha) * 7,
+    };
+  });
+  const healthLabel = {
+    florindo: "florindo — o mês está positivo e o patrimônio cresceu",
+    saudavel: "saudável — segurando bem o mês",
+    murcha: "murcha — o mês está apertado, mas ela se recupera",
+    seca: "seca — sem saldo guardado por enquanto; o primeiro aporte já brota",
+  }[health];
+  return (
+    <div>
+      <svg viewBox="0 0 320 260" className="mx-auto w-full max-w-sm"
+        role="img"
+        aria-label={`Árvore do patrimônio ${healthLabel}. Patrimônio de ${formatBRL(arvore.totalCents)}, com ${arvore.caixinhas.length} caixinha(s).`}>
+        <ellipse cx={cx} cy={groundY + 8} rx={105} ry={12}
+          fill="var(--surface-alt)" />
+        {/* Galhos: um por caixinha, fruto proporcional ao valor. */}
+        {branchGeo.map(({ c, side, level, x2, y2 }) => (
+          <path key={c.id}
+            d={`M ${cx} ${groundY - trunkH * 0.55} Q ${cx + side * 22} ${(groundY - trunkH * 0.55 + y2) / 2} ${x2} ${y2}`}
+            fill="none" stroke="#7d5a36" strokeWidth={3.5 - level * 0.7}
+            strokeLinecap="round" />
+        ))}
+        {/* Tronco */}
+        <path d={`M ${cx - 7 - size * 6} ${groundY}
+                  Q ${cx - 3} ${groundY - trunkH * 0.6} ${cx - 2.5} ${groundY - trunkH}
+                  L ${cx + 2.5} ${groundY - trunkH}
+                  Q ${cx + 3} ${groundY - trunkH * 0.6} ${cx + 7 + size * 6} ${groundY} Z`}
+          fill="#7d5a36" />
+        {/* Copa */}
+        {leaves.map((l, i) => (
+          <circle key={i} cx={l.x} cy={l.y} r={l.r}
+            fill={l.fill} opacity={l.opacity} />
+        ))}
+        {/* Frutos âmbar por cima da copa, um por caixinha */}
+        {branchGeo.map(({ c, x2, y2, fruitR }) => (
+          <circle key={`fruto-${c.id}`} cx={x2} cy={y2} r={fruitR}
+            fill="#f2a81d" stroke="#c77f0a" strokeWidth={1.2}>
+            <title>{`${c.name}: ${formatBRL(c.netCents)}`}</title>
+          </circle>
+        ))}
+        {/* Flores âmbar quando florindo */}
+        {health === "florindo" && leaves.slice(0, 14).map((l, i) => (
+          <circle key={`f${i}`} cx={l.x + 4} cy={l.y - 3} r={3}
+            fill="#f2a81d" opacity={0.95} />
+        ))}
+        {/* Folhas caindo quando murcha/seca */}
+        {(health === "murcha" || health === "seca") && [0, 1, 2, 3, 4].map((i) => (
+          <ellipse key={`d${i}`} cx={cx - 55 + i * 27} cy={groundY - 14 - (i % 3) * 16}
+            rx={5} ry={3} fill={leafColor} opacity={0.8}
+            transform={`rotate(${i * 37} ${cx - 55 + i * 27} ${groundY - 14 - (i % 3) * 16})`} />
+        ))}
+      </svg>
+      <p className="text-center text-sm font-semibold text-[var(--dim)]">
+        Sua árvore está <strong className="text-[var(--text)]">{healthLabel}</strong>.
+      </p>
+      <div className="mt-3 grid grid-cols-3 gap-2 text-center text-sm">
+        <div className="rounded-xl bg-[var(--surface-alt)] p-3">
+          <p className="text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">Patrimônio</p>
+          <p className="font-black">{formatBRL(arvore.totalCents)}</p>
+        </div>
+        <div className="rounded-xl bg-[var(--surface-alt)] p-3">
+          <p className="text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">Nas caixinhas</p>
+          <p className="font-black">{formatBRL(arvore.caixinhasCents)}</p>
+        </div>
+        <div className="rounded-xl bg-[var(--surface-alt)] p-3">
+          <p className="text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">Este mês</p>
+          <p className={`font-black ${arvore.monthNetCents >= 0 ? "text-[var(--income)]" : "text-[var(--expense)]"}`}>
+            {arvore.monthNetCents >= 0 ? "+" : "−"}{formatBRL(Math.abs(arvore.monthNetCents))}
+          </p>
+        </div>
+      </div>
+      {arvore.caixinhas.length === 0 ? (
+        <p className="mt-2 text-sm font-semibold text-[var(--dim)]">
+          Nenhuma caixinha ainda: cadastre uma e ela vira um galho com
+          fruto âmbar na árvore.
+        </p>
+      ) : (
+        <ul className="mt-2 space-y-1 text-sm">
+          {arvore.caixinhas.map((c) => (
+            <li key={c.id} className="flex items-center gap-2">
+              <span aria-hidden className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#f2a81d]" />
+              <span className="min-w-0 flex-1 truncate font-bold">{c.name}</span>
+              {c.goalCents !== null && c.goalCents > 0 && (
+                <span className="text-xs font-semibold text-[var(--dim)]">
+                  {Math.min(100, Math.round((c.netCents / c.goalCents) * 100))}% da meta
+                </span>
+              )}
+              <span className="font-black">{formatBRL(c.netCents)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="mt-2 text-xs font-semibold text-[var(--dim)]">
+        Patrimônio contado uma vez só: o saldo do painel já inclui o
+        dinheiro das caixinhas — elas mostram onde ele está guardado.
+        {arvore.availableCents !== 0 && (
+          <> Fora das caixinhas: {formatBRL(arvore.availableCents)}.</>
+        )}
+      </p>
+    </div>
+  );
+}
+
 export function InsightsDialog({ token, showNotice, onClose, onOpenPlans }:
   FeatureDialogProps) {
   const queryClient = useQueryClient();
@@ -2125,6 +2290,17 @@ export function InsightsDialog({ token, showNotice, onClose, onOpenPlans }:
     onError: fail,
   });
 
+  const [priceToConvert, setPriceToConvert] = useState("");
+  const workSave = useMutation({
+    mutationFn: (v: { monthlyIncomeCents: number | null; hoursPerMonth: number }) =>
+      apiX.workProfileSave({ token, ...v }),
+    onSuccess: () => {
+      setError(""); refresh("insights");
+      showNotice?.("Renda e jornada salvas. Suas horas de vida foram recalculadas.");
+    },
+    onError: fail,
+  });
+
   const data = insights.data;
   const loading = insights.isPending || almost.isPending
     || capsules.isPending || duo.isPending || perfectDay.isPending;
@@ -2156,6 +2332,15 @@ export function InsightsDialog({ token, showNotice, onClose, onOpenPlans }:
                 </p>
               </div>
             ) : <LockedSection label="Termômetro de liberdade" onOpenPlans={onOpenPlans} />}
+          </section>
+        )}
+
+        {data && (
+          <section className="space-y-2">
+            <SectionTitle>🌳 Árvore do patrimônio</SectionTitle>
+            {data.arvore
+              ? <PatrimonioTree arvore={data.arvore} />
+              : <LockedSection label="Árvore do patrimônio" onOpenPlans={onOpenPlans} />}
           </section>
         )}
 
@@ -2454,6 +2639,122 @@ export function InsightsDialog({ token, showNotice, onClose, onOpenPlans }:
                     <li>🎉 Livre para gastar: {formatBRL(data.modoSalario.livreCents)}</li>
                   </ul>
                 </div>
+              )}
+          </section>
+        )}
+
+        {data && (
+          <section className="space-y-2">
+            <SectionTitle>⏰ Preço em horas de vida</SectionTitle>
+            {data.horasVida === null
+              ? <LockedSection label="Preço em horas de vida" onOpenPlans={onOpenPlans} />
+              : (
+                <>
+                  <p className="text-sm font-semibold text-[var(--dim)]">
+                    Quanto do seu trabalho cada compra custa.
+                    {data.horasVida.hourlyCents !== null && (
+                      <> Sua hora vale cerca de{" "}
+                        <strong className="text-[var(--text)]">
+                          {formatBRL(data.horasVida.hourlyCents)}
+                        </strong>
+                        {data.horasVida.incomeSource === "salario"
+                          && " (pelo seu último salário)"}
+                        {data.horasVida.incomeSource === "receitas"
+                          && " (pela média das suas receitas)"}
+                        {data.horasVida.incomeSource === "salvo"
+                          && " (pela renda que você informou)"}
+                        .</>
+                    )}
+                    {data.horasVida.monthHours !== null && (
+                      <> Neste mês, seus gastos já somam{" "}
+                        {formatBRL(data.horasVida.monthExpenseCents)} ={" "}
+                        <strong className="text-[var(--text)]">
+                          {formatWorkHours(data.horasVida.monthHours)}
+                        </strong>{" "}
+                        de trabalho.</>
+                    )}
+                  </p>
+                  <form className="flex flex-wrap items-end gap-2"
+                    onSubmit={(e: FormEvent<HTMLFormElement>) => {
+                      e.preventDefault();
+                      const fd = new FormData(e.currentTarget);
+                      const income = parseAmountInput(String(fd.get("income") ?? ""));
+                      const hours = Number(String(fd.get("hours") ?? "").replace(",", "."));
+                      if (!income) { setError("Informe sua renda mensal."); return; }
+                      if (!Number.isFinite(hours) || hours < 1 || hours > 744) {
+                        setError("Informe quantas horas você trabalha por mês (1 a 744).");
+                        return;
+                      }
+                      workSave.mutate({
+                        monthlyIncomeCents: income,
+                        hoursPerMonth: Math.round(hours),
+                      });
+                    }}>
+                    <label className="w-40">
+                      <span className={labelCls}>Renda mensal (R$)</span>
+                      <input name="income" className={inputCls} inputMode="decimal"
+                        placeholder="0,00"
+                        defaultValue={data.horasVida.monthlyIncomeCents
+                          ? centsToInput(data.horasVida.monthlyIncomeCents) : ""} />
+                    </label>
+                    <label className="w-40">
+                      <span className={labelCls}>Horas de trabalho/mês</span>
+                      <input name="hours" className={inputCls} inputMode="numeric"
+                        defaultValue={data.horasVida.hoursPerMonth} />
+                    </label>
+                    <button type="submit" className={btnPrimary}
+                      disabled={workSave.isPending}>
+                      <Check size={15} /> Salvar
+                    </button>
+                  </form>
+                  <p className="text-xs font-semibold text-[var(--dim)]">
+                    Jornada padrão: 176h/mês (44h por semana em 4 semanas).
+                    Ajuste para a sua realidade — autônomo, meio período,
+                    horas extras — e o cálculo acompanha.
+                  </p>
+                  <div className="rounded-2xl bg-[var(--surface-alt)] p-4">
+                    <label className="block max-w-xs">
+                      <span className={labelCls}>Converter um preço (R$)</span>
+                      <input className={inputCls} value={priceToConvert}
+                        onChange={(e) => setPriceToConvert(e.target.value)}
+                        inputMode="decimal" placeholder="Ex.: 899,90" />
+                    </label>
+                    {data.horasVida.hourlyCents !== null
+                      && parseAmountInput(priceToConvert) !== null && (
+                      <p className="mt-2 text-sm font-bold">
+                        {formatBRL(parseAmountInput(priceToConvert) ?? 0)} ={" "}
+                        {formatWorkHours(
+                          (parseAmountInput(priceToConvert) ?? 0)
+                            / data.horasVida.hourlyCents)}{" "}
+                        da sua vida trabalhando.
+                      </p>
+                    )}
+                    {data.horasVida.hourlyCents === null && (
+                      <p className="mt-2 text-sm font-semibold text-[var(--dim)]">
+                        Informe sua renda acima para começar a converter.
+                      </p>
+                    )}
+                  </div>
+                  {data.horasVida.recentExpenses.length > 0 && (
+                    <div className="space-y-1">
+                      <p className="text-sm font-black">Suas últimas compras em horas</p>
+                      {data.horasVida.recentExpenses.map((r, i) => (
+                        <div key={`${r.date}-${i}`}
+                          className="flex items-center gap-2 rounded-xl border border-[var(--border)] px-3 py-2 text-sm">
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate font-bold">{r.description}</span>
+                            <span className="block text-xs font-semibold text-[var(--dim)]">
+                              {dateLabelBR(r.date)} · {formatBRL(r.amountCents)}
+                            </span>
+                          </span>
+                          <span className="font-black text-[var(--expense)]">
+                            {r.hours !== null ? formatWorkHours(r.hours) : "—"}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
               )}
           </section>
         )}
