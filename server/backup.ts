@@ -665,6 +665,9 @@ const BACKUP_TABLES: BackupTable[] = [
     amount_cents:int created_at:int`),
   spec("perfect_day_items", `id:int user_id:int label:text
     amount_cents:int sort:int created_at:int`),
+  // Preço em horas de vida (schema v27): renda/jornada informadas.
+  spec("work_profiles", `user_id:int monthly_income_cents:int?
+    hours_per_month:int updated_at:int`),
   spec("user_goals", `id:int user_id:int title:text target_cents:int
     current_cents:int deadline:text? created_at:int updated_at:int`),
   spec("tickets", `id:int user_id:int subject:text category:text priority:text
@@ -1189,6 +1192,7 @@ const BACKUP_REFS: Record<string, Record<string, string>> = {
   duo_challenges: { creator_id: "users", partner_id: "users" },
   duo_challenge_entries: { challenge_id: "duo_challenges", user_id: "users" },
   perfect_day_items: { user_id: "users" },
+  work_profiles: { user_id: "users" },
   user_goals: { user_id: "users" },
   tickets: { user_id: "users", assigned_admin_id: "users", category_id: "ticket_categories" },
   ticket_messages: { ticket_id: "tickets", author_user_id: "users" },
@@ -1340,7 +1344,8 @@ async function validatePayloadV2(
       ?? (["trusted_devices", "trips", "split_requests",
         "subscription_dismissals", "card_invoice_payments",
         "coupon_redemptions", "almost_purchases", "time_capsules",
-        "duo_challenges", "duo_challenge_entries", "perfect_day_items"]
+        "duo_challenges", "duo_challenge_entries", "perfect_day_items",
+        "work_profiles"]
         .includes(table.name) ? [] : undefined);
     if (!Array.isArray(rawRows) || rawRows.length > MAX_ROWS_PER_TABLE) {
       throw invalidBackup();

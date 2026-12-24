@@ -2740,6 +2740,8 @@ const ENTITLEMENT_KEYS = [
   // cápsula do tempo e modo salário.
   "termometro", "cofre_quase", "previsao_fatura", "vazamentos",
   "desafio_dois", "capsula_tempo", "modo_salario", "dia_perfeito",
+  // Schema v27: preço em horas de vida e árvore do patrimônio.
+  "horas_vida", "arvore_patrimonio",
 ] as const;
 type EntitlementKey = (typeof ENTITLEMENT_KEYS)[number];
 type Entitlements = Record<EntitlementKey, boolean>;
@@ -2763,6 +2765,8 @@ const ENTITLEMENT_CATALOG: { key: EntitlementKey; label: string; description: st
   { key: "capsula_tempo", label: "Cápsula do tempo", description: "Previsão guardada que só é revelada na data escolhida." },
   { key: "modo_salario", label: "Modo salário", description: "Sugestão de divisão do salário quando ele cai, pelo seu histórico." },
   { key: "dia_perfeito", label: "Dia perfeito", description: "Montar seu dia ideal item a item e ver quanto ele custa." },
+  { key: "horas_vida", label: "Preço em horas de vida", description: "Cada compra convertida em horas do seu trabalho, pela sua renda e jornada." },
+  { key: "arvore_patrimonio", label: "Árvore do patrimônio", description: "Seu patrimônio como uma árvore: galho por caixinha, floresce ou murcha conforme o mês." },
 ];
 const entitlementLabel = (key: EntitlementKey): string =>
   ENTITLEMENT_CATALOG.find((c) => c.key === key)?.label ?? key;
@@ -2775,6 +2779,7 @@ function defaultEntitlementsForPrice(priceCents: number): Entitlements {
     out.simulador = true; out.importar_extrato = true; out.dividir_conta = true;
     out.termometro = true; out.cofre_quase = true; out.vazamentos = true;
     out.capsula_tempo = true; out.modo_salario = true; out.dia_perfeito = true;
+    out.horas_vida = true; out.arvore_patrimonio = true;
     return out;
   }
   for (const k of ENTITLEMENT_KEYS) out[k] = true;
@@ -4022,6 +4027,8 @@ async function deleteUserCascade(target: UserRow) {
     stmt("DELETE FROM subscription_dismissals WHERE user_id = ?"),
     stmt("DELETE FROM trips WHERE user_id = ?"),
     stmt("DELETE FROM almost_purchases WHERE user_id = ?"),
+    stmt("DELETE FROM perfect_day_items WHERE user_id = ?"),
+    stmt("DELETE FROM work_profiles WHERE user_id = ?"),
     stmt("DELETE FROM time_capsules WHERE user_id = ?"),
     stmt(`DELETE FROM duo_challenge_entries WHERE user_id = ?
           OR challenge_id IN (SELECT id FROM duo_challenges
@@ -6717,13 +6724,8 @@ export const actions: Record<string, Handler> = {
         }
       }
 
-      let modoSalario: {
-        salaryCents: number; salaryDate: string;
-        contasCents: number; guardarCents: number; livreCents: number;
-        avgMonthlyExpenseCents: number;
-      } | null = null;
-      if (entitlements.modo_salario) {
-        const salary = await queryOne(
+      const salary = (entitlements.modo_salario || entitlements.horas_vida)
+        ? await queryOne(
           `SELECT t.amount_cents, t.date FROM transactions t
            JOIN categories c ON c.id = t.category_id
            WHERE t.user_id = ? AND t.type = 'receita' AND t.status = 'pago'
@@ -6739,7 +6741,13 @@ export const actions: Record<string, Handler> = {
            ORDER BY amount_cents DESC, date DESC LIMIT 1`,
           [user.id, addDaysKey(today, -62), today],
           (r) => ({ amountCents: num(r.amount_cents), date: String(r.date) }),
-        );
+        ) : null;
+      let modoSalario: {
+        salaryCents: number; salaryDate: string;
+        contasCents: number; guardarCents: number; livreCents: number;
+        avgMonthlyExpenseCents: number;
+      } | null = null;
+      if (entitlements.modo_salario) {
         if (salary) {
           const avgMonthlyExpenseCents = Math.round(
             totalExpense90 / (observedDays / 30));
@@ -6760,8 +6768,118 @@ export const actions: Record<string, Handler> = {
         }
       }
 
+      /* Preço em horas de vida: renda/jornada salvas pela pessoa ou
+         sugeridas (último salário; senão média mensal de receitas
+         dos últimos 90 dias). Jornada padrão 176h/mês (44h/semana
+         em 4 semanas) até a pessoa ajustar. */
+      let horasVida: {
+        monthlyIncomeCents: number | null;
+        incomeSource: "salvo" | "salario" | "receitas" | null;
+        hoursPerMonth: number; hourlyCents: number | null;
+        monthExpenseCents: number; monthHours: number | null;
+        recentExpenses: { description: string; amountCents: number;
+                          date: string; hours: number | null }[];
+      } | null = null;
+      if (entitlements.horas_vida) {
+        const profile = await queryOne(
+          `SELECT monthly_income_cents, hours_per_month
+           FROM work_profiles WHERE user_id = ?`,
+          [user.id],
+          (r) => ({ income: numOrNull(r.monthly_income_cents),
+                    hours: num(r.hours_per_month) }),
+        );
+        let monthlyIncomeCents = profile?.income ?? null;
+        let incomeSource: "salvo" | "salario" | "receitas" | null =
+          monthlyIncomeCents ? "salvo" : null;
+        if (!monthlyIncomeCents && salary) {
+          monthlyIncomeCents = salary.amountCents;
+          incomeSource = "salario";
+        }
+        if (!monthlyIncomeCents) {
+          const incomeRow = await queryOne(
+            `SELECT COALESCE(SUM(amount_cents), 0) AS total
+             FROM transactions WHERE user_id = ? AND type = 'receita'
+               AND status = 'pago' AND date >= ? AND date <= ?`,
+            [user.id, since90, today], (r) => num(r.total),
+          );
+          const avg = Math.round((incomeRow ?? 0) / (observedDays / 30));
+          if (avg > 0) { monthlyIncomeCents = avg; incomeSource = "receitas"; }
+        }
+        const hoursPerMonth = Math.min(744, Math.max(1, profile?.hours || 176));
+        const hourlyCents = monthlyIncomeCents
+          ? monthlyIncomeCents / hoursPerMonth : null;
+        const monthStart = `${today.slice(0, 7)}-01`;
+        const monthExpenseCents = expenseRows
+          .filter((r) => r.date >= monthStart)
+          .reduce((s, r) => s + r.amountCents, 0);
+        horasVida = {
+          monthlyIncomeCents, incomeSource, hoursPerMonth,
+          hourlyCents: hourlyCents ? Math.round(hourlyCents) : null,
+          monthExpenseCents,
+          monthHours: hourlyCents
+            ? Math.round((monthExpenseCents / hourlyCents) * 10) / 10 : null,
+          recentExpenses: [...expenseRows].reverse().slice(0, 8).map((r) => ({
+            description: r.description.trim() || r.categoryName,
+            amountCents: r.amountCents, date: r.date,
+            hours: hourlyCents
+              ? Math.round((r.amountCents / hourlyCents) * 100) / 100 : null,
+          })),
+        };
+      }
+
+      /* Árvore do patrimônio: total contado uma vez (saldo do
+         painel), galho por caixinha e saúde pelo resultado do mês
+         e pelo crescimento em 30 dias. Só cálculo, sem tabela. */
+      let arvore: {
+        totalCents: number; caixinhasCents: number; availableCents: number;
+        monthNetCents: number; growth30Cents: number;
+        health: "florindo" | "saudavel" | "murcha" | "seca";
+        caixinhas: { id: number; name: string; netCents: number;
+                     goalCents: number | null }[];
+      } | null = null;
+      if (entitlements.arvore_patrimonio) {
+        const monthStart = `${today.slice(0, 7)}-01`;
+        const [caixinhaRows, monthRow, balance30Row] = await Promise.all([
+          query(
+            `SELECT id, name, net_cents, goal_cents FROM caixinhas
+             WHERE user_id = ? ORDER BY net_cents DESC, id ASC LIMIT 50`,
+            [user.id],
+            (r) => ({ id: num(r.id), name: String(r.name),
+                      netCents: num(r.net_cents),
+                      goalCents: numOrNull(r.goal_cents) }),
+          ),
+          queryOne(
+            `SELECT COALESCE(SUM(CASE WHEN type = 'receita' THEN amount_cents
+                                      ELSE -amount_cents END), 0) AS net
+             FROM transactions WHERE user_id = ? AND status = 'pago'
+               AND date >= ? AND date <= ?`,
+            [user.id, monthStart, today], (r) => num(r.net),
+          ),
+          queryOne(
+            `SELECT COALESCE(SUM(CASE WHEN type = 'receita' THEN amount_cents
+                                      ELSE -amount_cents END), 0) AS balance
+             FROM transactions WHERE user_id = ? AND status = 'pago'
+               AND date <= ?`,
+            [user.id, addDaysKey(today, -30)], (r) => num(r.balance),
+          ),
+        ]);
+        const caixinhasCents = caixinhaRows.reduce((s, c) => s + c.netCents, 0);
+        const monthNetCents = monthRow ?? 0;
+        const growth30Cents = balanceCents - (balance30Row ?? 0);
+        const health = balanceCents <= 0 ? "seca"
+          : monthNetCents > 0 && growth30Cents > 0 ? "florindo"
+          : monthNetCents >= 0 || growth30Cents >= 0 ? "saudavel"
+          : "murcha";
+        arvore = {
+          totalCents: balanceCents, caixinhasCents,
+          availableCents: balanceCents - caixinhasCents,
+          monthNetCents, growth30Cents, health,
+          caixinhas: caixinhaRows,
+        };
+      }
+
       return { termometro, vazamentos, previsaoFatura, modoSalario,
-               balanceCents };
+               horasVida, arvore, balanceCents };
     },
   ),
 
@@ -7129,6 +7247,32 @@ export const actions: Record<string, Handler> = {
         linkKind: "duo", linkId: args.id,
       });
       return { ok: true, id: args.id, status: "cancelado" };
+    },
+  ),
+
+  workProfileSave: defineAction(
+    z.object({
+      token: tokenField,
+      monthlyIncomeCents: z.number().int().positive("Informe sua renda mensal.")
+        .max(MAX_CENTS, "Valor alto demais.").nullable(),
+      hoursPerMonth: z.number().int()
+        .min(1, "Informe quantas horas você trabalha por mês.")
+        .max(744, "Horas demais para um mês."),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      await assertEntitlement(user, "horas_vida");
+      await exec(
+        `INSERT INTO work_profiles
+           (user_id, monthly_income_cents, hours_per_month, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           monthly_income_cents = excluded.monthly_income_cents,
+           hours_per_month = excluded.hours_per_month,
+           updated_at = excluded.updated_at`,
+        [user.id, args.monthlyIncomeCents, args.hoursPerMonth, Date.now()],
+      );
+      return { ok: true };
     },
   ),
 

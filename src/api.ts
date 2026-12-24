@@ -28,7 +28,8 @@ export type EntitlementKey =
   | "gastos_publicos" | "dividir_conta" | "assinaturas"
   | "simulador" | "viagem" | "importar_foto" | "importar_extrato"
   | "termometro" | "cofre_quase" | "previsao_fatura" | "vazamentos"
-  | "desafio_dois" | "capsula_tempo" | "modo_salario" | "dia_perfeito";
+  | "desafio_dois" | "capsula_tempo" | "modo_salario" | "dia_perfeito"
+  | "horas_vida" | "arvore_patrimonio";
 
 /** Item do catálogo de recursos (rótulo/descrição vindos do servidor). */
 export type EntitlementCatalogItem = {
@@ -222,6 +223,23 @@ export type InsightsOut = {
     salaryCents: number; salaryDate: string; contasCents: number;
     guardarCents: number; livreCents: number;
     avgMonthlyExpenseCents: number;
+  } | null;
+  horasVida: {
+    monthlyIncomeCents: number | null;
+    incomeSource: "salvo" | "salario" | "receitas" | null;
+    hoursPerMonth: number;
+    hourlyCents: number | null;
+    monthExpenseCents: number;
+    monthHours: number | null;
+    recentExpenses: { description: string; amountCents: number;
+                      date: string; hours: number | null }[];
+  } | null;
+  arvore: {
+    totalCents: number; caixinhasCents: number; availableCents: number;
+    monthNetCents: number; growth30Cents: number;
+    health: "florindo" | "saudavel" | "murcha" | "seca";
+    caixinhas: { id: number; name: string; netCents: number;
+                 goalCents: number | null }[];
   } | null;
 };
 export type AlmostOut = {
@@ -1106,6 +1124,11 @@ export interface Actions {
   perfectDayList: {
     args: { token: string };
     result: { items: PerfectDayItemOut[]; totalCents: number };
+  };
+  workProfileSave: {
+    args: { token: string; monthlyIncomeCents: number | null;
+            hoursPerMonth: number };
+    result: { ok: boolean };
   };
   perfectDaySave: {
     args: { token: string;

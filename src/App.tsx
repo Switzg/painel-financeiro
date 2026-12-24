@@ -3450,7 +3450,7 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
           </button>
           <button type="button" onClick={() => onFeature("insights")} className={item}>
             <Sparkles size={18} className="shrink-0 text-[var(--brand)]" />
-            <span>Novidades para você<span className={hint}>Termômetro de liberdade, cofre do quase comprei, previsão de fatura, vazamentos, desafio a dois, cápsula do tempo, modo salário e dia perfeito</span></span>
+            <span>Novidades para você<span className={hint}>Termômetro de liberdade, cofre do quase comprei, previsão de fatura, vazamentos, desafio a dois, cápsula do tempo, modo salário, dia perfeito, preço em horas de vida e árvore do patrimônio</span></span>
           </button>
           <button type="button" onClick={() => onFeature("trips")} className={item}>
             <Plane size={18} className="shrink-0 text-[var(--brand)]" />
@@ -6171,6 +6171,8 @@ const ENTITLEMENT_LABELS: { key: EntitlementKey; label: string }[] = [
   { key: "capsula_tempo", label: "Cápsula do tempo" },
   { key: "modo_salario", label: "Modo salário" },
   { key: "dia_perfeito", label: "Dia perfeito" },
+  { key: "horas_vida", label: "Preço em horas de vida" },
+  { key: "arvore_patrimonio", label: "Árvore do patrimônio" },
 ];
 const emptyEntitlements = (): Record<EntitlementKey, boolean> =>
   Object.fromEntries(ENTITLEMENT_LABELS.map((e) => [e.key, false])) as Record<EntitlementKey, boolean>;
