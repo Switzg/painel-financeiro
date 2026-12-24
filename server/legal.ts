@@ -8,7 +8,7 @@
  * texto foi apresentado. Este arquivo é puro (sem dependências)
  * para poder ser importado tanto pelo servidor quanto pela página. */
 
-export const PRIVACY_POLICY_VERSION = "1.12";
+export const PRIVACY_POLICY_VERSION = "1.13";
 export const COOKIES_POLICY_VERSION = "1.3";
 export const LEGAL_EFFECTIVE_DATE = "23 de dezembro de 2026";
 export const PRIVACY_EFFECTIVE_DATE = LEGAL_EFFECTIVE_DATE;
@@ -31,6 +31,7 @@ export const LEGAL_CHANGELOG: LegalChange[] = [
     privacyVersion: PRIVACY_POLICY_VERSION,
     cookiesVersion: COOKIES_POLICY_VERSION,
     summary: [
+      "Novos recursos guardam dados novos na sua conta: cofre do quase comprei (o que você desistiu de comprar e quanto custava), cápsula do tempo (sua previsão e a nota, escondidas até a data de revelar), desafio a dois (convite pelo @ — a outra pessoa vê seu nome, @, título e meta; aportes de cada lado ficam visíveis para os dois) e dia perfeito (itens e custos do seu dia ideal). Termômetro de liberdade, previsão de fatura, mapa de vazamentos e modo salário são só cálculos sobre os lançamentos que você já tem, sem coleta nova.",
       "Cupom de 100%: ao ativar um plano com cupom de 100%, fica registrado o resgate na sua conta (qual cupom, qual plano e quando), porque cada conta só pode resgatar o mesmo cupom uma vez. Cupom de 100% agora precisa estar vinculado a um plano específico pelo administrador.",
       "Dividir conta sem spam: para evitar enxurrada de pedidos e notificações entre as mesmas duas contas, o site conta os pedidos de divisão recentes entre o par (últimas 24 horas) e limita novos pedidos/cancelamentos repetidos nesse período. É só uma contagem a partir dos pedidos que já existem; nenhum dado novo é coletado.",
       "Máscara dos gastos públicos mais forte: com os valores mascarados, o visitante também não recebe descrições dos lançamentos, nomes de categorias, caixinhas e cartões nem percentuais de progresso — continuam visíveis apenas datas, tipo (receita/despesa), situação (pago/pendente), forma de pagamento e contagens.",

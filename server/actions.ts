@@ -2735,6 +2735,11 @@ const ENTITLEMENT_KEYS = [
   "exportacao", "relatorios", "caixinhas", "faturas", "gastos_publicos",
   "dividir_conta", "assinaturas", "simulador", "viagem", "importar_foto",
   "importar_extrato",
+  // Schema v26: termômetro de liberdade, cofre do "quase comprei",
+  // previsão de fatura, mapa de vazamentos, desafio a dois,
+  // cápsula do tempo e modo salário.
+  "termometro", "cofre_quase", "previsao_fatura", "vazamentos",
+  "desafio_dois", "capsula_tempo", "modo_salario", "dia_perfeito",
 ] as const;
 type EntitlementKey = (typeof ENTITLEMENT_KEYS)[number];
 type Entitlements = Record<EntitlementKey, boolean>;
@@ -2750,6 +2755,14 @@ const ENTITLEMENT_CATALOG: { key: EntitlementKey; label: string; description: st
   { key: "viagem", label: "Modo viagem", description: "Orçamento da viagem com os gastos vinculados e o que resta." },
   { key: "importar_foto", label: "Importar por foto (trava de tela)", description: "Fotografar um comprovante/extrato e revisar os lançamentos lidos no aparelho. A leitura (OCR) acontece no aparelho e a foto não é enviada: é uma trava de tela do aplicativo, não uma trava no servidor." },
   { key: "importar_extrato", label: "Importar extrato", description: "Importar fatura/extrato em arquivo com conciliação dos lançamentos." },
+  { key: "termometro", label: "Termômetro de liberdade", description: "Quantos dias você viveria sem salário com o que tem guardado." },
+  { key: "cofre_quase", label: "Cofre do quase comprei", description: "Registrar compras que você desistiu e ver quanto economizou." },
+  { key: "previsao_fatura", label: "Previsão de fatura", description: "Estimativa de como a fatura atual deve fechar, pelo seu ritmo de gasto." },
+  { key: "vazamentos", label: "Mapa de vazamentos", description: "Gastos pequenos repetidos que somam muito no mês." },
+  { key: "desafio_dois", label: "Desafio a dois", description: "Meta de economia compartilhada com outra pessoa pelo @." },
+  { key: "capsula_tempo", label: "Cápsula do tempo", description: "Previsão guardada que só é revelada na data escolhida." },
+  { key: "modo_salario", label: "Modo salário", description: "Sugestão de divisão do salário quando ele cai, pelo seu histórico." },
+  { key: "dia_perfeito", label: "Dia perfeito", description: "Montar seu dia ideal item a item e ver quanto ele custa." },
 ];
 const entitlementLabel = (key: EntitlementKey): string =>
   ENTITLEMENT_CATALOG.find((c) => c.key === key)?.label ?? key;
@@ -2760,6 +2773,8 @@ function defaultEntitlementsForPrice(priceCents: number): Entitlements {
   ) as Entitlements;
   if (priceCents <= 0) {
     out.simulador = true; out.importar_extrato = true; out.dividir_conta = true;
+    out.termometro = true; out.cofre_quase = true; out.vazamentos = true;
+    out.capsula_tempo = true; out.modo_salario = true; out.dia_perfeito = true;
     return out;
   }
   for (const k of ENTITLEMENT_KEYS) out[k] = true;
@@ -2767,8 +2782,9 @@ function defaultEntitlementsForPrice(priceCents: number): Entitlements {
   return out;
 }
 /** JSON guardado -> objeto completo. Vazio/inválido = padrão pelo
-    preço; chave ausente num JSON válido vale false (o admin desligou
-    ou o plano é anterior a um recurso novo). */
+    preço; chave ausente num JSON válido é recurso novo posterior ao
+    plano e vale o padrão pelo preço (o admin desligar grava a chave
+    explicitamente como false, então desligado continua desligado). */
 function parseEntitlements(raw: unknown, priceCents: number): Entitlements {
   if (typeof raw !== "string" || !raw.trim()) {
     return defaultEntitlementsForPrice(priceCents);
@@ -2778,8 +2794,11 @@ function parseEntitlements(raw: unknown, priceCents: number): Entitlements {
     if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
       return defaultEntitlementsForPrice(priceCents);
     }
+    const defaults = defaultEntitlementsForPrice(priceCents);
     const out = Object.fromEntries(
-      ENTITLEMENT_KEYS.map((k) => [k, obj[k] === true]),
+      ENTITLEMENT_KEYS.map((k) => [
+        k, k in obj ? obj[k] === true : defaults[k],
+      ]),
     ) as Entitlements;
     return out;
   } catch { return defaultEntitlementsForPrice(priceCents); }
@@ -4002,6 +4021,12 @@ async function deleteUserCascade(target: UserRow) {
     stmt("DELETE FROM split_requests WHERE creator_id = ? OR target_id = ?", [id, id]),
     stmt("DELETE FROM subscription_dismissals WHERE user_id = ?"),
     stmt("DELETE FROM trips WHERE user_id = ?"),
+    stmt("DELETE FROM almost_purchases WHERE user_id = ?"),
+    stmt("DELETE FROM time_capsules WHERE user_id = ?"),
+    stmt(`DELETE FROM duo_challenge_entries WHERE user_id = ?
+          OR challenge_id IN (SELECT id FROM duo_challenges
+                              WHERE creator_id = ? OR partner_id = ?)`, [id, id]),
+    stmt("DELETE FROM duo_challenges WHERE creator_id = ? OR partner_id = ?", [id]),
     stmt("UPDATE subscription_payments SET recorded_by = NULL WHERE recorded_by = ?"),
     stmt("DELETE FROM follows WHERE follower_id = ? OR followed_id = ?", [id, id]),
     stmt("DELETE FROM reports WHERE reporter_id = ? OR reported_user_id = ?", [id, id]),
@@ -6543,6 +6568,610 @@ export const actions: Record<string, Handler> = {
         },
       ]);
       return { ok: true, id: trip.id };
+    },
+  ),
+
+  /* ---------- Novidades (schema v26) ----------
+     Termômetro de liberdade, previsão de fatura, mapa de
+     vazamentos e modo salário são cálculos sobre os lançamentos
+     existentes; cofre do "quase comprei", cápsula do tempo,
+     desafio a dois e dia perfeito têm tabelas próprias. Cada um
+     tem interruptor de plano: criar/usar exige o recurso, ler o
+     que já existe e responder convite nunca é barrado. */
+
+  insightsOverview: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const { entitlements } = await effectiveEntitlements(user);
+      const today = saoPauloDateKey(Date.now());
+      const since90 = addDaysKey(today, -89);
+      const [balanceRow, expenseRows, caixinhaRow] = await Promise.all([
+        queryOne(
+          `SELECT COALESCE(SUM(CASE WHEN type = 'receita' THEN amount_cents
+                                    ELSE -amount_cents END), 0) AS balance,
+                  MIN(date) AS first_date
+           FROM transactions WHERE user_id = ? AND status = 'pago'`,
+          [user.id],
+          (r) => ({ balance: num(r.balance),
+                    firstDate: r.first_date ? String(r.first_date) : null }),
+        ),
+        query(
+          `SELECT t.date, t.amount_cents, t.description, t.payment_method,
+                  t.card_label, t.installment_total, c.name AS category_name
+           FROM transactions t JOIN categories c ON c.id = t.category_id
+           WHERE t.user_id = ? AND t.type = 'despesa' AND t.status = 'pago'
+             AND t.date >= ? AND t.date <= ?
+           ORDER BY t.date ASC, t.id ASC`,
+          [user.id, since90, today],
+          (r) => ({ date: String(r.date), amountCents: num(r.amount_cents),
+                    description: String(r.description ?? ""),
+                    paymentMethod: r.payment_method ? String(r.payment_method) : null,
+                    cardLabel: r.card_label ? String(r.card_label) : null,
+                    installmentTotal: numOrNull(r.installment_total),
+                    categoryName: String(r.category_name) }),
+        ),
+        queryOne(
+          `SELECT COALESCE(SUM(net_cents), 0) AS total FROM caixinhas
+           WHERE user_id = ?`,
+          [user.id], (r) => num(r.total),
+        ),
+      ]);
+      const balanceCents = balanceRow?.balance ?? 0;
+      const totalExpense90 = expenseRows.reduce((s, r) => s + r.amountCents, 0);
+      // Janela real de observação: conta nova não é punida dividindo
+      // por 90 dias que ela nem viveu no painel.
+      const firstDate = balanceRow?.firstDate;
+      const observedDays = firstDate && firstDate > since90
+        ? Math.max(1, diffDaysKey(firstDate, today) + 1) : 90;
+      const avgDailyExpenseCents = Math.round(totalExpense90 / observedDays);
+
+      const termometro = entitlements.termometro ? {
+        balanceCents,
+        caixinhasCents: caixinhaRow ?? 0,
+        avgDailyExpenseCents,
+        observedDays,
+        freedomDays: avgDailyExpenseCents > 0
+          ? Math.floor(Math.max(0, balanceCents) / avgDailyExpenseCents)
+          : null,
+      } : null;
+
+      let vazamentos: { label: string; count: number; avgCents: number;
+                        monthlyCents: number }[] | null = null;
+      if (entitlements.vazamentos) {
+        const groups = new Map<string, { label: string; count: number; total: number }>();
+        for (const r of expenseRows) {
+          if (r.installmentTotal && r.installmentTotal > 1) continue;
+          const key = normalizeText(r.description)
+            .replace(/\d+/g, " ").replace(/\s+/g, " ").trim()
+            || normalizeText(r.categoryName);
+          if (!key) continue;
+          const g = groups.get(key) ?? {
+            label: r.description.trim() || r.categoryName, count: 0, total: 0,
+          };
+          g.count += 1; g.total += r.amountCents;
+          groups.set(key, g);
+        }
+        vazamentos = [...groups.values()]
+          .filter((g) => g.count >= 3 && g.total / g.count <= 15_000)
+          .map((g) => ({
+            label: g.label, count: g.count,
+            avgCents: Math.round(g.total / g.count),
+            monthlyCents: Math.round(g.total / (observedDays / 30)),
+          }))
+          .sort((a, b) => b.monthlyCents - a.monthlyCents)
+          .slice(0, 8);
+      }
+
+      let previsaoFatura: {
+        cardId: number; cardName: string; cycleStart: string;
+        cycleEnd: string; dueDate: string; spentCents: number;
+        projectedCents: number; daysElapsed: number; daysTotal: number;
+      }[] | null = null;
+      if (entitlements.previsao_fatura) {
+        const cards = await ownCards(user.id);
+        previsaoFatura = [];
+        for (const card of cards) {
+          const cycle = cardCycle(card.closingDay, card.dueDay, today,
+            card.closingDayNextInvoice);
+          const rows = await query(
+            `SELECT amount_cents, card_label, date FROM transactions
+             WHERE user_id = ? AND type = 'despesa'
+               AND payment_method = 'Cartão de Crédito'
+               AND date >= ? AND date <= ?`,
+            [user.id, cycle.cycleStart, today],
+            (r) => ({ amountCents: num(r.amount_cents),
+                      cardLabel: r.card_label ? String(r.card_label) : null,
+                      date: String(r.date) }),
+          );
+          const mine = rows.filter(
+            (r) => attributeCardId(cards, r.cardLabel) === card.id);
+          const spentCents = mine.reduce((s, r) => s + r.amountCents, 0);
+          const daysTotal = Math.max(1,
+            diffDaysKey(cycle.cycleStart, cycle.cycleEnd) + 1);
+          const daysElapsed = Math.min(daysTotal, Math.max(1,
+            diffDaysKey(cycle.cycleStart, today) + 1));
+          // Parcelas já lançadas no futuro do ciclo entram inteiras;
+          // o ritmo projeta só o gasto à vista restante.
+          const futureRows = await query(
+            `SELECT amount_cents, card_label FROM transactions
+             WHERE user_id = ? AND type = 'despesa'
+               AND payment_method = 'Cartão de Crédito'
+               AND date > ? AND date <= ?`,
+            [user.id, today, cycle.cycleEnd],
+            (r) => ({ amountCents: num(r.amount_cents),
+                      cardLabel: r.card_label ? String(r.card_label) : null }),
+          );
+          const knownFutureCents = futureRows
+            .filter((r) => attributeCardId(cards, r.cardLabel) === card.id)
+            .reduce((s, r) => s + r.amountCents, 0);
+          const projectedCents = Math.round(
+            spentCents * (daysTotal / daysElapsed)) + knownFutureCents;
+          previsaoFatura.push({
+            cardId: card.id, cardName: card.name,
+            cycleStart: cycle.cycleStart, cycleEnd: cycle.cycleEnd,
+            dueDate: cycle.dueDate, spentCents,
+            projectedCents: Math.max(spentCents + knownFutureCents, projectedCents),
+            daysElapsed, daysTotal,
+          });
+        }
+      }
+
+      let modoSalario: {
+        salaryCents: number; salaryDate: string;
+        contasCents: number; guardarCents: number; livreCents: number;
+        avgMonthlyExpenseCents: number;
+      } | null = null;
+      if (entitlements.modo_salario) {
+        const salary = await queryOne(
+          `SELECT t.amount_cents, t.date FROM transactions t
+           JOIN categories c ON c.id = t.category_id
+           WHERE t.user_id = ? AND t.type = 'receita' AND t.status = 'pago'
+             AND t.date >= ? AND t.date <= ?
+             AND lower(c.name) LIKE '%sal%'
+           ORDER BY t.date DESC, t.id DESC LIMIT 1`,
+          [user.id, addDaysKey(today, -62), today],
+          (r) => ({ amountCents: num(r.amount_cents), date: String(r.date) }),
+        ) ?? await queryOne(
+          `SELECT amount_cents, date FROM transactions
+           WHERE user_id = ? AND type = 'receita' AND status = 'pago'
+             AND date >= ? AND date <= ?
+           ORDER BY amount_cents DESC, date DESC LIMIT 1`,
+          [user.id, addDaysKey(today, -62), today],
+          (r) => ({ amountCents: num(r.amount_cents), date: String(r.date) }),
+        );
+        if (salary) {
+          const avgMonthlyExpenseCents = Math.round(
+            totalExpense90 / (observedDays / 30));
+          // Contas = gasto médio mensal (teto: 70% do salário);
+          // guardar = 20% do que sobra; livre = o resto. Ajustável
+          // na tela — é sugestão, não regra.
+          const contasCents = Math.min(avgMonthlyExpenseCents,
+            Math.round(salary.amountCents * 0.7));
+          const guardarCents = Math.round(
+            Math.max(0, salary.amountCents - contasCents) * 0.2);
+          modoSalario = {
+            salaryCents: salary.amountCents, salaryDate: salary.date,
+            contasCents, guardarCents,
+            livreCents: Math.max(0,
+              salary.amountCents - contasCents - guardarCents),
+            avgMonthlyExpenseCents,
+          };
+        }
+      }
+
+      return { termometro, vazamentos, previsaoFatura, modoSalario,
+               balanceCents };
+    },
+  ),
+
+  almostList: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const items = await query(
+        `SELECT id, description, amount_cents, created_at
+         FROM almost_purchases WHERE user_id = ?
+         ORDER BY created_at DESC, id DESC LIMIT 200`,
+        [user.id],
+        (r) => ({ id: num(r.id), description: String(r.description),
+                  amountCents: num(r.amount_cents),
+                  createdAt: new Date(num(r.created_at)).toISOString() }),
+      );
+      const today = saoPauloDateKey(Date.now());
+      const monthStart = `${today.slice(0, 7)}-01`;
+      const monthTotalCents = items
+        .filter((i) => saoPauloDateKey(Date.parse(i.createdAt)) >= monthStart)
+        .reduce((s, i) => s + i.amountCents, 0);
+      return { items, totalCents: items.reduce((s, i) => s + i.amountCents, 0),
+               monthTotalCents };
+    },
+  ),
+
+  almostCreate: defineAction(
+    z.object({
+      token: tokenField,
+      description: z.string().trim().min(1, "O que você quase comprou?").max(140),
+      amountCents: amountField("Informe quanto custava."),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      await assertEntitlement(user, "cofre_quase");
+      const total = await count(
+        "SELECT count(*) AS n FROM almost_purchases WHERE user_id = ?",
+        [user.id],
+      );
+      if (total >= 1000) throw new Error("Cofre cheio: apague registros antigos para adicionar novos.");
+      const inserted = await queryOne(
+        `INSERT INTO almost_purchases (user_id, description, amount_cents, created_at)
+         VALUES (?, ?, ?, ?) RETURNING id`,
+        [user.id, args.description, args.amountCents, Date.now()],
+        (r) => num(r.id),
+      );
+      return { ok: true, id: inserted ?? 0 };
+    },
+  ),
+
+  almostDelete: defineAction(
+    z.object({ token: tokenField, id: z.number().int().positive() }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const rows = await query(
+        "DELETE FROM almost_purchases WHERE id = ? AND user_id = ? RETURNING id",
+        [args.id, user.id], (r) => num(r.id),
+      );
+      if (rows.length === 0) throw new Error("Registro não encontrado.");
+      return { ok: true, id: args.id };
+    },
+  ),
+
+  capsuleList: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const today = saoPauloDateKey(Date.now());
+      const [rows, balanceRow] = await Promise.all([
+        query(
+          `SELECT id, prediction_cents, note, reveal_date, created_at
+           FROM time_capsules WHERE user_id = ?
+           ORDER BY reveal_date ASC, id ASC LIMIT 100`,
+          [user.id],
+          (r) => ({ id: num(r.id), predictionCents: num(r.prediction_cents),
+                    note: r.note ? String(r.note) : null,
+                    revealDate: String(r.reveal_date),
+                    createdAt: new Date(num(r.created_at)).toISOString() }),
+        ),
+        queryOne(
+          `SELECT COALESCE(SUM(CASE WHEN type = 'receita' THEN amount_cents
+                                    ELSE -amount_cents END), 0) AS balance
+           FROM transactions WHERE user_id = ? AND status = 'pago'`,
+          [user.id], (r) => num(r.balance),
+        ),
+      ]);
+      const balanceCents = balanceRow ?? 0;
+      return {
+        balanceCents,
+        capsules: rows.map((c) => {
+          const revealed = c.revealDate <= today;
+          // Antes da data, nem o valor nem a nota saem do servidor:
+          // a graça é não poder espiar (nem pela API).
+          return revealed
+            ? { ...c, revealed: true, balanceCents,
+                diffCents: balanceCents - c.predictionCents }
+            : { id: c.id, revealDate: c.revealDate, createdAt: c.createdAt,
+                revealed: false, predictionCents: null, note: null,
+                balanceCents: null, diffCents: null };
+        }),
+      };
+    },
+  ),
+
+  capsuleCreate: defineAction(
+    z.object({
+      token: tokenField,
+      predictionCents: z.number().int().min(0, "Informe sua previsão.")
+        .max(MAX_CENTS, "Valor alto demais."),
+      note: z.string().trim().max(280).nullable().optional(),
+      revealDate: dateField,
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      await assertEntitlement(user, "capsula_tempo");
+      const today = saoPauloDateKey(Date.now());
+      if (args.revealDate <= today) {
+        throw new Error("Escolha uma data futura para revelar a cápsula.");
+      }
+      const total = await count(
+        "SELECT count(*) AS n FROM time_capsules WHERE user_id = ?",
+        [user.id],
+      );
+      if (total >= 50) throw new Error("Você já tem 50 cápsulas. Apague alguma para criar outra.");
+      const inserted = await queryOne(
+        `INSERT INTO time_capsules
+           (user_id, prediction_cents, note, reveal_date, created_at)
+         VALUES (?, ?, ?, ?, ?) RETURNING id`,
+        [user.id, args.predictionCents, args.note?.trim() || null,
+         args.revealDate, Date.now()],
+        (r) => num(r.id),
+      );
+      return { ok: true, id: inserted ?? 0 };
+    },
+  ),
+
+  capsuleDelete: defineAction(
+    z.object({ token: tokenField, id: z.number().int().positive() }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const rows = await query(
+        "DELETE FROM time_capsules WHERE id = ? AND user_id = ? RETURNING id",
+        [args.id, user.id], (r) => num(r.id),
+      );
+      if (rows.length === 0) throw new Error("Cápsula não encontrada.");
+      return { ok: true, id: args.id };
+    },
+  ),
+
+  duoCreate: defineAction(
+    z.object({
+      token: tokenField,
+      username: z.string().trim().min(1, "Informe o @ da outra pessoa.").max(32),
+      title: z.string().trim().min(1, "Dê um nome ao desafio.").max(120),
+      targetCents: amountField("Informe a meta do desafio."),
+      deadline: dateField.nullable().optional(),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      await assertEntitlement(user, "desafio_dois");
+      const pending = await count(
+        `SELECT count(*) AS n FROM duo_challenges
+         WHERE creator_id = ? AND status = 'pendente'`,
+        [user.id],
+      );
+      if (pending >= 10) {
+        throw new Error("Você já tem 10 desafios aguardando resposta.");
+      }
+      const generic = "Não encontramos uma conta com esse @ para o desafio. Confira o @ e tente de novo.";
+      const target = await queryOne(
+        "SELECT * FROM users WHERE lower(username) = ?",
+        [normalizeUsername(args.username)], toUserRow,
+      );
+      if (!target || target.suspended || target.id === user.id) {
+        throw new Error(generic);
+      }
+      const pairToday = await count(
+        `SELECT count(*) AS n FROM duo_challenges
+         WHERE creator_id = ? AND partner_id = ? AND created_at >= ?`,
+        [user.id, target.id, Date.now() - 24 * 60 * 60 * 1000],
+      );
+      if (pairToday >= 5) {
+        throw new Error("Você já convidou essa pessoa várias vezes hoje. Aguarde um pouco.");
+      }
+      const inserted = await queryOne(
+        `INSERT INTO duo_challenges
+           (creator_id, partner_id, title, target_cents, deadline,
+            status, created_at)
+         VALUES (?, ?, ?, ?, ?, 'pendente', ?) RETURNING id`,
+        [user.id, target.id, args.title, args.targetCents,
+         args.deadline ?? null, Date.now()],
+        (r) => num(r.id),
+      );
+      const id = inserted ?? 0;
+      await notifyUser(target.id, {
+        type: "duo_challenge", title: "Desafio a dois",
+        message: `${atHandle(user.username, user.name)} te convidou para o desafio `
+          + `"${args.title}" — meta de ${formatBRL(args.targetCents)} juntos.`,
+        linkKind: "duo", linkId: id,
+      });
+      return { ok: true, id, status: "pendente" };
+    },
+  ),
+
+  duoList: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const rows = await query(
+        `SELECT d.*, cu.name AS creator_name, cu.username AS creator_username,
+                pu.name AS partner_name, pu.username AS partner_username
+         FROM duo_challenges d
+         JOIN users cu ON cu.id = d.creator_id
+         JOIN users pu ON pu.id = d.partner_id
+         WHERE d.creator_id = ? OR d.partner_id = ?
+         ORDER BY d.created_at DESC, d.id DESC LIMIT 100`,
+        [user.id, user.id],
+        (r) => ({
+          id: num(r.id), creatorId: num(r.creator_id),
+          partnerId: num(r.partner_id), title: String(r.title),
+          targetCents: num(r.target_cents),
+          deadline: r.deadline ? String(r.deadline) : null,
+          status: String(r.status),
+          creatorName: String(r.creator_name),
+          creatorUsername: r.creator_username ? String(r.creator_username) : null,
+          partnerName: String(r.partner_name),
+          partnerUsername: r.partner_username ? String(r.partner_username) : null,
+          createdAt: new Date(num(r.created_at)).toISOString(),
+        }),
+      );
+      const entries = rows.length === 0 ? [] : await query(
+        `SELECT challenge_id, user_id, COALESCE(SUM(amount_cents), 0) AS total
+         FROM duo_challenge_entries
+         WHERE challenge_id IN (${rows.map(() => "?").join(",")})
+         GROUP BY challenge_id, user_id`,
+        rows.map((r) => r.id),
+        (r) => ({ challengeId: num(r.challenge_id), userId: num(r.user_id),
+                  total: num(r.total) }),
+      );
+      return {
+        challenges: rows.map((d) => {
+          const mine = entries.find(
+            (e) => e.challengeId === d.id && e.userId === user.id)?.total ?? 0;
+          const theirs = entries.find(
+            (e) => e.challengeId === d.id && e.userId !== user.id)?.total ?? 0;
+          const totalCents = mine + theirs;
+          return {
+            ...d,
+            role: d.creatorId === user.id ? "creator" : "partner",
+            otherName: d.creatorId === user.id ? d.partnerName : d.creatorName,
+            otherUsername: d.creatorId === user.id
+              ? d.partnerUsername : d.creatorUsername,
+            myCents: mine, otherCents: theirs, totalCents,
+            progressPercent: d.targetCents > 0
+              ? Math.min(100, Math.round((totalCents / d.targetCents) * 100))
+              : 0,
+            done: totalCents >= d.targetCents,
+          };
+        }),
+      };
+    },
+  ),
+
+  duoRespond: defineAction(
+    z.object({
+      token: tokenField,
+      id: z.number().int().positive(),
+      accept: z.boolean(),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const status = args.accept ? "aceito" : "recusado";
+      const rows = await query(
+        `UPDATE duo_challenges SET status = ?, responded_at = ?
+         WHERE id = ? AND partner_id = ? AND status = 'pendente'
+         RETURNING creator_id, title`,
+        [status, Date.now(), args.id, user.id],
+        (r) => ({ creatorId: num(r.creator_id), title: String(r.title) }),
+      );
+      const row = rows[0];
+      if (!row) throw new Error("Convite não encontrado ou já respondido.");
+      await notifyUser(row.creatorId, {
+        type: "duo_response",
+        title: args.accept ? "Desafio aceito" : "Desafio recusado",
+        message: args.accept
+          ? `${atHandle(user.username, user.name)} aceitou o desafio "${row.title}". Bora guardar juntos!`
+          : `${atHandle(user.username, user.name)} recusou o desafio "${row.title}".`,
+        linkKind: "duo", linkId: args.id,
+      });
+      return { ok: true, id: args.id, status };
+    },
+  ),
+
+  duoContribute: defineAction(
+    z.object({
+      token: tokenField,
+      id: z.number().int().positive(),
+      amountCents: amountField("Informe quanto você guardou."),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      // Aportar não tem trava: quem foi convidado participa mesmo
+      // sem o plano (só criar o desafio exige o recurso).
+      const challenge = await queryOne(
+        `SELECT creator_id, partner_id, title, target_cents, status
+         FROM duo_challenges WHERE id = ?`,
+        [args.id],
+        (r) => ({ creatorId: num(r.creator_id), partnerId: num(r.partner_id),
+                  title: String(r.title), targetCents: num(r.target_cents),
+                  status: String(r.status) }),
+      );
+      if (!challenge
+          || (challenge.creatorId !== user.id && challenge.partnerId !== user.id)
+          || challenge.status !== "aceito") {
+        throw new Error("Desafio não encontrado ou ainda não aceito.");
+      }
+      const totalEntries = await count(
+        "SELECT count(*) AS n FROM duo_challenge_entries WHERE challenge_id = ?",
+        [args.id],
+      );
+      if (totalEntries >= 2000) throw new Error("Desafio com aportes demais.");
+      await exec(
+        `INSERT INTO duo_challenge_entries
+           (challenge_id, user_id, amount_cents, created_at)
+         VALUES (?, ?, ?, ?)`,
+        [args.id, user.id, args.amountCents, Date.now()],
+      );
+      const otherId = challenge.creatorId === user.id
+        ? challenge.partnerId : challenge.creatorId;
+      const totalRow = await queryOne(
+        `SELECT COALESCE(SUM(amount_cents), 0) AS total
+         FROM duo_challenge_entries WHERE challenge_id = ?`,
+        [args.id], (r) => num(r.total),
+      );
+      const totalCents = totalRow ?? 0;
+      await notifyUser(otherId, {
+        type: "duo_contribution", title: "Desafio a dois",
+        message: totalCents >= challenge.targetCents
+          ? `Meta batida no desafio "${challenge.title}"! Vocês juntaram ${formatBRL(totalCents)}.`
+          : `${atHandle(user.username, user.name)} guardou ${formatBRL(args.amountCents)} `
+            + `no desafio "${challenge.title}" (${formatBRL(totalCents)} de ${formatBRL(challenge.targetCents)}).`,
+        linkKind: "duo", linkId: args.id,
+      });
+      return { ok: true, id: args.id, totalCents,
+               done: totalCents >= challenge.targetCents };
+    },
+  ),
+
+  duoCancel: defineAction(
+    z.object({ token: tokenField, id: z.number().int().positive() }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const rows = await query(
+        `UPDATE duo_challenges SET status = 'cancelado', responded_at = ?
+         WHERE id = ? AND creator_id = ? AND status = 'pendente'
+         RETURNING partner_id, title`,
+        [Date.now(), args.id, user.id],
+        (r) => ({ partnerId: num(r.partner_id), title: String(r.title) }),
+      );
+      const row = rows[0];
+      if (!row) throw new Error("Convite não encontrado ou já respondido.");
+      await notifyUser(row.partnerId, {
+        type: "duo_cancelled", title: "Desafio cancelado",
+        message: `${atHandle(user.username, user.name)} cancelou o convite do desafio "${row.title}".`,
+        linkKind: "duo", linkId: args.id,
+      });
+      return { ok: true, id: args.id, status: "cancelado" };
+    },
+  ),
+
+  perfectDayList: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const items = await query(
+        `SELECT id, label, amount_cents FROM perfect_day_items
+         WHERE user_id = ? ORDER BY sort ASC, id ASC LIMIT 100`,
+        [user.id],
+        (r) => ({ id: num(r.id), label: String(r.label),
+                  amountCents: num(r.amount_cents) }),
+      );
+      return { items,
+               totalCents: items.reduce((s, i) => s + i.amountCents, 0) };
+    },
+  ),
+
+  perfectDaySave: defineAction(
+    z.object({
+      token: tokenField,
+      items: z.array(z.object({
+        label: z.string().trim().min(1, "Nomeie cada item do dia.").max(80),
+        amountCents: amountField("Informe o custo de cada item."),
+      })).max(30, "Máximo de 30 itens no dia perfeito."),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      await assertEntitlement(user, "dia_perfeito");
+      const now = Date.now();
+      await batchExec([
+        { sql: "DELETE FROM perfect_day_items WHERE user_id = ?",
+          args: [user.id] },
+        ...args.items.map((item, i) => ({
+          sql: `INSERT INTO perfect_day_items
+                  (user_id, label, amount_cents, sort, created_at)
+                VALUES (?, ?, ?, ?, ?)`,
+          args: [user.id, item.label, item.amountCents, i, now],
+        })),
+      ]);
+      return { ok: true,
+               totalCents: args.items.reduce((s, i) => s + i.amountCents, 0) };
     },
   ),
 
