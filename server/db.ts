@@ -714,6 +714,16 @@ const SCHEMA_STATEMENTS = [
     created_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_perfect_day_user ON perfect_day_items(user_id, sort, id)`,
+  // Preço em horas de vida (schema v27): renda mensal e jornada que
+  // a pessoa informa para converter preço em horas de trabalho.
+  // Sem registro, o servidor sugere a renda pelo salário/receitas.
+  // Árvore do patrimônio é só cálculo/visual sobre saldo e caixinhas.
+  `CREATE TABLE IF NOT EXISTS work_profiles (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id),
+    monthly_income_cents INTEGER,
+    hours_per_month INTEGER NOT NULL DEFAULT 176,
+    updated_at INTEGER NOT NULL
+  )`,
 ];
 
 // Colunas acrescentadas depois da primeira versão: em bancos que já
@@ -838,6 +848,7 @@ const ENTITLEMENTS_FREE_JSON = JSON.stringify({
   termometro: true, cofre_quase: true, previsao_fatura: false,
   vazamentos: true, desafio_dois: false, capsula_tempo: true,
   modo_salario: true, dia_perfeito: true,
+  horas_vida: true, arvore_patrimonio: true,
 });
 const ENTITLEMENTS_MID_JSON = JSON.stringify({
   exportacao: true, relatorios: true, caixinhas: true, faturas: true,
@@ -847,6 +858,7 @@ const ENTITLEMENTS_MID_JSON = JSON.stringify({
   termometro: true, cofre_quase: true, previsao_fatura: true,
   vazamentos: true, desafio_dois: true, capsula_tempo: true,
   modo_salario: true, dia_perfeito: true,
+  horas_vida: true, arvore_patrimonio: true,
 });
 const ENTITLEMENTS_ALL_JSON = JSON.stringify({
   exportacao: true, relatorios: true, caixinhas: true, faturas: true,
@@ -856,6 +868,7 @@ const ENTITLEMENTS_ALL_JSON = JSON.stringify({
   termometro: true, cofre_quase: true, previsao_fatura: true,
   vazamentos: true, desafio_dois: true, capsula_tempo: true,
   modo_salario: true, dia_perfeito: true,
+  horas_vida: true, arvore_patrimonio: true,
 });
 
 /** Migra a configuração antiga de fatura única (card_configs) para a
@@ -1127,7 +1140,7 @@ async function finishSchemaSetup() {
 // maior parte do atraso ao abrir o painel. Com o marcador, a instância
 // fria faz 1 consulta e segue. Ao mudar o schema, suba a versão do
 // marcador para a preparação completa rodar de novo uma vez.
-const SCHEMA_MARKER = "schema_ready_v26";
+const SCHEMA_MARKER = "schema_ready_v27";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {

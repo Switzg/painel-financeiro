@@ -8,9 +8,9 @@
  * texto foi apresentado. Este arquivo é puro (sem dependências)
  * para poder ser importado tanto pelo servidor quanto pela página. */
 
-export const PRIVACY_POLICY_VERSION = "1.13";
+export const PRIVACY_POLICY_VERSION = "1.14";
 export const COOKIES_POLICY_VERSION = "1.3";
-export const LEGAL_EFFECTIVE_DATE = "23 de dezembro de 2026";
+export const LEGAL_EFFECTIVE_DATE = "24 de dezembro de 2026";
 export const PRIVACY_EFFECTIVE_DATE = LEGAL_EFFECTIVE_DATE;
 /* Cookies não mudou na revisão de 23/12/2026: versão e data próprias. */
 export const COOKIES_EFFECTIVE_DATE = "22 de dezembro de 2026";
@@ -31,6 +31,15 @@ export const LEGAL_CHANGELOG: LegalChange[] = [
     privacyVersion: PRIVACY_POLICY_VERSION,
     cookiesVersion: COOKIES_POLICY_VERSION,
     summary: [
+      "Preço em horas de vida: se você informar sua renda mensal e quantas horas trabalha por mês, esses dois valores ficam guardados na sua conta para converter preços e compras em horas de trabalho. Sem informar, o cálculo sugere a renda pelo seu último salário ou pela média das receitas — só cálculo sobre lançamentos que você já tem. Árvore do patrimônio é só uma visualização do saldo e das caixinhas, sem coleta nova.",
+      "A Política de Cookies não mudou (segue na versão 1.3): nenhum cookie ou armazenamento novo no seu aparelho.",
+    ],
+  },
+  {
+    date: "23 de dezembro de 2026",
+    privacyVersion: "1.13",
+    cookiesVersion: COOKIES_POLICY_VERSION,
+    summary: [
       "Novos recursos guardam dados novos na sua conta: cofre do quase comprei (o que você desistiu de comprar e quanto custava), cápsula do tempo (sua previsão e a nota, escondidas até a data de revelar), desafio a dois (convite pelo @ — a outra pessoa vê seu nome, @, título e meta; aportes de cada lado ficam visíveis para os dois) e dia perfeito (itens e custos do seu dia ideal). Termômetro de liberdade, previsão de fatura, mapa de vazamentos e modo salário são só cálculos sobre os lançamentos que você já tem, sem coleta nova.",
       "Cupom de 100%: ao ativar um plano com cupom de 100%, fica registrado o resgate na sua conta (qual cupom, qual plano e quando), porque cada conta só pode resgatar o mesmo cupom uma vez. Cupom de 100% agora precisa estar vinculado a um plano específico pelo administrador.",
       "Dividir conta sem spam: para evitar enxurrada de pedidos e notificações entre as mesmas duas contas, o site conta os pedidos de divisão recentes entre o par (últimas 24 horas) e limita novos pedidos/cancelamentos repetidos nesse período. É só uma contagem a partir dos pedidos que já existem; nenhum dado novo é coletado.",
@@ -39,8 +48,8 @@ export const LEGAL_CHANGELOG: LegalChange[] = [
     ],
   },
   {
-    date: LEGAL_EFFECTIVE_DATE,
-    privacyVersion: PRIVACY_POLICY_VERSION,
+    date: "23 de dezembro de 2026",
+    privacyVersion: "1.13",
     cookiesVersion: COOKIES_POLICY_VERSION,
     summary: [
       "Suspensão de conta com motivo e prazo: se o administrador suspender uma conta, ficam guardados o motivo informado, a data da suspensão e o prazo (temporário, em dias, ou permanente). O motivo e o prazo aparecem para a própria pessoa ao tentar entrar; suspensão temporária termina sozinha no fim do prazo e reativar apaga motivo e prazo guardados.",
