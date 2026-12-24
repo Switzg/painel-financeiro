@@ -107,10 +107,18 @@ export function parseQuickEntry(
       : yy;
     const candidate = `${year}-${String(Number(dateMatch[2])).padStart(2, "0")}-${String(Number(dateMatch[1])).padStart(2, "0")}`;
     const dt = new Date(`${candidate}T12:00:00Z`);
-    if (!Number.isNaN(dt.getTime()) && dt.getUTCDate() === Number(dateMatch[1])) {
+    // Corta SEMPRE o trecho de data, mesmo inválida (31/02,
+    // 29/02/2027): senão os números dela viram o valor do
+    // lançamento. Data inválida só não preenche o campo.
+    cutMatch(dateMatch);
+    if (!Number.isNaN(dt.getTime())
+      && dt.getUTCFullYear() === year
+      && dt.getUTCMonth() === Number(dateMatch[2]) - 1
+      && dt.getUTCDate() === Number(dateMatch[1])) {
       date = candidate;
-      cutMatch(dateMatch);
       detected.push("data");
+    } else {
+      detected.push("data inválida ignorada");
     }
   } else if (/\bontem\b/.test(restNorm)) {
     date = shiftDay(-1);
@@ -264,6 +272,9 @@ export function parseQuickEntry(
 
   /* ---------- descrição restante ---------- */
   let description = rest
+    // "vence/vencimento" é a deixa da data, não parte da descrição
+    // ("boleto 150 vence 10/12" -> descrição "boleto").
+    .replace(/\b(vence|vencimento|vencer)(\s+(em|dia))?\b/gi, " ")
     .replace(/\b(aporte|aportar|resgate|resgatei|resgatar|paguei|comprei|recebi)\b/gi, " ")
     .replace(/\s+/g, " ")
     .trim()

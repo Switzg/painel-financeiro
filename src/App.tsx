@@ -55,7 +55,7 @@ export const FIELDS = {
     name: { maxLength: 80 },
     username: { maxLength: 32 },
     email: { maxLength: 160 },
-    password: { minLength: 8, maxLength: 200 },
+    password: { minLength: 10, maxLength: 200 },
   },
   login: {
     email: { maxLength: 160 },
@@ -284,6 +284,12 @@ try { hideValuesFlag = localStorage.getItem("pf-hide-values") === "1"; } catch {
 /* Máscara da visão pública (opção do admin): visitante vê ••• mesmo
    com o olho aberto. O servidor já manda os valores zerados. */
 let publicMaskFlag = false;
+/** Sincroniza a máscara pública fora do render (efeitos). */
+export function setPublicMaskFlag(value: boolean): boolean {
+  if (publicMaskFlag === value) return false;
+  publicMaskFlag = value;
+  return true;
+}
 const PrivacyContext = createContext<{ hidden: boolean; toggle: () => void }>({
   hidden: false, toggle: () => undefined,
 });
@@ -335,9 +341,16 @@ function dueLabel(date: string) {
   if (diff === -1) return "venceu ontem";
   return `venceu há ${-diff} dias`;
 }
+/** Busca sem acento nem maiúscula: "cartao" acha "Cartão". */
+export const normalizeSearch = (v: string): string =>
+  v.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 function parseAmountToCents(raw: string): number | null {
   const s = raw.trim().replace(/[R$\s]/g, "");
   if (!s) return null;
+  // Só valor comum: "1e3" e "0x10" não viram R$ 1.000/R$ 16.
+  if (!/^\d{1,3}(\.\d{3})*(,\d{1,2})?$|^\d+(,\d{1,2})?$|^\d+\.\d{1,2}$/.test(s)) {
+    return null;
+  }
   // "1.000" sem vírgula é milhar (R$ 1.000), não R$ 1 — mesmo critério
   // do lançamento rápido. "45.9"/"45.90" seguem decimal com ponto.
   const normalized = s.includes(",")
@@ -863,16 +876,25 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
   });
 
   const data = dash.data;
-  publicMaskFlag = Boolean(data?.maskedValues);
+  // Máscara pública sincronizada em efeito (nunca durante o render):
+  // o servidor já manda valores zerados/omitidos, então o primeiro
+  // quadro não vaza nada; o efeito liga o ••• e força re-render.
+  const maskedNow = Boolean(data?.maskedValues);
+  const [, setMaskTick] = useState(0);
+  useEffect(() => {
+    if (setPublicMaskFlag(maskedNow)) setMaskTick((t) => t + 1);
+  }, [maskedNow]);
+  useEffect(() => () => { setPublicMaskFlag(false); }, []);
   const filteredTx = useMemo(() => {
     if (!data) return [];
-    const q = search.trim().toLowerCase();
+    const q = normalizeSearch(search.trim());
     const list = data.transactions.filter((t) =>
       (typeFilter === "todos" || t.type === typeFilter) &&
       (statusFilter === "todos" || t.status === statusFilter) &&
       (categoryFilter === 0 || t.categoryId === categoryFilter) &&
-      (!q || t.description.toLowerCase().includes(q) || t.categoryName.toLowerCase().includes(q)
-        || paymentLabel(t).toLowerCase().includes(q)),
+      (!q || normalizeSearch(t.description).includes(q)
+        || normalizeSearch(t.categoryName).includes(q)
+        || normalizeSearch(paymentLabel(t)).includes(q)),
     );
     if (sort === "maior") return [...list].sort((a, b) => b.amountCents - a.amountCents);
     if (sort === "menor") return [...list].sort((a, b) => a.amountCents - b.amountCents);
@@ -1353,7 +1375,8 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
       )}
       {reportOpen && (
         <Suspense fallback={null}>
-          <ReportDialog month={month} onClose={() => setReportOpen(false)} />
+          <ReportDialog month={month} publicUserId={publicUserId}
+            onClose={() => setReportOpen(false)} />
         </Suspense>
       )}
       {ticketsOpen && user && (
@@ -3112,6 +3135,7 @@ function CategoriesPanel({ categories, onChanged, showNotice }: {
   const [type, setType] = useState<TxType>("despesa");
   const [color, setColor] = useState(CORES[1] ?? "#D97706");
   const [error, setError] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState<Category | null>(null);
 
   const add = useMutation({
     mutationFn: () => api.addCategory({ token, type, name: name.trim(), color }),
@@ -3120,7 +3144,7 @@ function CategoriesPanel({ categories, onChanged, showNotice }: {
   });
   const remove = useMutation({
     mutationFn: (id: number) => api.deleteCategory({ token, id }),
-    onSuccess: () => { onChanged(); showNotice("Categoria excluída."); },
+    onSuccess: () => { setConfirmDelete(null); onChanged(); showNotice("Categoria excluída."); },
     onError: (e) => showNotice(e instanceof Error ? e.message : "Não foi possível excluir."),
   });
 
@@ -3161,7 +3185,7 @@ function CategoriesPanel({ categories, onChanged, showNotice }: {
             <div className="mt-1.5 flex flex-wrap gap-2">
               {CORES.map((c) => (
                 <button key={c} type="button" aria-label={`Cor ${c}`} aria-pressed={color === c} onClick={() => setColor(c)}
-                  className={`h-8 min-h-0 w-8 rounded-full ${color === c ? "ring-2 ring-[var(--text)] ring-offset-2 ring-offset-[var(--surface-alt)]" : ""}`}
+                  className={`grid h-11 min-h-11 w-11 place-items-center rounded-full ${color === c ? "ring-2 ring-[var(--text)] ring-offset-2 ring-offset-[var(--surface-alt)]" : ""}`}
                   style={{ background: c }} />
               ))}
             </div>
@@ -3185,9 +3209,9 @@ function CategoriesPanel({ categories, onChanged, showNotice }: {
                 {c.name}
                 {!c.isDefault && (
                   <button type="button" aria-label={`Excluir categoria ${c.name}`}
-                    onClick={() => { if (!user) { requireLogin(); return; } remove.mutate(c.id); }}
-                    className="grid h-6 min-h-0 w-6 place-items-center rounded-full text-[var(--dim)] hover:text-[var(--expense)]">
-                    <X size={12} />
+                    onClick={() => { if (!user) { requireLogin(); return; } setConfirmDelete(c); }}
+                    className="grid h-10 min-h-10 w-10 place-items-center rounded-full text-[var(--dim)] hover:text-[var(--expense)]">
+                    <X size={14} />
                   </button>
                 )}
               </li>
@@ -3196,6 +3220,26 @@ function CategoriesPanel({ categories, onChanged, showNotice }: {
         </div>
       ))}
       </div>
+      {confirmDelete && (
+        <Modal title="Excluir categoria" onClose={() => setConfirmDelete(null)}>
+          <p className="text-sm">
+            Excluir a categoria <strong>{confirmDelete.name}</strong>?
+            Se ela tiver lançamentos, o servidor não deixa excluir —
+            mova ou exclua os lançamentos antes.
+          </p>
+          <div className="mt-5 flex gap-2">
+            <button type="button" onClick={() => setConfirmDelete(null)}
+              className="flex-1 rounded-full border border-[var(--border)] px-4 py-3 text-sm font-bold">
+              Cancelar
+            </button>
+            <button type="button" disabled={remove.isPending}
+              onClick={() => remove.mutate(confirmDelete.id)}
+              className="flex-1 rounded-full bg-[var(--expense)] px-4 py-3 text-sm font-extrabold text-[var(--on-expense)] disabled:opacity-50">
+              {remove.isPending ? "Excluindo…" : "Excluir categoria"}
+            </button>
+          </div>
+        </Modal>
+      )}
     </section>
   );
 }
@@ -3758,8 +3802,19 @@ function TransactionForm({ month, categories, editing, initial = null, suggestio
   const amountCents = parseAmountToCents(amount);
   const installmentsNum = /^\d{1,2}$/.test(installments.trim())
     ? Number(installments) : NaN;
-  const perInstallment = parcelado && amountCents !== null
-    && installmentsNum >= 2 ? Math.round(amountCents / installmentsNum) : null;
+  // Distribuição real das parcelas (igual ao servidor): o resto de
+  // centavos vai nas primeiras — 100/3 é 33,34 + 33,33 + 33,33,
+  // não "3x de 33,33" (que somaria 99,99).
+  const installmentLabel = parcelado && amountCents !== null
+    && installmentsNum >= 2
+    ? (() => {
+        const base = Math.floor(amountCents / installmentsNum);
+        const remainder = amountCents - base * installmentsNum;
+        return remainder === 0
+          ? `${installmentsNum}x de ${fmt(base)}`
+          : `${remainder}x de ${fmt(base + 1)} + ${installmentsNum - remainder}x de ${fmt(base)}`;
+      })()
+    : null;
 
   const save = useMutation({
     mutationFn: async (cents: number) => {
@@ -3953,7 +4008,7 @@ function TransactionForm({ month, categories, editing, initial = null, suggestio
                     className="num w-20 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-2 text-base font-semibold outline-none focus:border-[var(--brand)]" />
                 </label>
                 <p className="num text-sm font-semibold text-[var(--dim)]">
-                  {perInstallment !== null ? `${installmentsNum}x de ${fmt(perInstallment)}` : "informe o valor total e as parcelas"}
+                  {installmentLabel ?? "informe o valor total e as parcelas"}
                 </p>
               </div>
             )}
@@ -3964,8 +4019,11 @@ function TransactionForm({ month, categories, editing, initial = null, suggestio
               <span className="text-sm">
                 <span className="inline-flex items-center gap-1.5 font-black"><Repeat size={15} /> Recorrente todo mês</span>
                 <span className="block text-xs text-[var(--dim)]">
-                  Cria o mesmo lançamento nos próximos 12 meses (aluguel, salário, assinaturas…).
-                  Os meses seguintes ficam pendentes até você baixar.
+                  Cria o mesmo lançamento nos próximos 12 meses (aluguel, salário, assinaturas…)
+                  e continua renovando sozinho ao abrir o painel, sempre com
+                  cerca de 12 meses à frente. Os meses seguintes ficam
+                  pendentes até você baixar. Para encerrar, exclua um
+                  lançamento escolhendo "este e os próximos".
                 </span>
               </span>
             </label>
@@ -4520,6 +4578,9 @@ function LoginModal({ canRegister, onAuthed, onClose }: {
 export function parseMoneyAllowZero(raw: string): number | null {
   const s = raw.trim().replace(/[R$\s]/g, "");
   if (!s) return null;
+  if (!/^\d{1,3}(\.\d{3})*(,\d{1,2})?$|^\d+(,\d{1,2})?$|^\d+\.\d{1,2}$/.test(s)) {
+    return null;
+  }
   const normalized = s.includes(",") ? s.replace(/\./g, "").replace(",", ".") : s;
   const value = Number(normalized);
   if (!Number.isFinite(value) || value < 0) return null;
@@ -6092,9 +6153,9 @@ const ENTITLEMENT_LABELS: { key: EntitlementKey; label: string }[] = [
   { key: "gastos_publicos", label: "Gastos públicos" },
   { key: "dividir_conta", label: "Dividir conta" },
   { key: "assinaturas", label: "Assinaturas detectadas" },
-  { key: "simulador", label: "Simulador de economia" },
+  { key: "simulador", label: "Simulador de economia (trava de tela)" },
   { key: "viagem", label: "Modo viagem" },
-  { key: "importar_foto", label: "Importar por foto" },
+  { key: "importar_foto", label: "Importar por foto (trava de tela)" },
   { key: "importar_extrato", label: "Importar extrato/planilha" },
 ];
 const emptyEntitlements = (): Record<EntitlementKey, boolean> =>
@@ -6173,6 +6234,9 @@ function CommerceSections({ showNotice, sub }: { showNotice: (m: string) => void
       const percent = Number(couponPercent);
       if (!Number.isInteger(percent) || percent < 1 || percent > 100) {
         throw new Error("Desconto entre 1% e 100%.");
+      }
+      if (percent >= 100 && !couponPlanId) {
+        throw new Error("Cupom de 100% precisa estar vinculado a um plano específico. Escolha o plano que ele ativa.");
       }
       return api.adminCouponSave({
         token, id: couponId, code: couponCode.trim(), percent,
@@ -6341,7 +6405,13 @@ function CommerceSections({ showNotice, sub }: { showNotice: (m: string) => void
                 </label>
               ))}
             </div>
-            <p className="mt-1.5 text-xs font-semibold text-[var(--dim)]">Desmarcado bloqueia o recurso no servidor para quem está neste plano. Admin sempre tem tudo.</p>
+            <p className="mt-1.5 text-xs font-semibold text-[var(--dim)]">
+              Desmarcado bloqueia o recurso para quem está neste plano.
+              Quase todos têm trava no servidor; as exceções honestas são
+              Simulador e Importar por foto: o cálculo e a leitura da foto
+              (OCR) acontecem no aparelho da pessoa, então ali a trava é só
+              de tela do aplicativo, não do servidor. Admin sempre tem tudo.
+            </p>
           </fieldset>
           <label className="flex cursor-pointer items-center gap-2 text-sm font-black">
             <input type="checkbox" checked={planActive}
@@ -6375,6 +6445,9 @@ function CommerceSections({ showNotice, sub }: { showNotice: (m: string) => void
         </div>
         <p className="mt-1 text-sm text-[var(--dim)]">
           Código com % de desconto, plano de aplicação, limite de usos e validade.
+          Cupom de 100% ativa o plano de verdade por 30 dias: ele precisa
+          estar vinculado a um plano específico (não vale "todos os planos")
+          e cada conta só resgata o mesmo cupom uma vez.
         </p>
         <ul className="mt-3 divide-y divide-[var(--border)]">
           {coupons.map((c) => (
@@ -7687,7 +7760,7 @@ function AccountSettingsModal({ onClose, showNotice }: {
                   : "Valores visíveis para visitantes"}
                 <span className="block text-xs font-semibold text-[var(--dim)]">
                   {publicExpensesMask
-                    ? "Visitante vê •••; descrições e categorias continuam visíveis."
+                    ? "Visitante vê ••• e não recebe descrições nem nomes de categorias, caixinhas e cartões. Continuam visíveis só datas, tipo (receita/despesa), situação (pago/pendente), forma de pagamento e contagens."
                     : "Visitante vê os valores dos lançamentos e saldos."}
                 </span>
               </span>
@@ -7733,153 +7806,6 @@ function AccountSettingsModal({ onClose, showNotice }: {
   );
 }
 
-/* Meu plano: plano atual, resgate de licença VIP e teste de cupom. */
-function MyPlanModal({ onClose, showNotice }: {
-  onClose: () => void; showNotice: (m: string) => void;
-}) {
-  const { token } = useAuth();
-  const queryClient = useQueryClient();
-  const [licenseCode, setLicenseCode] = useState("");
-  const [couponCode, setCouponCode] = useState("");
-  const [couponPlanId, setCouponPlanId] = useState<number | 0>(0);
-  const [couponResult, setCouponResult] = useState("");
-  const [error, setError] = useState("");
-  const my = useQuery({
-    queryKey: ["my-plan"],
-    queryFn: () => api.myPlan({ token }),
-  });
-  const redeem = useMutation({
-    mutationFn: () => api.licenseRedeem({ token, code: licenseCode.trim() }),
-    onSuccess: (r) => {
-      setError(""); setLicenseCode("");
-      queryClient.invalidateQueries({ queryKey: ["my-plan"] });
-      queryClient.invalidateQueries({ queryKey: ["auth"] });
-      showNotice(
-        `Plano ${r.planName} ativado${r.planExpiresAt
-          ? ` até ${new Date(r.planExpiresAt).toLocaleDateString("pt-BR")}`
-          : " (vitalício)"}.`,
-      );
-    },
-    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível resgatar."),
-  });
-  const validateCoupon = useMutation({
-    mutationFn: () => api.couponValidate({
-      token, code: couponCode.trim(), planId: couponPlanId || null,
-    }),
-    onSuccess: (r) => {
-      setError("");
-      setCouponResult(
-        r.discountedPriceCents !== null && r.priceCents !== null
-          ? `Cupom ${r.code}: −${r.percent}% no plano ${r.planName ?? ""} — de ${fmt(r.priceCents)} por ${fmt(r.discountedPriceCents)}.`
-          : `Cupom ${r.code} válido: −${r.percent}%${r.planName ? ` no plano ${r.planName}` : ""}.`,
-      );
-    },
-    onError: (e) => {
-      setCouponResult("");
-      setError(e instanceof Error ? e.message : "Cupom inválido.");
-    },
-  });
-  const d = my.data;
-  const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--brand)]";
-  const labelCls = "block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]";
-  return (
-    <Modal title="Meu plano" onClose={onClose} wide>
-      {my.isPending && <p className="py-6 text-center text-sm text-[var(--dim)]">Carregando seu plano…</p>}
-      {d && (
-        <div className="space-y-5">
-          <div className="rounded-2xl bg-[var(--surface-alt)] p-4">
-            <p className="flex flex-wrap items-center gap-2 text-sm font-black">
-              <Crown size={16} className="text-[var(--brand)]" />
-              {d.plan ? `Plano ${d.plan.name}` : "Sem plano ativo"}
-              <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${d.subscriptionStatus === "paga" ? "bg-[var(--brand-soft)] text-[var(--brand)]" : d.subscriptionStatus === "atrasada" ? "bg-[var(--expense)] text-[var(--on-expense)]" : "bg-[var(--surface)] text-[var(--dim)]"}`}>
-                assinatura {SUBSCRIPTION_LABELS[d.subscriptionStatus].toLowerCase()}
-              </span>
-            </p>
-            <p className="mt-1 text-sm font-semibold text-[var(--dim)]">
-              {d.plan
-                ? d.planExpiresAt
-                  ? d.planExpired
-                    ? `Venceu em ${new Date(d.planExpiresAt).toLocaleDateString("pt-BR")}. Resgate uma nova licença para renovar.`
-                    : `Válido até ${new Date(d.planExpiresAt).toLocaleDateString("pt-BR")}.`
-                  : "Licença vitalícia, sem vencimento."
-                : "Resgate uma licença VIP abaixo para ativar um plano."}
-            </p>
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {d.plans.map((pl) => (
-              <article key={pl.id}
-                className={`rounded-2xl border p-4 ${d.plan?.id === pl.id ? "border-[var(--brand)] bg-[var(--brand-soft)]" : "border-[var(--border)]"}`}>
-                <p className="text-sm font-black">{pl.name}</p>
-                <p className="num mt-1 text-xl font-black tracking-tight">
-                  {pl.priceCents === 0 ? "Grátis" : fmt(pl.priceCents)}
-                  {pl.priceCents > 0 && <span className="text-xs font-bold text-[var(--dim)]">/mês</span>}
-                </p>
-                <ul className="mt-2 space-y-1 text-xs font-semibold text-[var(--dim)]">
-                  {pl.features.map((f) => (
-                    <li key={f} className="flex gap-1.5">
-                      <Check size={13} className="mt-0.5 shrink-0 text-[var(--brand)]" />{f}
-                    </li>
-                  ))}
-                </ul>
-              </article>
-            ))}
-          </div>
-
-          {error && <p role="alert" className="rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
-
-          <form onSubmit={(e) => { e.preventDefault(); if (licenseCode.trim()) redeem.mutate(); }}
-            className="flex flex-wrap items-end gap-2">
-            <label className={`${labelCls} min-w-0 flex-1 basis-56`}>
-              Resgatar licença VIP
-              <input aria-label="Código da licença" value={licenseCode} maxLength={60}
-                onChange={(e) => setLicenseCode(e.target.value.toUpperCase())}
-                placeholder="PF-XXXX-XXXX-XXXX"
-                className={`${inputCls} font-mono uppercase`} />
-            </label>
-            <button type="submit" disabled={redeem.isPending || !licenseCode.trim()}
-              className="rounded-full bg-[var(--accent)] px-5 py-2.5 text-sm font-black text-[var(--on-accent)] disabled:opacity-60">
-              {redeem.isPending ? "Ativando…" : "Ativar plano"}
-            </button>
-          </form>
-
-          <form onSubmit={(e) => { e.preventDefault(); if (couponCode.trim()) validateCoupon.mutate(); }}
-            className="flex flex-wrap items-end gap-2">
-            <label className={`${labelCls} min-w-0 flex-1 basis-40`}>
-              Testar cupom de desconto
-              <input aria-label="Código do cupom" value={couponCode} maxLength={40}
-                onChange={(e) => setCouponCode(e.target.value.toUpperCase())}
-                placeholder="BEMVINDO20"
-                className={`${inputCls} font-mono uppercase`} />
-            </label>
-            <label className={`${labelCls} basis-40`}>
-              Plano
-              <Dropdown ariaLabel="Plano do cupom" value={couponPlanId}
-                onChange={(v) => setCouponPlanId(Number(v))}
-                className={inputCls}
-                options={[{ value: "0", label: "Qualquer" },
-                  ...d.plans.map((pl) => ({ value: String(pl.id), label: pl.name }))]} />
-            </label>
-            <button type="submit" disabled={validateCoupon.isPending || !couponCode.trim()}
-              className="rounded-full border border-[var(--border)] px-5 py-2.5 text-sm font-extrabold hover:border-[var(--brand)] disabled:opacity-60">
-              {validateCoupon.isPending ? "Conferindo…" : "Conferir cupom"}
-            </button>
-          </form>
-          {couponResult && (
-            <p role="status" className="rounded-lg bg-[var(--brand-soft)] px-3 py-2.5 text-sm font-bold text-[var(--brand)]">
-              {couponResult}
-            </p>
-          )}
-        </div>
-      )}
-    </Modal>
-  );
-}
-
-/* Configurações do site (estilo veja, adaptado): nome, descrição,
-   mensagem de manutenção, aviso de suporte e limite de tickets
-   abertos por conta. Persistido no servidor e aplicado na tela de
-   entrada, na manutenção e nas regras de ticket. */
 function SiteSettingsSection({ site, showNotice }: {
   site: SiteSettingsOut; showNotice: (m: string) => void;
 }) {
@@ -8158,6 +8084,7 @@ function safeHttpUrl(raw: string | null | undefined): string | null {
   if (!withScheme) return null;
   try {
     const u = new URL(withScheme);
+    if (u.username || u.password) return null;
     return u.protocol === "http:" || u.protocol === "https:" ? u.href : null;
   } catch { return null; }
 }
@@ -8615,12 +8542,38 @@ const socialKeyAlias = (k: string) =>
    lista [{network, url}] — só links http/https seguros sobrevivem. */
 function socialEntries(value: SocialLinksValue): { key: string; label: string; url: string }[] {
   const out: { key: string; label: string; url: string }[] = [];
+  const SOCIAL_HOSTS: Record<string, string[]> = {
+    instagram: ["instagram.com", "www.instagram.com"],
+    youtube: ["youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"],
+    discord: ["discord.com", "www.discord.com", "discord.gg"],
+    whatsapp: ["wa.me", "api.whatsapp.com", "whatsapp.com", "www.whatsapp.com"],
+  };
   const push = (rawKey: string, rawUrl: string | null | undefined) => {
     const key = socialKeyAlias(rawKey.trim());
     const raw = (rawUrl ?? "").trim();
-    /* E-mail de contato vira mailto: (validado); o resto só http/https. */
-    const url = key === "contactEmail" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw)
-      ? `mailto:${raw}` : safeHttpUrl(rawUrl);
+    if (!raw) return;
+    /* Handle puro vira link canônico do domínio certo; URL precisa
+       ser do domínio da rede e sem usuário/senha embutido. */
+    let url: string | null = null;
+    if (key === "contactEmail" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw)) {
+      url = `mailto:${raw}`;
+    } else if (key === "instagram" && /^@?[A-Za-z0-9._]{1,30}$/.test(raw)) {
+      url = `https://instagram.com/${raw.replace(/^@/, "")}`;
+    } else if (key === "whatsapp" && /^[+0-9 ()-]+$/.test(raw)) {
+      const digits = raw.replace(/\D/g, "");
+      url = digits.length >= 10 && digits.length <= 15
+        ? `https://wa.me/${digits}` : null;
+    } else if (key === "youtube" && /^@[A-Za-z0-9._-]{3,50}$/.test(raw)) {
+      url = `https://youtube.com/${raw}`;
+    } else {
+      url = safeHttpUrl(raw);
+      const hosts = SOCIAL_HOSTS[key];
+      if (url && hosts) {
+        try {
+          if (!hosts.includes(new URL(url).hostname.toLowerCase())) url = null;
+        } catch { url = null; }
+      }
+    }
     if (!url) return;
     const known = SOCIAL_FIELDS.find((f) => f.key === key);
     out.push({ key, label: known?.label ?? rawKey.trim() ?? "Link", url });
@@ -8883,6 +8836,7 @@ function BannersStrip() {
   const { token } = useAuth();
   const [index, setIndex] = useState(0);
   const [dismissed, setDismissed] = useState(false);
+  const [paused, setPaused] = useState(false);
   const seenRef = useRef<Set<number>>(new Set());
   const query = useQuery({
     queryKey: ["banners"],
@@ -8903,11 +8857,14 @@ function BannersStrip() {
     void apiX.bannerTrack({ token, id: current.id, kind: "view" }).catch(() => undefined);
   }, [current, dismissed, token]);
   useEffect(() => {
-    if (banners.length < 2 || dismissed) return;
+    // Pausa com mouse sobre ou foco dentro (leitura/teclado) e
+    // respeita quem prefere menos movimento.
+    if (banners.length < 2 || dismissed || paused) return;
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
     const t = window.setInterval(
       () => setIndex((i) => (i + 1) % banners.length), 7000);
     return () => window.clearInterval(t);
-  }, [banners.length, dismissed]);
+  }, [banners.length, dismissed, paused]);
   if (dismissed || !current) return null;
   const href = safeHttpUrl(current.linkUrl);
   const image = safeImageUrl(current.imageUrl);
@@ -8943,7 +8900,10 @@ function BannersStrip() {
     </>
   );
   return (
-    <section aria-label="Destaques" className="relative mb-4 overflow-hidden rounded-3xl shadow-sm">
+    <section aria-label="Destaques" className="relative mb-4 overflow-hidden rounded-3xl shadow-sm"
+      onMouseEnter={() => setPaused(true)} onMouseLeave={() => setPaused(false)}
+      onFocus={() => setPaused(true)}
+      onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setPaused(false); }}>
       {href ? (
         <a href={href} target="_blank" rel="noopener noreferrer" onClick={trackClick}
           className="relative block min-h-24">{content}</a>
@@ -8951,25 +8911,27 @@ function BannersStrip() {
         <div className="relative min-h-24">{content}</div>
       )}
       <button type="button" aria-label="Fechar destaques" onClick={() => setDismissed(true)}
-        className="absolute right-2.5 top-2.5 grid h-9 w-9 place-items-center rounded-full bg-black/35 text-white">
+        className="absolute right-2 top-2 grid h-11 min-h-11 w-11 place-items-center rounded-full bg-black/35 text-white">
         <X size={16} aria-hidden />
       </button>
       {banners.length > 1 && (
         <div className="absolute bottom-2.5 right-3 flex items-center gap-1.5">
           <button type="button" aria-label="Banner anterior"
             onClick={() => setIndex((safeIndex - 1 + banners.length) % banners.length)}
-            className="grid h-8 w-8 place-items-center rounded-full bg-black/35 text-white">
-            <ChevronLeft size={15} aria-hidden />
+            className="grid h-11 min-h-11 w-11 place-items-center rounded-full bg-black/35 text-white">
+            <ChevronLeft size={16} aria-hidden />
           </button>
           {banners.map((b, i) => (
             <button key={b.id} type="button" aria-label={`Ir para o banner ${i + 1}`}
               aria-pressed={i === safeIndex} onClick={() => setIndex(i)}
-              className={`h-2 min-h-0 rounded-full transition-all ${i === safeIndex ? "w-5 bg-[#e8a317]" : "w-2 bg-white/60"}`} />
+              className="grid h-11 min-h-11 w-8 place-items-center rounded-full">
+              <span aria-hidden className={`block h-2 rounded-full transition-all ${i === safeIndex ? "w-5 bg-[#e8a317]" : "w-2 bg-white/60"}`} />
+            </button>
           ))}
           <button type="button" aria-label="Próximo banner"
             onClick={() => setIndex((safeIndex + 1) % banners.length)}
-            className="grid h-8 w-8 place-items-center rounded-full bg-black/35 text-white">
-            <ChevronRight size={15} aria-hidden />
+            className="grid h-11 min-h-11 w-11 place-items-center rounded-full bg-black/35 text-white">
+            <ChevronRight size={16} aria-hidden />
           </button>
         </div>
       )}
@@ -11822,7 +11784,7 @@ function AdminPanel({ section, sub, onSub, showNotice, initialTicketId = null }:
             {data.publicMaskValues ? "Máscara geral ligada" : "Máscara geral desligada"}
             <span className="block text-xs font-semibold text-[var(--dim)]">
               {data.publicMaskValues
-                ? "Todos os painéis públicos mostram •••, mesmo sem máscara própria."
+                ? "Todos os painéis públicos mostram •••, mesmo sem máscara própria. Com máscara, o visitante também não recebe descrições nem nomes de categorias, caixinhas e cartões — só datas, tipo, situação, forma de pagamento e contagens."
                 : "Vale a máscara de cada conta que deixou os gastos públicos."}
             </span>
           </span>
@@ -11913,8 +11875,30 @@ export function App() {
     if (auth.data?.site?.siteName) document.title = auth.data.site.siteName;
   }, [auth.data?.site?.siteName]);
 
+  // Conta trocou/saiu (detectado ao voltar para a aba ou por outra
+  // aba): apaga todo o cache menos a própria autenticação.
+  const prevAuthUserId = useRef<number | null | undefined>(undefined);
+  useEffect(() => {
+    if (!auth.data) return;
+    const currentId = auth.data.user?.id ?? null;
+    if (prevAuthUserId.current !== undefined
+      && prevAuthUserId.current !== currentId) {
+      queryClient.removeQueries({
+        predicate: (q) => q.queryKey[0] !== "auth",
+      });
+    }
+    prevAuthUserId.current = currentId;
+  }, [auth.data, queryClient]);
+
+  const signalAuthChange = (kind: "login" | "logout") => {
+    try {
+      localStorage.setItem("pf-auth-event", `${kind}:${Date.now()}`);
+    } catch { /* sem storage */ }
+  };
+
   const onAuthed = () => {
     try { localStorage.removeItem(TOKEN_KEY); } catch { /* ok */ }
+    signalAuthChange("login");
     setToken("sessao");
     setLoginOpen(false);
     // Troca de conta: limpa TODO o cache. As chaves não levam o id do
@@ -11930,9 +11914,43 @@ export function App() {
     // correr em paralelo e a resposta do logout apagar o cookie novo.
     try { await api.logout({ token }); } catch { /* sai mesmo assim */ }
     try { localStorage.removeItem(TOKEN_KEY); } catch { /* ok */ }
+    signalAuthChange("logout");
     setToken("");
     queryClient.clear();
   };
+
+  // Outra aba saiu/entrou (ou a sessão expirou): esta aba não pode
+  // continuar mostrando o cache da conta anterior. storage avisa
+  // login/logout de outra aba; visibility confere ao voltar para a
+  // aba; pf-session-expired vem de um 401/sessão expirada da API.
+  useEffect(() => {
+    const dropSessionCache = () => {
+      queryClient.clear();
+      setToken((current) => (current ? "sessao" : current));
+      void queryClient.invalidateQueries({ queryKey: ["auth"] });
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === "pf-auth-event" && e.newValue) dropSessionCache();
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        void queryClient.invalidateQueries({ queryKey: ["auth"] });
+      }
+    };
+    const onExpired = () => {
+      queryClient.clear();
+      setToken("");
+      void queryClient.invalidateQueries({ queryKey: ["auth"] });
+    };
+    window.addEventListener("storage", onStorage);
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("pf-session-expired", onExpired);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("pf-session-expired", onExpired);
+    };
+  }, [queryClient]);
 
   // Migração concluída (servidor gravou o cookie): apaga o token
   // antigo do navegador e passa a usar só o sentinela.
