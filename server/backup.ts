@@ -691,7 +691,7 @@ const BACKUP_TABLES: BackupTable[] = [
     author_id:int? created_at:int updated_at:int`),
   spec("banners", `id:int title:text description:text image_url:text?
     link_url:text? active:int sort:int views:int clicks:int created_at:int
-    updated_at:int suspended:int`),
+    updated_at:int suspended:int ends_on:text?~`),
   spec("reports", `id:int reporter_id:int reported_user_id:int reason:text
     detail:text? status:text assigned_admin_id:int? resolution:text?
     created_at:int updated_at:int`),
@@ -1287,6 +1287,11 @@ function sanitizeRestoredPayload(
   for (const row of tables.banners ?? []) {
     row.link_url = restoreSafeLinkUrl(row.link_url);
     row.image_url = restoreSafeImageUrl(row.image_url);
+    // Data de fim restaurada só vale no formato AAAA-MM-DD real.
+    if (typeof row.ends_on !== "string" ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(row.ends_on)) {
+      row.ends_on = null;
+    }
   }
   const settings = tables.app_settings;
   if (settings) {

@@ -508,6 +508,7 @@ const SCHEMA_STATEMENTS = [
     sort INTEGER NOT NULL DEFAULT 0,
     views INTEGER NOT NULL DEFAULT 0,
     clicks INTEGER NOT NULL DEFAULT 0,
+    ends_on TEXT,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
@@ -781,6 +782,9 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   // pode ficar suspenso (inativo, some para os membros sem excluir).
   { table: "news", column: "suspended", definition: "INTEGER NOT NULL DEFAULT 0" },
   { table: "banners", column: "suspended", definition: "INTEGER NOT NULL DEFAULT 0" },
+  // Data de fim opcional do banner (schema v28): AAAA-MM-DD, dia
+  // inclusivo no fuso de São Paulo; NULL = sem prazo.
+  { table: "banners", column: "ends_on", definition: "TEXT" },
   // Aceite da Política de Privacidade e da de Cookies (schema v14).
   { table: "users", column: "legal_accepted_at", definition: "INTEGER" },
   { table: "users", column: "privacy_policy_version", definition: "TEXT" },
@@ -1079,8 +1083,8 @@ async function finishSchemaSetup() {
           {
             sql: `INSERT INTO banners
                     (title, description, image_url, link_url, active,
-                     sort, views, clicks, created_at, updated_at)
-                  SELECT ?, ?, ?, NULL, 1, 0, 0, 0, ?, ?
+                     sort, views, clicks, ends_on, created_at, updated_at)
+                  SELECT ?, ?, ?, NULL, 1, 0, 0, 0, '2026-12-26', ?, ?
                   WHERE ${notSeeded}`,
             args: [title, m.seedBannerDescription ?? "", hashPath,
               now, now, title, hashPath, m.sha256],
@@ -1090,6 +1094,20 @@ async function finishSchemaSetup() {
            ON CONFLICT(key) DO UPDATE SET value = '1'`,
         ];
       }),
+      // Schema v28: o banner de Natal já semeado em produção ganha
+      // data de fim 26/12/2026 (pedido do Gustavo) — uma única vez.
+      // Só toca o banner semeado ainda sem prazo; se o admin já
+      // excluiu, nada é recriado, e o marcador impede reaplicar se
+      // ele limpar/alterar a data depois no admin.
+      `UPDATE banners SET ends_on = '2026-12-26'
+       WHERE title = 'Feliz Natal' AND ends_on IS NULL
+         AND EXISTS (SELECT 1 FROM app_settings
+                     WHERE key = 'natal_banner_seeded_2026')
+         AND NOT EXISTS (SELECT 1 FROM app_settings
+                         WHERE key = 'natal_banner_end_2026')`,
+      `INSERT INTO app_settings (key, value)
+       VALUES ('natal_banner_end_2026', '1')
+       ON CONFLICT(key) DO UPDATE SET value = '1'`,
     ],
     "write",
   );
@@ -1140,7 +1158,7 @@ async function finishSchemaSetup() {
 // maior parte do atraso ao abrir o painel. Com o marcador, a instância
 // fria faz 1 consulta e segue. Ao mudar o schema, suba a versão do
 // marcador para a preparação completa rodar de novo uma vez.
-const SCHEMA_MARKER = "schema_ready_v27";
+const SCHEMA_MARKER = "schema_ready_v28";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {

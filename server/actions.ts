@@ -3667,6 +3667,7 @@ function bannerOut(r: Record<string, unknown>) {
     linkUrl: r.link_url ? String(r.link_url) : null,
     active: bool(r.active), suspended: bool(r.suspended), sort: num(r.sort),
     views: num(r.views), clicks: num(r.clicks),
+    endsOn: r.ends_on ? String(r.ends_on) : null,
     createdAt: new Date(num(r.created_at)).toISOString(),
     updatedAt: new Date(num(r.updated_at)).toISOString(),
   };
@@ -10536,8 +10537,11 @@ export const actions: Record<string, Handler> = {
     async (args) => {
       await requireUser(args.token);
       const rows = await query(
-        "SELECT * FROM banners WHERE active = 1 AND suspended = 0 ORDER BY sort ASC, id ASC LIMIT 50",
-        [], bannerOut,
+        `SELECT * FROM banners
+         WHERE active = 1 AND suspended = 0
+           AND (ends_on IS NULL OR ends_on >= ?)
+         ORDER BY sort ASC, id ASC LIMIT 50`,
+        [saoPauloDateKey(Date.now())], bannerOut,
       );
       return { banners: rows };
     },
@@ -10551,8 +10555,10 @@ export const actions: Record<string, Handler> = {
     async (args) => {
       const user = await requireUser(args.token);
       const rows = await query(
-        "SELECT id FROM banners WHERE id = ? AND active = 1 AND suspended = 0",
-        [args.id], (r) => num(r.id),
+        `SELECT id FROM banners
+         WHERE id = ? AND active = 1 AND suspended = 0
+           AND (ends_on IS NULL OR ends_on >= ?)`,
+        [args.id, saoPauloDateKey(Date.now())], (r) => num(r.id),
       );
       if (rows.length === 0) throw new Error("Banner não encontrado.");
       const total = await trackEngagement("banner", args.id, user.id, args.kind);
@@ -10582,6 +10588,7 @@ export const actions: Record<string, Handler> = {
       linkUrl: z.string().trim().max(500).nullable().optional(),
       active: z.boolean().default(true),
       sort: z.number().int().min(0).max(9999).optional(),
+      endsOn: dateField.nullable().optional(),
     }),
     async (args, ctx) => {
       const admin = await requireAdmin(args.token);
@@ -10599,10 +10606,11 @@ export const actions: Record<string, Handler> = {
         const rows = await query(
           `UPDATE banners SET title = ?, description = ?, image_url = ?,
                   link_url = ?, active = ?, sort = coalesce(?, sort),
-                  updated_at = ?
+                  ends_on = ?, updated_at = ?
            WHERE id = ? RETURNING id`,
           [args.title, description, imageUrl, linkUrl,
-           args.active ? 1 : 0, args.sort ?? null, now, args.id],
+           args.active ? 1 : 0, args.sort ?? null,
+           args.endsOn ?? null, now, args.id],
           (r) => num(r.id),
         );
         if (rows.length === 0) throw new Error("Banner não encontrado.");
@@ -10615,10 +10623,10 @@ export const actions: Record<string, Handler> = {
       const created = await queryOne(
         `INSERT INTO banners
            (title, description, image_url, link_url, active, sort,
-            views, clicks, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?) RETURNING id`,
+            views, clicks, ends_on, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?) RETURNING id`,
         [args.title, description, imageUrl, linkUrl,
-         args.active ? 1 : 0, sort, now, now],
+         args.active ? 1 : 0, sort, args.endsOn ?? null, now, now],
         (r) => num(r.id),
       );
       if (!created) throw new Error("Não foi possível salvar o banner.");
