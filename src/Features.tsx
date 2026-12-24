@@ -97,24 +97,47 @@ function Loading({ label }: { label: string }) {
 }
 
 /* Modal no mesmo desenho do App (portal, folha no celular, Esc e
-   clique fora fecham, rolagem do fundo travada). Sem onClose, vira
-   cartão embutido para poder morar numa página. */
+   clique fora fecham, rolagem do fundo travada). Mesmo padrão de
+   foco do Modal do App: pilha de modais (Esc/Tab só no do topo),
+   armadilha de foco dentro do painel e foco restaurado ao fechar.
+   Sem onClose, vira cartão embutido para poder morar numa página. */
+const shellStack: symbol[] = [];
 function Shell({ title, onClose, wide = false, children }: {
   title: string; onClose?: () => void; wide?: boolean; children: ReactNode;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
+  const idRef = useRef(Symbol("shell"));
   useEffect(() => {
     if (!onClose) return;
+    const id = idRef.current;
+    shellStack.push(id);
     const prevOverflow = document.body.style.overflow;
+    const previouslyFocused = document.activeElement as HTMLElement | null;
     document.body.style.overflow = "hidden";
     panelRef.current?.focus({ preventScroll: true });
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (shellStack[shellStack.length - 1] !== id) return;
+      if (e.key === "Escape") { onClose(); return; }
+      if (e.key !== "Tab" || !panelRef.current) return;
+      const focusable = [...panelRef.current.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      )].filter((el) => el.offsetParent !== null || el === document.activeElement);
+      if (focusable.length === 0) { e.preventDefault(); return; }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault(); last?.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault(); first?.focus();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => {
-      document.body.style.overflow = prevOverflow;
+      const idx = shellStack.indexOf(id);
+      if (idx >= 0) shellStack.splice(idx, 1);
+      if (shellStack.length === 0) document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", onKey);
+      previouslyFocused?.focus?.({ preventScroll: true });
     };
   }, [onClose]);
 
@@ -182,6 +205,12 @@ function GateView({ token, feature, featureLabel, onOpenPlans, children }: {
         <p className="mx-auto mt-1 max-w-sm text-sm font-semibold text-[var(--dim)]">
           Seu plano atual não libera este recurso. Veja os planos e ative
           com uma licença ou cupom para usar.
+          {(feature === "simulador" || feature === "importar_foto") && (
+            <> Sendo honesto: este é um recurso que roda no seu aparelho
+            ({feature === "simulador" ? "o cálculo" : "a leitura da foto (OCR)"}),
+            então o plano trava a tela do aplicativo — não é uma trava no
+            servidor.</>
+          )}
         </p>
         {onOpenPlans && (
           <button type="button" className={`${btnPrimary} mt-4`} onClick={onOpenPlans}>
@@ -420,7 +449,7 @@ export function PlansDialog({ token, showNotice, onClose }: FeatureDialogProps) 
                           ))}
                         </span>
                         {(result.percent ?? 0) >= 100
-                          ? "Para ativar, toque em Assinar no plano desejado e aplique o código de novo."
+                          ? "Cupom de 100% só ativa o plano ao qual ele está vinculado pelo administrador, e cada conta só resgata o mesmo cupom uma vez. Se ele não ativou, fale com o suporte."
                           : ""}
                       </>
                     ) : "."}
@@ -824,6 +853,10 @@ export function SubscriptionsDialog({
 const parseDecimal = (raw: string): number | null => {
   const s = raw.trim().replace(/\s/g, "");
   if (!s) return null;
+  // Só decimal comum: "1e3", "0x10", "Infinity" não são valores aqui.
+  if (!/^-?\d{1,3}(\.\d{3})*(,\d+)?$|^-?\d+(,\d+)?$|^-?\d+\.\d+$/.test(s)) {
+    return null;
+  }
   const normalized = s.includes(",")
     ? s.replace(/\./g, "").replace(",", ".")
     : s;
@@ -842,12 +875,31 @@ export function SimulatorDialog({
   const [periodUnit, setPeriodUnit] = useState<"anos" | "meses">("anos");
 
   const calc = useMemo(() => {
-    const monthlyCents = parseMoneyToCents(monthly) ?? 0;
-    const initialCents = parseMoneyToCents(initial) ?? 0;
-    const rateValue = parseDecimal(rate) ?? 0;
-    const periodValue = Math.max(0, Math.floor(parseDecimal(period) ?? 0));
-    const months = Math.min(
-      periodUnit === "anos" ? periodValue * 12 : periodValue, 600);
+    const errors: string[] = [];
+    const monthlyParsed = monthly.trim() ? parseMoneyToCents(monthly) : 0;
+    const initialParsed = initial.trim() ? parseMoneyToCents(initial) : 0;
+    if (monthlyParsed === null || monthlyParsed < 0) {
+      errors.push("O valor mensal não pode ser negativo nem inválido, por exemplo 500,00.");
+    }
+    if (initialParsed === null || initialParsed < 0) {
+      errors.push("O valor inicial não pode ser negativo nem inválido, por exemplo 1.000,00.");
+    }
+    const monthlyCents = Math.max(0, monthlyParsed ?? 0);
+    const initialCents = Math.max(0, initialParsed ?? 0);
+    const rateParsed = parseDecimal(rate);
+    if (rateParsed === null || rateParsed < 0 || rateParsed > 100) {
+      errors.push("Informe juros entre 0% e 100% no período escolhido (negativo não vale aqui).");
+    }
+    const rateValue = Math.min(100, Math.max(0, rateParsed ?? 0));
+    const periodParsed = parseDecimal(period);
+    if (periodParsed === null || periodParsed <= 0
+      || !Number.isInteger(periodParsed)) {
+      errors.push("Informe um tempo inteiro maior que zero, por exemplo 10 anos.");
+    }
+    const periodValue = Math.max(0, Math.floor(periodParsed ?? 0));
+    const wantedMonths = periodUnit === "anos" ? periodValue * 12 : periodValue;
+    const cappedAt50Years = wantedMonths > 600;
+    const months = Math.min(wantedMonths, 600);
     const monthlyRate = ratePeriod === "mes"
       ? rateValue / 100
       : Math.pow(1 + rateValue / 100, 1 / 12) - 1;
@@ -866,14 +918,19 @@ export function SimulatorDialog({
       const m = Math.min((i + 1) * 12, months);
       return { year: i + 1, months: m, cents: Math.round(balanceAt(m)) };
     });
+    if (!Number.isFinite(finalCents) || !Number.isFinite(savedCents)) {
+      errors.push("Esses valores geram um resultado grande demais para simular. Reduza valor, juros ou tempo.");
+    }
     return {
-      months, monthlyCents, initialCents, monthlyRate,
+      months, monthlyCents, initialCents, monthlyRate, errors,
+      cappedAt50Years,
       finalCents, savedCents, interestCents: finalCents - savedCents, bars,
     };
   }, [monthly, initial, rate, ratePeriod, period, periodUnit]);
 
   const maxBar = Math.max(1, ...calc.bars.map((b) => b.cents));
-  const valid = calc.months > 0 && (calc.monthlyCents > 0 || calc.initialCents > 0);
+  const valid = calc.errors.length === 0 && calc.months > 0
+    && (calc.monthlyCents > 0 || calc.initialCents > 0);
 
   return (
     <Shell title="Simulador" onClose={onClose} wide>
@@ -934,10 +991,24 @@ export function SimulatorDialog({
             </div>
           </div>
 
+          {calc.errors.length > 0 && (
+            <div className="space-y-2">
+              {calc.errors.map((message) => (
+                <ErrorBox key={message} message={message} />
+              ))}
+            </div>
+          )}
+          {calc.cappedAt50Years && calc.errors.length === 0 && (
+            <p role="status" className="rounded-lg bg-[var(--amber-soft)] px-3 py-2.5 text-sm font-bold">
+              Simulação limitada a 50 anos (600 meses): o resultado abaixo
+              é o de 50 anos, não o do tempo maior que você informou.
+            </p>
+          )}
           {!valid ? (
             <p className="rounded-2xl border border-[var(--border)] p-4 text-sm font-semibold text-[var(--dim)]">
               Informe um valor para guardar (ou um valor inicial) e um tempo
-              maior que zero para ver o resultado.
+              maior que zero para ver o resultado. O cálculo acontece só no
+              seu aparelho.
             </p>
           ) : (
             <>
@@ -1335,6 +1406,18 @@ function PhotoImportTab({ token, categories, showNotice, onImported }: {
   const onPhoto = async (file: File | undefined) => {
     if (!file) return;
     setError(""); setSavedMsg("");
+    // Tipo e tamanho ANTES de prévia/bitmap: arquivo errado não
+    // entra no leitor de imagem do navegador.
+    const looksImage = file.type.startsWith("image/")
+      || /\.(jpe?g|png|webp|gif|heic|heif)$/i.test(file.name);
+    if (!looksImage) {
+      setError("Escolha uma imagem do comprovante (JPG, PNG ou WebP).");
+      return;
+    }
+    if (file.size === 0 || file.size > 15 * 1024 * 1024) {
+      setError("Foto grande demais (máximo 15 MB). Tire outra foto ou reduza o tamanho.");
+      return;
+    }
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setPreviewUrl(URL.createObjectURL(file));
     if (typeof window.TextDetector === "undefined") {
@@ -1358,15 +1441,29 @@ function PhotoImportTab({ token, categories, showNotice, onImported }: {
   };
 
   const save = useMutation({
-    mutationFn: (amountCents: number) => apiX.addTransaction({
-      token, type, amountCents, date, categoryId,
-      description: description.trim(), recurring: false,
-      status: "pago", installments: 1,
-      paymentMethod: (paymentMethod || null) as PaymentMethod | null,
+    // Salva pela importação com origem "foto": o servidor confere o
+    // recurso do plano e a proteção contra duplicado vale também
+    // aqui (salvar o mesmo comprovante de novo não duplica).
+    mutationFn: (amountCents: number) => apiX.importTransactions({
+      token, source: "foto",
+      entries: [{
+        date, type,
+        category: options.find((c) => c.id === categoryId)?.name ?? "Outros",
+        description: description.trim(), amountCents,
+        paymentMethod: (paymentMethod || null) as PaymentMethod | null,
+      }],
     }),
-    onSuccess: () => {
+    onSuccess: (r) => {
       setError("");
-      setSavedMsg("Lançamento salvo a partir da foto. Você pode importar outra.");
+      // Limpa tudo: o mesmo comprovante não salva duas vezes por
+      // toque repetido; para outro, fotografa/cola de novo.
+      setAmount(""); setDescription(""); setPastedText("");
+      setPaymentMethod(""); setDate(todayStr()); setOcrStatus("idle");
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      setPreviewUrl(null);
+      setSavedMsg(r.imported > 0
+        ? "Lançamento salvo a partir da foto. Você pode importar outra."
+        : "Esse lançamento já existia e não foi duplicado. Você pode importar outra foto.");
       void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
       showNotice?.("Lançamento salvo a partir da foto.");
       onImported?.();
@@ -1505,7 +1602,7 @@ const MAPPING_FIELDS: { key: keyof ColumnMapping; label: string }[] = [
   { key: "type", label: "Tipo (receita/despesa)" },
   { key: "category", label: "Categoria" },
 ];
-const PREVIEW_LIMIT = 300;
+const PREVIEW_PAGE_SIZE = 100;
 
 function FileImportTab({ token, categories, showNotice, onImported }: {
   token: string; categories: FeatureCategory[];
@@ -1519,6 +1616,7 @@ function FileImportTab({ token, categories, showNotice, onImported }: {
   const [reading, setReading] = useState(false);
   const [error, setError] = useState("");
   const [doneMsg, setDoneMsg] = useState("");
+  const [previewPage, setPreviewPage] = useState(0);
 
   const toEditable = (list: ImportRow[]): EditableRow[] =>
     list.map((r) => ({ ...r, include: true }));
@@ -1532,6 +1630,7 @@ function FileImportTab({ token, categories, showNotice, onImported }: {
       setResult(parsed);
       setMapping(parsed.mapping);
       setRows(toEditable(parsed.rows));
+      setPreviewPage(0);
       if (!parsed.needsMapping && parsed.rows.length === 0) {
         setError("Li o arquivo, mas não achei lançamentos válidos (data + valor). Confira o período exportado e tente de novo.");
       }
@@ -1545,8 +1644,14 @@ function FileImportTab({ token, categories, showNotice, onImported }: {
 
   const applyChosenMapping = () => {
     if (!result || !mapping) return;
+    const chosen = Object.values(mapping).filter((v) => v >= 0);
+    if (new Set(chosen).size !== chosen.length) {
+      setError("A mesma coluna está escolhida para dois campos. Cada campo precisa da sua própria coluna.");
+      return;
+    }
     const mapped = applyMapping(result.table, mapping);
     setRows(toEditable(mapped));
+    setPreviewPage(0);
     setResult({ ...result, rows: mapped, needsMapping: false });
     setError(mapped.length === 0
       ? "Com esse mapeamento não achei lançamentos válidos. Confira as colunas de data e valor."
@@ -1651,9 +1756,15 @@ function FileImportTab({ token, categories, showNotice, onImported }: {
                   })}
                   className={inputCls}>
                   <option value={-1}>— nenhuma —</option>
-                  {result.columns.map((col, i) => (
-                    <option key={i} value={i}>{col}</option>
-                  ))}
+                  {result.columns.map((col, i) => {
+                    const usedElsewhere = Object.entries(mapping)
+                      .some(([k, v]) => k !== field.key && v === i);
+                    return (
+                      <option key={i} value={i} disabled={usedElsewhere}>
+                        {col}{usedElsewhere ? " (já usada em outro campo)" : ""}
+                      </option>
+                    );
+                  })}
                 </select>
               </label>
             ))}
@@ -1701,7 +1812,12 @@ function FileImportTab({ token, categories, showNotice, onImported }: {
                 </tr>
               </thead>
               <tbody>
-                {rows.slice(0, PREVIEW_LIMIT).map((row, idx) => (
+                {rows.slice(
+                  Math.min(previewPage, Math.max(0, Math.ceil(rows.length / PREVIEW_PAGE_SIZE) - 1)) * PREVIEW_PAGE_SIZE,
+                  Math.min(previewPage, Math.max(0, Math.ceil(rows.length / PREVIEW_PAGE_SIZE) - 1)) * PREVIEW_PAGE_SIZE + PREVIEW_PAGE_SIZE,
+                ).map((row, pageIdx) => {
+                  const idx = Math.min(previewPage, Math.max(0, Math.ceil(rows.length / PREVIEW_PAGE_SIZE) - 1)) * PREVIEW_PAGE_SIZE + pageIdx;
+                  return (
                   <tr key={idx}
                     className={`border-t border-[var(--border)] ${row.include ? "" : "opacity-50"}`}>
                     <td className="px-3 py-2">
@@ -1739,15 +1855,30 @@ function FileImportTab({ token, categories, showNotice, onImported }: {
                       {row.type === "receita" ? "+" : "−"} {formatBRL(row.amountCents)}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
-          {rows.length > PREVIEW_LIMIT && (
-            <p className="text-xs font-semibold text-[var(--dim)]">
-              Mostrando os primeiros {PREVIEW_LIMIT} de {rows.length} na
-              prévia — os marcados além daqui também são importados.
-            </p>
+          {rows.length > PREVIEW_PAGE_SIZE && (
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="min-w-0 flex-1 basis-52 text-xs font-semibold text-[var(--dim)]">
+                Página {Math.min(previewPage, Math.ceil(rows.length / PREVIEW_PAGE_SIZE) - 1) + 1} de{" "}
+                {Math.ceil(rows.length / PREVIEW_PAGE_SIZE)} — dá para revisar
+                todos os {rows.length} lançamentos antes de importar.
+                Marcar/desmarcar todos vale para todas as páginas.
+              </p>
+              <button type="button" className={btnGhost}
+                disabled={previewPage <= 0}
+                onClick={() => setPreviewPage((p) => Math.max(0, p - 1))}>
+                Anterior
+              </button>
+              <button type="button" className={btnGhost}
+                disabled={previewPage >= Math.ceil(rows.length / PREVIEW_PAGE_SIZE) - 1}
+                onClick={() => setPreviewPage((p) => p + 1)}>
+                Próxima
+              </button>
+            </div>
           )}
           <datalist id="import-categories">
             {categoryNames.map((name) => <option key={name} value={name} />)}

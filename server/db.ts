@@ -282,7 +282,11 @@ const SCHEMA_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS oauth_states (
     state_hash TEXT PRIMARY KEY,
     expires_at INTEGER NOT NULL,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    -- Amarra o retorno do OAuth à sessão do admin que iniciou a
+    -- conexão (schema v25): só o SHA-256 do token da sessão.
+    admin_user_id INTEGER,
+    session_hash TEXT
   )`,
   // Códigos de recuperação do 2FA: uso único, guardados só como
   // SHA-256 do código normalizado (o texto puro é mostrado uma vez).
@@ -452,6 +456,18 @@ const SCHEMA_STATEMENTS = [
     created_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_licenses_status ON licenses(status, id DESC)`,
+  // Resgate de cupom de 100% por conta (schema v25): uma vez por
+  // conta/cupom — sem isto, o mesmo cupom empilhava 30 dias a cada
+  // aplicação na mesma conta.
+  `CREATE TABLE IF NOT EXISTS coupon_redemptions (
+    coupon_id INTEGER NOT NULL REFERENCES coupons(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    plan_id INTEGER REFERENCES plans(id),
+    redeemed_at INTEGER NOT NULL,
+    PRIMARY KEY (coupon_id, user_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_coupon_redemptions_user
+     ON coupon_redemptions(user_id, redeemed_at DESC)`,
   // ---- Schema v10: notificações, notícias, banners, denúncias,
   // seguidores, metas, preferências e pagamentos de assinatura. ----
   `CREATE TABLE IF NOT EXISTS notifications (
@@ -719,6 +735,8 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   // Recursos por plano (schema v21): JSON de booleanos; vazio recebe
   // o padrão pelo preço na migração única abaixo.
   { table: "plans", column: "entitlements", definition: "TEXT NOT NULL DEFAULT ''" },
+  { table: "oauth_states", column: "admin_user_id", definition: "INTEGER" },
+  { table: "oauth_states", column: "session_hash", definition: "TEXT" },
   // Viagem vinculada ao lançamento (schema v21).
   { table: "transactions", column: "trip_id", definition: "INTEGER" },
   // Suspensão com motivo e prazo (schema v23).
@@ -1044,7 +1062,7 @@ async function finishSchemaSetup() {
 // maior parte do atraso ao abrir o painel. Com o marcador, a instância
 // fria faz 1 consulta e segue. Ao mudar o schema, suba a versão do
 // marcador para a preparação completa rodar de novo uma vez.
-const SCHEMA_MARKER = "schema_ready_v24";
+const SCHEMA_MARKER = "schema_ready_v25";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {

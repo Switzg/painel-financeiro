@@ -1,30 +1,44 @@
 /* Extraído de App.tsx para code-splitting (React.lazy): só baixa
    quando a tela/diálogo é aberto pela primeira vez. O código é o
    mesmo de antes; helpers compartilhados vêm de ../App. */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Printer } from "lucide-react";
 import { api } from "../api";
-import { Dropdown, Modal, dateLabel, fmt, monthLabel, todayStr, useAuth, usePrivacy } from "../App";
+import { Dropdown, Modal, dateLabel, fmt, monthLabel, setPublicMaskFlag, todayStr, useAuth, usePrivacy } from "../App";
 
-export function ReportDialog({ month, onClose }: { month: string; onClose: () => void }) {
+export function ReportDialog({ month, publicUserId, onClose }: {
+  month: string; publicUserId?: number | null; onClose: () => void;
+}) {
   const { token, user } = useAuth();
   usePrivacy();
   const [period, setPeriod] = useState<"mes" | "ano">("mes");
   const [year, setYear] = useState(() => Number(month.slice(0, 4)) || new Date().getFullYear());
+  // Relatório da pessoa pública selecionada (não da primeira da
+  // lista): publicUserId vai nas três consultas e nas chaves.
+  const publicArgs = !token && publicUserId ? { publicUserId } : {};
+  const scope = token ? "auth" : `publico-${publicUserId ?? "nenhum"}`;
   const dash = useQuery({
-    queryKey: ["dashboard", token ? "auth" : "publico", month],
-    queryFn: () => api.getDashboard(token ? { token, month } : { month }),
+    queryKey: ["dashboard", scope, month],
+    queryFn: () => api.getDashboard(
+      token ? { token, month } : { month, ...publicArgs }),
   });
   const review = useQuery({
-    queryKey: ["year-review", user?.id ?? "publico", year],
-    queryFn: () => api.getYearReview(token ? { token, year } : { year }),
+    queryKey: ["year-review", user?.id ?? scope, year],
+    queryFn: () => api.getYearReview(
+      token ? { token, year } : { year, ...publicArgs }),
     enabled: period === "ano",
   });
   const caixinhas = useQuery({
-    queryKey: ["caixinhas", token ? "auth" : "publico"],
-    queryFn: () => api.listCaixinhas(token ? { token } : {}),
+    queryKey: ["caixinhas", scope],
+    queryFn: () => api.listCaixinhas(token ? { token } : { ...publicArgs }),
   });
+  const [, setMaskTick] = useState(0);
+  const maskedNow = Boolean(dash.data?.maskedValues
+    || caixinhas.data?.maskedValues);
+  useEffect(() => {
+    if (setPublicMaskFlag(maskedNow)) setMaskTick((t) => t + 1);
+  }, [maskedNow]);
   const loading = dash.isPending || caixinhas.isPending || (period === "ano" && review.isPending);
   const failed = dash.error || caixinhas.error || (period === "ano" && review.error);
   const periodLabel = period === "mes" ? monthLabel(month) : `Ano de ${year}`;

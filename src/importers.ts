@@ -435,9 +435,10 @@ export function parseOfxText(text: string): ImportRow[] {
       Number(dt.slice(0, 4)), Number(dt.slice(4, 6)), Number(dt.slice(6, 8)),
     );
     if (!date) continue;
-    const amountRaw = ofxTag(block, "TRNAMT").replace(",", ".");
-    const signed = Number(amountRaw);
-    if (!Number.isFinite(signed) || signed === 0) continue;
+    // TRNAMT vem em formato variado por banco: -1234.56, -1.234,56
+    // e -1,234.56 — o mesmo parser de valores do resto da importação.
+    const signed = parseMoneyToCents(ofxTag(block, "TRNAMT"));
+    if (signed === null || signed === 0) continue;
     const trnType = ofxTag(block, "TRNTYPE").toUpperCase();
     let type: ImportTxType = signed < 0 ? "despesa" : "receita";
     if (trnType === "DEBIT" || trnType === "PAYMENT" || trnType === "FEE") type = "despesa";
@@ -450,7 +451,7 @@ export function parseOfxText(text: string): ImportRow[] {
     rows.push({
       date,
       description,
-      amountCents: Math.round(Math.abs(signed) * 100),
+      amountCents: Math.abs(signed),
       type,
       category: "",
       paymentMethod: null,
@@ -463,13 +464,42 @@ export function parseOfxText(text: string): ImportRow[] {
 /* XLSX (ZIP + XML, sem biblioteca: DecompressionStream do navegador)  */
 /* ------------------------------------------------------------------ */
 
+/** Teto do conteúdo descomprimido (zip/PDF bomb): arquivo pequeno
+    que expande sem fim é recusado em pt-BR, sem travar a aba. */
+export const MAX_DECOMPRESSED_BYTES = 25 * 1024 * 1024;
+const TOO_BIG_MESSAGE =
+  "Este arquivo expande para um tamanho grande demais ao abrir (mais de 25 MB). Exporte um período menor, salve como CSV e tente de novo.";
 async function inflate(data: Uint8Array, format: "deflate-raw" | "deflate"): Promise<Uint8Array> {
   if (typeof DecompressionStream === "undefined") {
     throw new Error("Este navegador não consegue abrir planilhas XLSX. Salve como CSV e tente de novo.");
   }
   const stream = new Blob([data as BlobPart]).stream()
     .pipeThrough(new DecompressionStream(format));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.length;
+      if (total > MAX_DECOMPRESSED_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error(TOO_BIG_MESSAGE);
+      }
+      chunks.push(value);
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message === TOO_BIG_MESSAGE) throw err;
+    throw new Error(
+      "Não consegui descomprimir este arquivo — ele pode estar corrompido. Exporte de novo ou salve como CSV e tente outra vez.",
+    );
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.length; }
+  return out;
 }
 
 type ZipEntry = { name: string; method: number; compressedSize: number; localOffset: number };
@@ -486,6 +516,9 @@ function readZipDirectory(view: DataView, bytes: Uint8Array): ZipEntry[] {
     throw new Error("Este arquivo não parece uma planilha XLSX válida. Se for .xls antigo, abra no Excel/LibreOffice e salve como .xlsx ou .csv.");
   }
   const count = view.getUint16(eocd + 10, true);
+  if (count > 2000) {
+    throw new Error("Planilha com arquivos internos demais. Salve como CSV e tente de novo.");
+  }
   let offset = view.getUint32(eocd + 16, true);
   const decoder = new TextDecoder("utf-8");
   const entries: ZipEntry[] = [];
@@ -493,6 +526,10 @@ function readZipDirectory(view: DataView, bytes: Uint8Array): ZipEntry[] {
     if (offset + 46 > bytes.length || view.getUint32(offset, true) !== 0x02014b50) break;
     const method = view.getUint16(offset + 10, true);
     const compressedSize = view.getUint32(offset + 20, true);
+    const uncompressedSize = view.getUint32(offset + 24, true);
+    if (uncompressedSize > MAX_DECOMPRESSED_BYTES) {
+      throw new Error(TOO_BIG_MESSAGE);
+    }
     const nameLen = view.getUint16(offset + 28, true);
     const extraLen = view.getUint16(offset + 30, true);
     const commentLen = view.getUint16(offset + 32, true);
@@ -518,6 +555,7 @@ async function readZipEntry(
   const extraLen = view.getUint16(o + 28, true);
   const dataStart = o + 30 + nameLen + extraLen;
   const data = bytes.subarray(dataStart, dataStart + entry.compressedSize);
+  if (data.length > MAX_DECOMPRESSED_BYTES) throw new Error(TOO_BIG_MESSAGE);
   if (entry.method === 0) return data;
   if (entry.method === 8) return inflate(data, "deflate-raw");
   throw new Error("Planilha XLSX com compressão não suportada. Salve como CSV e tente de novo.");
@@ -554,6 +592,15 @@ const columnIndex = (ref: string): number => {
 function parseSheetXml(xml: string, shared: string[]): string[][] {
   const table: string[][] = [];
   const put = (rowIdx: number, colIdx: number, value: string) => {
+    // Célula absurda (A99999999, ZZZZZZ1) não pode fazer a aba
+    // montar uma tabela gigante: teto de linha/coluna com erro claro.
+    if (!Number.isInteger(rowIdx) || !Number.isInteger(colIdx)
+      || rowIdx < 0 || colIdx < 0
+      || rowIdx > MAX_IMPORT_ROWS + 1000 || colIdx > 255) {
+      throw new Error(
+        "Esta planilha tem dados longe demais (linha ou coluna muito distante) para importar aqui. Copie os lançamentos para uma planilha nova, salve como CSV e tente de novo.",
+      );
+    }
     while (table.length <= rowIdx) table.push([]);
     const row = table[rowIdx] ?? [];
     while (row.length <= colIdx) row.push("");
@@ -715,8 +762,11 @@ export async function extractPdfText(buffer: ArrayBuffer): Promise<string> {
   }
   const latin = new TextDecoder("latin1").decode(bytes);
   const parts: string[] = [];
+  let partsChars = 0;
+  let streamCount = 0;
   let searchFrom = 0;
   for (;;) {
+    if (++streamCount > 2000) throw new Error(TOO_BIG_MESSAGE);
     const streamIdx = latin.indexOf("stream", searchFrom);
     if (streamIdx < 0) break;
     let dataStart = streamIdx + "stream".length;
@@ -734,15 +784,26 @@ export async function extractPdfText(buffer: ArrayBuffer): Promise<string> {
     if (/FlateDecode/.test(dict)) {
       try {
         content = new TextDecoder("latin1").decode(await inflate(raw, "deflate"));
-      } catch {
+      } catch (err) {
+        if (err instanceof Error && err.message === TOO_BIG_MESSAGE) throw err;
         try {
           content = new TextDecoder("latin1").decode(await inflate(raw, "deflate-raw"));
-        } catch { content = null; }
+        } catch (err2) {
+          if (err2 instanceof Error && err2.message === TOO_BIG_MESSAGE) throw err2;
+          content = null;
+        }
       }
     } else if (/Tj|TJ/.test(latin.slice(dataStart, dataEnd))) {
       content = latin.slice(dataStart, dataEnd);
     }
-    if (content && /(Tj|TJ)/.test(content)) parts.push(pdfStreamText(content));
+    if (content && /(Tj|TJ)/.test(content)) {
+      const text = pdfStreamText(content);
+      partsChars += text.length;
+      if (partsChars > MAX_DECOMPRESSED_BYTES) {
+        throw new Error(TOO_BIG_MESSAGE);
+      }
+      parts.push(text);
+    }
   }
   const text = parts.join("\n")
     .replace(/[ \t]+/g, " ")
@@ -761,7 +822,13 @@ export async function extractPdfText(buffer: ArrayBuffer): Promise<string> {
  */
 export function parseStatementLines(text: string): ImportRow[] {
   const rows: ImportRow[] = [];
-  const lineRe = /(\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4})\s+(.+?)\s+(-?\(?\d{1,3}(?:\.\d{3})*,\d{2}\)?\s*[DC]?|-?\d+\.\d{2}\s*[DC]?)\s*$/;
+  // Dois valores no fim (lançamento + saldo, comum em extrato PDF):
+  // o PRIMEIRO é o lançamento (com D/C dele), o segundo é o saldo
+  // depois dele e é ignorado. Com um valor só, ele é o lançamento.
+  const money = String.raw`-?\(?\d{1,3}(?:\.\d{3})*,\d{2}\)?\s*[DC]?|-?\d+\.\d{2}\s*[DC]?`;
+  const lineRe = new RegExp(
+    String.raw`(\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4})\s+(.+?)\s+(${money})(?:\s+(?:${money}))?\s*$`,
+  );
   for (const line of text.split("\n")) {
     if (rows.length >= MAX_IMPORT_ROWS) break;
     const m = line.trim().match(lineRe);
@@ -830,12 +897,32 @@ function receiptAmount(lines: string[]): number | null {
 }
 
 function receiptDate(text: string): string | null {
-  const m = text.match(/(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2,4})/);
-  if (m) return parseDateToIso(m[0]);
-  const iso = text.match(/(\d{4})-(\d{2})-(\d{2})/);
-  if (iso) return parseDateToIso(iso[0]);
-  const extenso = norm(text).match(/(\d{1,2}) de ([a-z]+) de (\d{4})/);
-  if (extenso) return parseDateToIso(extenso[0]);
+  // A data do pagamento manda: "pago em", "data/hora", "data do
+  // pagamento" etc. Vencimento, nascimento e validade NÃO são a
+  // data do lançamento, mesmo aparecendo antes no comprovante.
+  const dateIn = (line: string): string | null => {
+    const m = line.match(/(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2,4})/);
+    if (m) return parseDateToIso(m[0]);
+    const iso = line.match(/(\d{4})-(\d{2})-(\d{2})/);
+    if (iso) return parseDateToIso(iso[0]);
+    const extenso = norm(line).match(/(\d{1,2}) de ([a-z]+) de (\d{4})/);
+    if (extenso) return parseDateToIso(extenso[0]);
+    return null;
+  };
+  const lines = text.split(/\r?\n/);
+  const ignoreRe = /(vencimento|vence em|nascimento|validade|valido ate|expira)/;
+  const preferRe = /(pago em|pagamento em|data do pagamento|data\/hora|data e hora|realizado em|transacao em|emitido em|^data\b|\bdata\s*:|\bhora\s*:)/;
+  for (const line of lines) {
+    const n = norm(line);
+    if (ignoreRe.test(n) || !preferRe.test(n)) continue;
+    const found = dateIn(line);
+    if (found) return found;
+  }
+  for (const line of lines) {
+    if (ignoreRe.test(norm(line))) continue;
+    const found = dateIn(line);
+    if (found) return found;
+  }
   return null;
 }
 
@@ -918,6 +1005,22 @@ function decodeText(buffer: ArrayBuffer): string {
  * Aceita .csv .tsv .txt .ofx .xlsx .xls .pdf (até 10 MB).
  */
 export async function parseImportFile(file: File): Promise<ImportParseResult> {
+  try {
+    return await parseImportFileInner(file);
+  } catch (err) {
+    // Erro nosso já é pt-BR acionável; erro cru do navegador
+    // (stack, inglês) nunca chega à tela.
+    if (err instanceof Error
+      && /^(Este|Esta|Não|Arquivo|Planilha|A planilha|Li o|Formato|O arquivo)/.test(err.message)) {
+      throw err;
+    }
+    throw new Error(
+      "Não consegui ler este arquivo. Confira se ele não está corrompido, exporte de novo (CSV/OFX costuma funcionar melhor) e tente outra vez.",
+    );
+  }
+}
+
+async function parseImportFileInner(file: File): Promise<ImportParseResult> {
   if (file.size === 0) throw new Error("O arquivo está vazio.");
   if (file.size > MAX_IMPORT_FILE_BYTES) {
     throw new Error("Arquivo maior que 10 MB. Exporte um período menor (por exemplo, um mês) e tente de novo.");

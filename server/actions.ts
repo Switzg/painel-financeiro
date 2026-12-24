@@ -864,25 +864,80 @@ function strongPasswordError(
   return null;
 }
 
-/** Mascara valores monetários numa resposta pública (opção do admin):
-    zera todo número cujo campo é valor/percentual, mantendo contagens,
-    datas e descrições. O visitante vê ••• e o servidor nem envia o
-    valor real. */
-const MASKED_KEY = /cents|receitas|despesas|saldo|amount|aReceber|aPagar|invested|aporte|resgate|delta|usagePct|share|percent|cdi|goal|limit|total(?!Count)|balance|projection|pace/i;
+/** Máscara da visão pública (opção do admin ou da própria conta):
+    o servidor nem envia o valor real — zera todo número de valor/
+    percentual (inclusive progresso de parcela/meta) E omite o que
+    identifica a vida da pessoa: descrição dos lançamentos, nomes de
+    categoria/caixinha/cartão, rótulo do cartão, título/detalhe de
+    alertas e metadados de caixinha (tipo, vencimento, base).
+    Continuam visíveis de propósito (avisado na tela de quem liga):
+    datas, tipo receita/despesa, situação pago/pendente, forma de
+    pagamento e contagens. Nome/@ do dono ficam (é o perfil público
+    que a pessoa optou por mostrar). */
+const MASKED_KEY = /cents|receitas|despesas|saldo|amount|aReceber|aPagar|invested|aporte|resgate|delta|pct|share|percent|cdi|goal|limit|total(?!Count)|balance|projection|pace|rate|estimatedMonths|businessDays/i;
+const MASKED_TEXT: Record<string, string | null> = {
+  description: "Lançamento oculto",
+  categoryName: "Categoria oculta",
+  cardName: "Cartão oculto",
+  name: "Nome oculto",
+  title: "Aviso oculto",
+  detail: "Detalhes disponíveis após entrar.",
+  kind: "Caixinha",
+  cardLabel: null,
+  matchText: null,
+  sourceLabel: null,
+  maturityDate: null,
+  baseDate: null,
+  seriesId: null,
+};
 function maskMoneyValues<T>(value: T): T {
   if (Array.isArray(value)) return value.map((v) => maskMoneyValues(v)) as T;
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (typeof v === "number" && MASKED_KEY.test(k)) out[k] = 0;
-      else if (k === "detail" && typeof v === "string"
-        && /(R\$|\d+(?:[.,]\d+)?\s*%)/.test(v)) {
-        out[k] = "Detalhes disponíveis após entrar.";
-      } else out[k] = maskMoneyValues(v);
+      if (k === "descriptionSuggestions") out[k] = [];
+      else if (k in MASKED_TEXT && (typeof v === "string" || v === null)) {
+        out[k] = v === null || v === "" ? v : MASKED_TEXT[k];
+      } else if (typeof v === "number" && MASKED_KEY.test(k)) out[k] = 0;
+      else out[k] = maskMoneyValues(v);
     }
     return out as T;
   }
   return value;
+}
+
+/* Tetos totais por conta (altos, para não atrapalhar uso legítimo
+   nem importação histórica grande): protegem o banco de crescimento
+   sem fim por script/conta abusiva. Só valem para CRIAR/importar —
+   ler, editar e excluir o que já existe nunca é bloqueado. */
+const MAX_TRANSACTIONS_PER_USER = 100_000;
+const MAX_CATEGORIES_PER_USER = 500;
+const MAX_GOALS_PER_USER = 500;
+const MAX_TICKETS_PER_USER = 1_000;
+const MAX_TICKET_MESSAGES_PER_TICKET = 2_000;
+async function countRows(
+  sql: string, args: (string | number | null)[],
+): Promise<number> {
+  const row = await queryOne(sql, args, (r) => Number(r.n ?? 0));
+  return row ?? 0;
+}
+async function assertTransactionRoom(
+  userId: number, adding: number,
+): Promise<void> {
+  if (adding <= 0) return;
+  const current = await countRows(
+    "SELECT COUNT(*) AS n FROM transactions WHERE user_id = ?", [userId],
+  );
+  if (current + adding > MAX_TRANSACTIONS_PER_USER) {
+    throw new Error(
+      `Limite de ${MAX_TRANSACTIONS_PER_USER.toLocaleString("pt-BR")} lançamentos por conta atingido. Exclua lançamentos antigos para adicionar novos.`,
+    );
+  }
+}
+
+/* Busca textual sem curinga: % _ \ digitados são texto, não padrão. */
+function likeEscape(text: string): string {
+  return text.replace(/[\\%_]/g, (c) => `\\${c}`);
 }
 
 /* Visão pública do site: DESLIGADA por padrão (sem registro =
@@ -1435,6 +1490,78 @@ const STEP_UP_TTL_MS = 10 * 60 * 1000;
 const STEP_UP_REQUIRED_MESSAGE =
   "Confirme a senha da sua conta para continuar com esta ação sensível.";
 
+/* Confirmação da senha da conta com limite de tentativas (mesmo
+   limitador do step-up): TODA ação que pede a senha atual passa por
+   aqui — trocar senha, ligar/desligar 2FA, gerar códigos de
+   recuperação, excluir a conta e o step-up. Sem isto, uma sessão
+   aberta virava oráculo ilimitado para adivinhar a senha. */
+async function verifyPasswordRateLimited(
+  user: UserRow, password: string, purpose: string, ctx: ActionContext,
+  wrongMessage = "Senha da conta incorreta. Confira e tente de novo.",
+): Promise<void> {
+  const userKey = `stepup:user:${user.id}`;
+  const ipKey = `stepup:ip:${ctx.ip}`;
+  const [userFails, ipFails] = await Promise.all([
+    countRecentAttempts(userKey, 15 * 60 * 1000),
+    countRecentAttempts(ipKey, 15 * 60 * 1000),
+  ]);
+  if (userFails >= 10 || ipFails >= 30) {
+    throw new Error(
+      "Muitas tentativas de confirmação. Aguarde 15 minutos e tente de novo.",
+    );
+  }
+  if (!(await verifyPassword(password, user.passwordHash))) {
+    await Promise.all([recordAttempt(userKey), recordAttempt(ipKey)]);
+    await logAudit(user, "confirmacao_senha_falhou", purpose, ctx);
+    throw new Error(wrongMessage);
+  }
+  await clearAttempts(userKey);
+}
+
+/* Senha de backup também tem limite próprio de tentativas (conta +
+   IP): errar a senha do arquivo repetidamente trava por 15 min. */
+async function assertBackupPasswordNotLocked(
+  user: UserRow, ctx: ActionContext,
+): Promise<void> {
+  const [userFails, ipFails] = await Promise.all([
+    countRecentAttempts(`backup-pw:user:${user.id}`, 15 * 60 * 1000),
+    countRecentAttempts(`backup-pw:ip:${ctx.ip}`, 15 * 60 * 1000),
+  ]);
+  if (userFails >= 10 || ipFails >= 30) {
+    throw new Error(
+      "Muitas tentativas com a senha de backup. Aguarde 15 minutos e tente de novo.",
+    );
+  }
+}
+async function recordBackupPasswordFailure(
+  user: UserRow, ctx: ActionContext,
+): Promise<void> {
+  await Promise.all([
+    recordAttempt(`backup-pw:user:${user.id}`),
+    recordAttempt(`backup-pw:ip:${ctx.ip}`),
+  ]);
+}
+async function clearBackupPasswordFailures(user: UserRow): Promise<void> {
+  await clearAttempts(`backup-pw:user:${user.id}`);
+}
+async function withBackupPasswordLimit<T>(
+  user: UserRow, ctx: ActionContext, run: () => Promise<T>,
+): Promise<T> {
+  await assertBackupPasswordNotLocked(user, ctx);
+  try {
+    const result = await run();
+    await clearBackupPasswordFailures(user);
+    return result;
+  } catch (err) {
+    if (err instanceof Error
+      && /Senha de backup incorreta/.test(err.message)) {
+      await recordBackupPasswordFailure(user, ctx);
+      await logAudit(user, "backup_senha_falhou", null, ctx);
+    }
+    throw err;
+  }
+}
+
 async function requireStepUp(
   user: UserRow, token: string,
   stepUpPassword: string | undefined,
@@ -1442,23 +1569,7 @@ async function requireStepUp(
 ): Promise<void> {
   const tokenHash = await sha256Hex(token);
   if (stepUpPassword) {
-    const userKey = `stepup:user:${user.id}`;
-    const ipKey = `stepup:ip:${ctx.ip}`;
-    const [userFails, ipFails] = await Promise.all([
-      countRecentAttempts(userKey, 15 * 60 * 1000),
-      countRecentAttempts(ipKey, 15 * 60 * 1000),
-    ]);
-    if (userFails >= 10 || ipFails >= 30) {
-      throw new Error(
-        "Muitas tentativas de confirmação. Aguarde 15 minutos e tente de novo.",
-      );
-    }
-    if (!(await verifyPassword(stepUpPassword, user.passwordHash))) {
-      await Promise.all([recordAttempt(userKey), recordAttempt(ipKey)]);
-      await logAudit(user, "confirmacao_senha_falhou", purpose, ctx);
-      throw new Error("Senha da conta incorreta. Confira e tente de novo.");
-    }
-    await clearAttempts(userKey);
+    await verifyPasswordRateLimited(user, stepUpPassword, purpose, ctx);
     await exec(
       "UPDATE sessions SET reauthenticated_at = ? WHERE token_hash = ? AND user_id = ?",
       [Date.now(), tokenHash, user.id],
@@ -1642,6 +1753,63 @@ function addMonthsToDate(date: string, delta: number) {
   const last = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
   const d = Math.min(day, last);
   return `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
+
+/** Recorrência que não acaba: ao abrir o painel (só o dono, nunca
+    na visão pública), cada série recorrente ganha ocorrências
+    futuras até ~12 meses à frente, a partir da última existente.
+    Idempotente: insere só onde ainda não há ocorrência da série
+    naquela data (duas aberturas simultâneas não duplicam). Quem
+    excluiu "este e os próximos" desligou o recurring do restante,
+    então a série não ressuscita. Ocorrências novas nascem
+    pendentes; no máximo 3 meses para trás são repostos (conta
+    abandonada por anos não ganha anos de pendências). */
+async function renewRecurringSeries(userId: number): Promise<void> {
+  const today = saoPauloDateKey(Date.now());
+  const horizon = addMonthsToDate(today, 11);
+  const floor = addMonthsToDate(today, -3);
+  const latest = await query(
+    `SELECT t.* FROM transactions t
+     WHERE t.user_id = ? AND t.recurring = 1 AND t.series_id IS NOT NULL
+       AND t.installment_total IS NULL
+       AND t.date = (SELECT MAX(t2.date) FROM transactions t2
+                     WHERE t2.user_id = t.user_id
+                       AND t2.series_id = t.series_id)
+     ORDER BY t.series_id ASC, t.id DESC`,
+    [userId], toTxRow,
+  );
+  const seenSeries = new Set<string>();
+  let room = MAX_TRANSACTIONS_PER_USER - await countRows(
+    "SELECT COUNT(*) AS n FROM transactions WHERE user_id = ?", [userId],
+  );
+  const now = Date.now();
+  for (const template of latest) {
+    if (!template.seriesId || seenSeries.has(template.seriesId)) continue;
+    seenSeries.add(template.seriesId);
+    for (let k = 1; k <= 24 && room > 0; k++) {
+      const date = addMonthsToDate(template.date, k);
+      if (date > horizon) break;
+      if (date < floor) continue;
+      const inserted = await query(
+        `INSERT INTO transactions
+           (user_id, type, amount_cents, date, category_id, description,
+            recurring, series_id, status, installment_current,
+            installment_total, payment_method, card_label, caixinha_id,
+            trip_id, created_at, updated_at)
+         SELECT ?, ?, ?, ?, ?, ?, 1, ?, 'pendente', NULL, NULL, ?, ?, ?, ?, ?, ?
+         WHERE NOT EXISTS (
+           SELECT 1 FROM transactions
+           WHERE user_id = ? AND series_id = ? AND date = ?)
+         RETURNING id`,
+        [userId, template.type, template.amountCents, date,
+         template.categoryId, template.description, template.seriesId,
+         template.paymentMethod, template.cardLabel, template.caixinhaId,
+         template.tripId, now, now, userId, template.seriesId, date],
+        (r) => num(r.id),
+      );
+      if (inserted.length > 0) room--;
+    }
+  }
 }
 
 function toTx(r: TxRow, catById: Map<number, CatRow>) {
@@ -2578,9 +2746,9 @@ const ENTITLEMENT_CATALOG: { key: EntitlementKey; label: string; description: st
   { key: "gastos_publicos", label: "Gastos públicos", description: "Deixar seu painel público na página inicial, por sua escolha." },
   { key: "dividir_conta", label: "Dividir conta", description: "Dividir uma conta com outra pessoa pelo @, com aceite dela." },
   { key: "assinaturas", label: "Assinaturas detectadas", description: "Detectar cobranças recorrentes e somar quanto elas custam por mês." },
-  { key: "simulador", label: "Simulador", description: "Simular compras, parcelas e investimentos antes de decidir." },
+  { key: "simulador", label: "Simulador (trava de tela)", description: "Simular compras, parcelas e investimentos antes de decidir. O cálculo acontece no aparelho: é uma trava de tela do aplicativo, não uma trava no servidor." },
   { key: "viagem", label: "Modo viagem", description: "Orçamento da viagem com os gastos vinculados e o que resta." },
-  { key: "importar_foto", label: "Importar por foto", description: "Fotografar um comprovante/extrato e revisar os lançamentos lidos no aparelho." },
+  { key: "importar_foto", label: "Importar por foto (trava de tela)", description: "Fotografar um comprovante/extrato e revisar os lançamentos lidos no aparelho. A leitura (OCR) acontece no aparelho e a foto não é enviada: é uma trava de tela do aplicativo, não uma trava no servidor." },
   { key: "importar_extrato", label: "Importar extrato", description: "Importar fatura/extrato em arquivo com conciliação dos lançamentos." },
 ];
 const entitlementLabel = (key: EntitlementKey): string =>
@@ -2858,19 +3026,62 @@ const formatBRL = (cents: number): string =>
     campo único redeemCode compartilham o mesmo contador). */
 const codeAttemptKey = (userId: number) => `code:user:${userId}`;
 
+/** Não rebaixar quem já tem plano melhor vigente: resgatar licença/
+    cupom inferior sobre plano superior ou vitalício em vigor é
+    recusado ANTES de consumir o código (a pessoa guarda o código
+    para quando o plano atual vencer). Mesmo plano: estende. Plano
+    melhor ou vitalício sobre finito: ativa. */
+async function assertPlanActivationAllowed(
+  user: UserRow, planId: number, planPriceCents: number,
+  durationDays: number | null,
+): Promise<void> {
+  const now = Date.now();
+  const currentActive = user.planId !== null
+    && user.subscriptionStatus !== "atrasada"
+    && (user.planExpiresAt === null || user.planExpiresAt > now);
+  if (!currentActive || user.planId === planId) return;
+  const current = await queryOne(
+    "SELECT * FROM plans WHERE id = ?", [user.planId], toPlanRow,
+  );
+  if (!current) return;
+  const currentLifetime = user.planExpiresAt === null;
+  const newExpiresAt = durationDays
+    ? now + durationDays * 24 * 60 * 60 * 1000 : null;
+  // Plano mais caro é upgrade mesmo com prazo menor (ex.: sair do
+  // gratuito vitalício para 30 dias do pago). Mesmo preço ou menor
+  // não pode encurtar nem trocar vitalício por prazo.
+  const inferior = planPriceCents < current.priceCents
+    || (planPriceCents <= current.priceCents
+      && ((currentLifetime && newExpiresAt !== null)
+        || (newExpiresAt !== null && user.planExpiresAt !== null
+          && newExpiresAt < user.planExpiresAt)));
+  if (inferior) {
+    throw new Error(
+      `Você já tem o plano ${current.name} vigente${currentLifetime ? " (vitalício)" : ""}, que é melhor ou mais longo que esse código. O código NÃO foi consumido: guarde para resgatar quando o plano atual vencer, ou fale com o suporte.`,
+    );
+  }
+}
+
 /** Ativa um plano na conta (licença ou cupom de 100%). Se já é o
     mesmo plano ainda válido, o prazo soma a partir do vencimento
-    atual em vez de encurtar o que a pessoa já tinha. */
+    atual em vez de encurtar o que a pessoa já tinha. Vitalício do
+    mesmo plano continua vitalício (resgate finito não impõe prazo). */
 async function activatePlan(
   user: UserRow, planId: number, planPriceCents: number,
   durationDays: number | null,
 ): Promise<number | null> {
+  await assertPlanActivationAllowed(user, planId, planPriceCents, durationDays);
   const now = Date.now();
   let expiresAt: number | null = null;
   if (durationDays) {
-    const base = user.planId === planId && user.planExpiresAt
-      && user.planExpiresAt > now ? user.planExpiresAt : now;
-    expiresAt = base + durationDays * 24 * 60 * 60 * 1000;
+    if (user.planId === planId && user.planExpiresAt === null
+        && user.subscriptionStatus !== "atrasada") {
+      expiresAt = null; // já é vitalício neste plano
+    } else {
+      const base = user.planId === planId && user.planExpiresAt
+        && user.planExpiresAt > now ? user.planExpiresAt : now;
+      expiresAt = base + durationDays * 24 * 60 * 60 * 1000;
+    }
   }
   await exec(
     `UPDATE users SET plan_id = ?, plan_expires_at = ?,
@@ -2901,6 +3112,10 @@ const loadLicense = (code: string) => queryOne(
 async function redeemLicenseHit(
   user: UserRow, license: LicenseHit, ctx: ActionContext,
 ) {
+  // Antes de consumir: plano inferior ao vigente não queima a licença.
+  await assertPlanActivationAllowed(
+    user, license.planId, license.planPrice, license.durationDays,
+  );
   const now = Date.now();
   const claimed = await query(
     `UPDATE licenses SET status = 'resgatada', redeemed_by = ?,
@@ -2958,7 +3173,18 @@ async function checkCoupon(
   if (coupon.planId && planIdArg && coupon.planId !== planIdArg) {
     return fail(`Esse cupom vale só para o plano ${coupon.planName ?? ""}.`);
   }
-  const planId = planIdArg ?? coupon.planId;
+  // Cupom de 100% precisa estar vinculado a um plano pelo admin:
+  // genérico não deixa a pessoa escolher livremente o plano mais
+  // caro para ativar de graça. A conferência do desconto continua
+  // funcionando; a ativação, não.
+  if (activate && coupon.percent >= 100 && !coupon.planId) {
+    return fail(
+      "Esse cupom de 100% não está vinculado a um plano, então não ativa plano nenhum. Fale com o suporte para o administrador vincular o cupom ao plano certo.",
+    );
+  }
+  const planId = coupon.percent >= 100 && coupon.planId
+    ? coupon.planId
+    : (planIdArg ?? coupon.planId);
   const plan = planId
     ? await queryOne("SELECT * FROM plans WHERE id = ?", [planId], toPlanRow)
     : null;
@@ -2986,6 +3212,24 @@ async function checkCoupon(
   if (!plan.active) {
     return fail("Esse plano não está disponível no momento.");
   }
+  // Uma vez por conta: o mesmo cupom de 100% não empilha prazo na
+  // mesma conta (coupon_redemptions, schema v25).
+  const already = await queryOne(
+    "SELECT redeemed_at FROM coupon_redemptions WHERE coupon_id = ? AND user_id = ?",
+    [coupon.id, user.id], (r) => num(r.redeemed_at),
+  );
+  if (already !== null) {
+    return fail(
+      "Você já resgatou esse cupom nesta conta. Cada conta só pode resgatar o mesmo cupom de 100% uma vez.",
+    );
+  }
+  // Plano inferior ao vigente: recusa sem consumir uso nem resgate.
+  try {
+    await assertPlanActivationAllowed(user, plan.id, plan.priceCents, 30);
+  } catch (err) {
+    await recordAttempt(codeAttemptKey(user.id));
+    throw err;
+  }
   const now = Date.now();
   // Consumo atômico: só desconta se ainda houver uso e validade.
   const consumed = await query(
@@ -2999,7 +3243,37 @@ async function checkCoupon(
   if (consumed.length === 0) {
     return fail("Esse cupom já atingiu o limite de usos.");
   }
-  const expiresAt = await activatePlan(user, plan.id, plan.priceCents, 30);
+  // Registra o resgate (chave primária cupom+conta): se outra
+  // requisição simultânea ganhou a corrida, devolve o uso e recusa.
+  try {
+    await exec(
+      `INSERT INTO coupon_redemptions (coupon_id, user_id, plan_id, redeemed_at)
+       VALUES (?, ?, ?, ?)`,
+      [coupon.id, user.id, plan.id, now],
+    );
+  } catch {
+    await exec(
+      "UPDATE coupons SET used_count = MAX(used_count - 1, 0) WHERE id = ?",
+      [coupon.id],
+    );
+    return fail(
+      "Você já resgatou esse cupom nesta conta. Cada conta só pode resgatar o mesmo cupom de 100% uma vez.",
+    );
+  }
+  let expiresAt: number | null;
+  try {
+    expiresAt = await activatePlan(user, plan.id, plan.priceCents, 30);
+  } catch (err) {
+    await exec(
+      "DELETE FROM coupon_redemptions WHERE coupon_id = ? AND user_id = ?",
+      [coupon.id, user.id],
+    );
+    await exec(
+      "UPDATE coupons SET used_count = MAX(used_count - 1, 0) WHERE id = ?",
+      [coupon.id],
+    );
+    throw err;
+  }
   await logAudit(user, "cupom_resgatado",
     `${coupon.code} (100% · ${plan.name} · 30 dias)`, ctx);
   await notifyUser(user.id, {
@@ -3272,34 +3546,53 @@ function validateSocialLinks(
   const out: SocialLinks = { ...existing };
   const handle = (
     value: string | null | undefined, label: string, re: RegExp,
+    hosts: string[],
   ): string | null | undefined => {
     if (value === undefined) return undefined;
     const v = (value ?? "").trim();
     if (!v) return null;
     if (/\s/.test(v)) throw new Error(`${label} inválido: não use espaços.`);
     // Usuário/handle primeiro (pode ter ponto, ex.: maria.fin); só vira
-    // URL se tiver esquema ou barra (instagram.com/maria).
+    // URL se tiver esquema ou barra (instagram.com/maria). URL de
+    // outro domínio (ou com usuário/senha embutido, via cleanUrl)
+    // não entra: campo Instagram só aponta para instagram.com etc.
     if (re.test(v)) return v;
     if (/^https?:\/\//i.test(v) || v.includes("/")) {
-      return cleanUrl(v, label);
+      const url = cleanUrl(v, label);
+      if (!url) return null;
+      const host = new URL(url).hostname.toLowerCase();
+      if (!hosts.includes(host)) {
+        throw new Error(
+          `${label} inválido: o endereço precisa ser de ${hosts[0]}.`,
+        );
+      }
+      return url;
     }
     throw new Error(`${label} inválido. Confira o usuário informado.`);
   };
-  const ig = handle(input.instagram, "Instagram", /^@?[A-Za-z0-9._]{1,30}$/);
+  const ig = handle(input.instagram, "Instagram", /^@?[A-Za-z0-9._]{1,30}$/,
+    ["instagram.com", "www.instagram.com"]);
   if (ig !== undefined) out.instagram = ig?.replace(/^@/, "") ?? null;
-  const yt = handle(input.youtube, "YouTube", /^@?[A-Za-z0-9._-]{3,50}$/);
+  const yt = handle(input.youtube, "YouTube", /^@?[A-Za-z0-9._-]{3,50}$/,
+    ["youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"]);
   if (yt !== undefined) out.youtube = yt;
-  const dc = handle(input.discord, "Discord", /^[a-z0-9._]{2,32}$/);
+  const dc = handle(input.discord, "Discord", /^[a-z0-9._]{2,32}$/,
+    ["discord.com", "www.discord.com", "discord.gg"]);
   if (dc !== undefined) out.discord = dc;
   if (input.whatsapp !== undefined) {
     const v = (input.whatsapp ?? "").trim();
     if (!v) out.whatsapp = null;
     else {
-      const digits = v.replace(/\D/g, "");
-      if (!/^\+?[0-9 ()-]+$/.test(v) || digits.length < 10 || digits.length > 15) {
+      // Aceita número ou link wa.me/whatsapp.com do próprio número;
+      // guarda só os dígitos (o link é montado na exibição).
+      const urlMatch = /^(?:https?:\/\/)?(?:wa\.me|api\.whatsapp\.com\/send\?phone=)\/?([0-9]+)$/i
+        .exec(v);
+      const digits = (urlMatch?.[1] ?? v).replace(/\D/g, "");
+      if ((!urlMatch && !/^\+?[0-9 ()-]+$/.test(v))
+        || digits.length < 10 || digits.length > 15) {
         throw new Error("WhatsApp inválido: informe DDD + número (ex.: 11 99999-9999).");
       }
-      out.whatsapp = v;
+      out.whatsapp = digits;
     }
   }
   if (input.contactEmail !== undefined) {
@@ -3701,6 +3994,7 @@ async function deleteUserCascade(target: UserRow) {
     stmt("DELETE FROM notifications WHERE user_id = ?"),
     stmt("DELETE FROM content_engagement WHERE user_id = ?"),
     stmt("DELETE FROM user_goals WHERE user_id = ?"),
+    stmt("DELETE FROM coupon_redemptions WHERE user_id = ?"),
     stmt("DELETE FROM user_preferences WHERE user_id = ?"),
     stmt("DELETE FROM subscription_payments WHERE user_id = ?"),
     // Schema v21: divisões dos dois lados somem (o lançamento da
@@ -3810,11 +4104,13 @@ export const actions: Record<string, Handler> = {
       const existing = await queryOne(
         "SELECT * FROM users WHERE email = ?", [args.email], toUserRow,
       );
-      if (existing) throw new Error("Já existe uma conta com esse e-mail. Faça login.");
+      // Mensagem genérica igual para e-mail e nickname em uso: não
+      // confirma qual dos dois já tem conta (enumeração).
+      if (existing) throw new Error("Não foi possível criar a conta com esses dados. Se você já tem conta, faça login; senão, confira e-mail e nickname e tente outro.");
       const nickTaken = await queryOne(
         "SELECT * FROM users WHERE username = ?", [username], toUserRow,
       );
-      if (nickTaken) throw new Error("Esse nickname já está em uso. Escolha outro.");
+      if (nickTaken) throw new Error("Não foi possível criar a conta com esses dados. Se você já tem conta, faça login; senão, confira e-mail e nickname e tente outro.");
 
       // Inserção atômica: o papel e o limite são decididos no próprio
       // INSERT, então dois registros simultâneos não viram dois admins
@@ -3840,7 +4136,7 @@ export const actions: Record<string, Handler> = {
         );
       } catch (err) {
         if (err instanceof Error && /unique|constraint/i.test(err.message)) {
-          throw new Error("Já existe uma conta com esse e-mail ou nickname. Faça login ou escolha outro nickname.");
+          throw new Error("Não foi possível criar a conta com esses dados. Se você já tem conta, faça login; senão, confira e-mail e nickname e tente outro.");
         }
         throw err;
       }
@@ -4039,12 +4335,12 @@ export const actions: Record<string, Handler> = {
 
   totpSetupStart: defineAction(
     z.object({ token: tokenField, password: z.string().min(1, "Informe sua senha.").max(200) }),
-    async (args) => {
+    async (args, ctx) => {
       const user = await requireUser(args.token);
       if (user.totpEnabled) throw new Error("A verificação em duas etapas já está ativa nesta conta.");
-      if (!(await verifyPassword(args.password, user.passwordHash))) {
-        throw new Error("Senha incorreta.");
-      }
+      await verifyPasswordRateLimited(
+        user, args.password, "ativar 2FA", ctx, "Senha incorreta.",
+      );
       // 160 bits de segredo, como recomendam os autenticadores.
       const secret = base32Encode(crypto.getRandomValues(new Uint8Array(20)));
       const expiresAt = Date.now() + TOTP_SETUP_TTL_MS;
@@ -4102,9 +4398,9 @@ export const actions: Record<string, Handler> = {
       if (!user.totpEnabled || !user.totpSecret) {
         throw new Error("A verificação em duas etapas não está ativa nesta conta.");
       }
-      if (!(await verifyPassword(args.password, user.passwordHash))) {
-        throw new Error("Senha incorreta.");
-      }
+      await verifyPasswordRateLimited(
+        user, args.password, "desativar 2FA", ctx, "Senha incorreta.",
+      );
       const counter = await verifyTotpCode(user.totpSecret, args.code, user.totpLastCounter);
       const ok = counter !== null || (await consumeRecoveryCode(user.id, args.code));
       if (!ok) throw new Error("Código incorreto. Confira o código e tente de novo.");
@@ -4320,9 +4616,10 @@ export const actions: Record<string, Handler> = {
     }),
     async (args, ctx) => {
       const user = await requireUser(args.token);
-      if (!(await verifyPassword(args.currentPassword, user.passwordHash))) {
-        throw new Error("Senha atual incorreta.");
-      }
+      await verifyPasswordRateLimited(
+        user, args.currentPassword, "trocar senha", ctx,
+        "Senha atual incorreta.",
+      );
       const weak = strongPasswordError(args.newPassword, user.email, user.name);
       if (weak) throw new Error(weak);
       await exec("UPDATE users SET password_hash = ? WHERE id = ?",
@@ -4390,7 +4687,9 @@ export const actions: Record<string, Handler> = {
           `UPDATE users SET name = ?, username = ?, profile_visibility = ?,
                   bio = ?, social_links = ?, public_expenses = ?,
                   public_expenses_mask_values = ? WHERE id = ?`,
-          [args.name, username, args.visibility, args.bio?.trim() || null,
+          // Bio omitida preserva a atual; bio vazia apaga de propósito.
+          [args.name, username, args.visibility,
+           args.bio === undefined ? user.bio : (args.bio.trim() || null),
            JSON.stringify(socialLinks), publicExpenses ? 1 : 0,
            publicExpensesMask ? 1 : 0, user.id],
         );
@@ -4548,9 +4847,10 @@ export const actions: Record<string, Handler> = {
     }),
     async (args, ctx) => {
       const user = await requireUser(args.token);
-      if (!(await verifyPassword(args.password, user.passwordHash))) {
-        throw new Error("Senha incorreta.");
-      }
+      await verifyPasswordRateLimited(
+        user, args.password, "gerar códigos de recuperação", ctx,
+        "Senha incorreta.",
+      );
       const codes = Array.from({ length: 5 }, newRecoveryCode);
       const now = Date.now();
       const writes: { sql: string; args: (string | number)[] }[] = [
@@ -4600,6 +4900,7 @@ export const actions: Record<string, Handler> = {
         );
         codeOk = rows.length > 0;
       }
+      if (user) await refreshSuspension(user);
       if (!user || !codeOk || user.suspended) {
         await Promise.all([recordAttempt(emailKey), recordAttempt(ipKey)]);
         if (user) await logAudit(user, "recuperacao_falhou", null, ctx);
@@ -4624,10 +4925,20 @@ export const actions: Record<string, Handler> = {
             [counter, user.id]);
         }
       }
-      await exec(
-        "UPDATE account_recovery_codes SET used_at = ? WHERE user_id = ? AND code_hash = ? AND used_at IS NULL",
+      // Consumo atômico: só quem atualizar a linha ainda não usada
+      // (exatamente 1) troca a senha — duas requisições simultâneas
+      // com o mesmo código não passam as duas.
+      const consumedCode = await query(
+        `UPDATE account_recovery_codes SET used_at = ?
+         WHERE user_id = ? AND code_hash = ? AND used_at IS NULL
+         RETURNING id`,
         [Date.now(), user.id, await sha256Hex(normalized)],
+        (r) => num(r.id),
       );
+      if (consumedCode.length !== 1) {
+        await Promise.all([recordAttempt(emailKey), recordAttempt(ipKey)]);
+        throw new Error(generic);
+      }
       await exec("UPDATE users SET password_hash = ? WHERE id = ?",
         [await hashPassword(args.newPassword), user.id]);
       await batchExec([
@@ -4783,6 +5094,13 @@ export const actions: Record<string, Handler> = {
   passkeyLoginOptions: defineAction(
     z.object({}),
     async (_args, ctx) => {
+      // Sem login, mas com teto persistente por IP: cada pedido
+      // cria um desafio no banco, então conta como tentativa.
+      const ipKey = `passkey-options:ip:${ctx.ip}`;
+      if ((await countRecentAttempts(ipKey, 15 * 60 * 1000)) >= 30) {
+        throw new Error("Muitas tentativas. Aguarde 15 minutos e tente de novo.");
+      }
+      await recordAttempt(ipKey);
       const challenge = await newWebauthnChallenge(null, "login");
       return { challenge, rpId: rpIdOf(ctx) };
     },
@@ -4817,6 +5135,7 @@ export const actions: Record<string, Handler> = {
       const authData = fromBase64Url(args.authenticatorData);
       const signature = fromBase64Url(args.signature);
       const clientDataRaw = fromBase64Url(args.clientDataJSON);
+      if (cred) await refreshSuspension(cred.user);
       if (!consumed || !cred || !authData || !signature || !clientDataRaw
         || cred.user.suspended) {
         await recordAttempt(ipKey);
@@ -5427,6 +5746,13 @@ export const actions: Record<string, Handler> = {
         const plan = await queryOne("SELECT * FROM plans WHERE id = ?", [args.planId], toPlanRow);
         if (!plan) throw new Error("Plano do cupom não encontrado.");
       }
+      // Cupom de 100% ativa plano de verdade: sem plano vinculado,
+      // quem resgata escolheria o plano mais caro de graça.
+      if (args.percent >= 100 && !args.planId) {
+        throw new Error(
+          "Cupom de 100% precisa estar vinculado a um plano específico. Escolha o plano que ele ativa (cada conta só resgata o mesmo cupom uma vez).",
+        );
+      }
       let expiresAt: number | null = null;
       if (args.expiresAt) {
         const ts = Date.parse(args.expiresAt);
@@ -5471,6 +5797,7 @@ export const actions: Record<string, Handler> = {
     z.object({ token: tokenField, id: z.number().int().positive() }),
     async (args, ctx) => {
       const admin = await requireAdmin(args.token);
+      await exec("DELETE FROM coupon_redemptions WHERE coupon_id = ?", [args.id]);
       const rows = await query(
         "DELETE FROM coupons WHERE id = ? RETURNING code", [args.id],
         (r) => String(r.code),
@@ -5527,7 +5854,7 @@ export const actions: Record<string, Handler> = {
     }),
     async (args) => {
       await requireAdmin(args.token);
-      const like = `%${(args.query ?? "").toUpperCase()}%`;
+      const like = `%${likeEscape((args.query ?? "").toUpperCase())}%`;
       const rows = await query(
         `SELECT l.*, p.name AS plan_name,
                 u.name AS redeemed_name, u.email AS redeemed_email,
@@ -5536,9 +5863,9 @@ export const actions: Record<string, Handler> = {
          JOIN plans p ON p.id = l.plan_id
          LEFT JOIN users u ON u.id = l.redeemed_by
          WHERE (? = 'todas' OR l.status = ?)
-           AND (l.code LIKE ? OR upper(p.name) LIKE ?
-                OR upper(coalesce(u.email, '')) LIKE ?
-                OR upper(coalesce(u.username, '')) LIKE ?)
+           AND (l.code LIKE ? ESCAPE '\\' OR upper(p.name) LIKE ? ESCAPE '\\'
+                OR upper(coalesce(u.email, '')) LIKE ? ESCAPE '\\'
+                OR upper(coalesce(u.username, '')) LIKE ? ESCAPE '\\')
          ORDER BY l.id DESC LIMIT 200`,
         [args.status, args.status, like, like, like, like],
         (r) => ({
@@ -5757,6 +6084,20 @@ export const actions: Record<string, Handler> = {
       if (!target || target.suspended || target.id === user.id) {
         throw new Error(generic);
       }
+      // Anti-spam por par: criar/cancelar em ciclo não pode virar
+      // enxurrada de notificações para a mesma pessoa. Conta os
+      // pedidos das últimas 24h entre as duas contas (qualquer
+      // situação), a partir dos registros que já existem.
+      const pairToday = await count(
+        `SELECT count(*) AS n FROM split_requests
+         WHERE creator_id = ? AND target_id = ? AND created_at >= ?`,
+        [user.id, target.id, Date.now() - 24 * 60 * 60 * 1000],
+      );
+      if (pairToday >= 10) {
+        throw new Error(
+          "Você já criou muitas divisões para essa pessoa nas últimas 24 horas. Aguarde um pouco antes de criar outra para ela.",
+        );
+      }
       const now = Date.now();
       const inserted = await queryOne(
         `INSERT INTO split_requests
@@ -5834,6 +6175,8 @@ export const actions: Record<string, Handler> = {
           throw new Error("Solicitação não encontrada ou já respondida.");
         }
       } else {
+        await assertTransactionRoom(split.creatorId, 1);
+        await assertTransactionRoom(split.targetId, 1);
         const [creatorCatId, targetCatId] = await Promise.all([
           splitCategoryId(split.creatorId, split.categoryName),
           splitCategoryId(split.targetId, split.categoryName),
@@ -5938,7 +6281,16 @@ export const actions: Record<string, Handler> = {
       if (rows.length === 0) {
         throw new Error("Solicitação não encontrada ou já respondida.");
       }
-      await notifyUser(split.targetId, {
+      // Cancelar sempre pode; notificar, nem sempre: depois de
+      // vários cancelamentos para a mesma pessoa em 24h, o aviso é
+      // omitido para não virar spam (o pedido some da lista dela).
+      const cancelsToday = await count(
+        `SELECT count(*) AS n FROM split_requests
+         WHERE creator_id = ? AND target_id = ? AND status = 'cancelada'
+           AND responded_at >= ?`,
+        [user.id, split.targetId, Date.now() - 24 * 60 * 60 * 1000],
+      );
+      if (cancelsToday <= 5) await notifyUser(split.targetId, {
         type: "split_cancelled", title: "Divisão cancelada",
         message: `${atHandle(user.username, user.name)} cancelou a divisão `
           + `de "${split.description}" (${formatBRL(split.shareCents)}).`,
@@ -6243,6 +6595,14 @@ export const actions: Record<string, Handler> = {
         "SELECT count(*) AS n FROM tickets WHERE user_id = ? AND status <> 'fechado'",
         [user.id],
       );
+      const totalTickets = await count(
+        "SELECT count(*) AS n FROM tickets WHERE user_id = ?", [user.id],
+      );
+      if (totalTickets >= MAX_TICKETS_PER_USER) {
+        throw new Error(
+          `Limite de ${MAX_TICKETS_PER_USER.toLocaleString("pt-BR")} tickets por conta atingido. Fale com o suporte por outro canal.`,
+        );
+      }
       if (open >= site.maxOpenTickets) {
         throw new Error(
           `Você já tem ${site.maxOpenTickets} tickets abertos. Feche ou aguarde um deles antes de abrir outro.`,
@@ -6381,6 +6741,15 @@ export const actions: Record<string, Handler> = {
       }
       if (args.internal && ticket.userId === user.id) {
         throw new Error("Nota interna não pode ser criada no seu próprio ticket.");
+      }
+      const messageCount = await count(
+        "SELECT count(*) AS n FROM ticket_messages WHERE ticket_id = ?",
+        [args.ticketId],
+      );
+      if (messageCount >= MAX_TICKET_MESSAGES_PER_TICKET) {
+        throw new Error(
+          "Este ticket atingiu o limite de mensagens. Feche e abra um novo ticket para continuar.",
+        );
       }
       const now = Date.now();
       if (asAdmin) {
@@ -6577,7 +6946,7 @@ export const actions: Record<string, Handler> = {
     }),
     async (args) => {
       const admin = await requireAdmin(args.token);
-      const like = `%${(args.query ?? "").toLowerCase()}%`;
+      const like = `%${likeEscape((args.query ?? "").toLowerCase())}%`;
       const rows = await query(
         `SELECT t.*, a.name AS assigned_name,
                 u.name AS owner_name, u.email AS owner_email,
@@ -6594,10 +6963,11 @@ export const actions: Record<string, Handler> = {
                   ELSE 1 END)
            AND (? IS NULL OR t.category_id = ?)
            AND (? IS NULL OR t.priority = ?)
-           AND (lower(t.subject) LIKE ? OR lower(u.name) LIKE ?
-                OR lower(u.email) LIKE ?
-                OR lower(coalesce(u.username, '')) LIKE ?
-                OR lower(coalesce(t.category_name, t.category)) LIKE ?)
+           AND (lower(t.subject) LIKE ? ESCAPE '\\'
+                OR lower(u.name) LIKE ? ESCAPE '\\'
+                OR lower(u.email) LIKE ? ESCAPE '\\'
+                OR lower(coalesce(u.username, '')) LIKE ? ESCAPE '\\'
+                OR lower(coalesce(t.category_name, t.category)) LIKE ? ESCAPE '\\')
          ORDER BY (t.status = 'fechado') ASC,
                   CASE t.priority WHEN 'alta' THEN 0 WHEN 'media' THEN 1 ELSE 2 END,
                   t.updated_at DESC
@@ -6924,7 +7294,7 @@ export const actions: Record<string, Handler> = {
       await requireStepUp(admin, args.token, args.stepUpPassword,
         "conectar OneDrive do backup", ctx);
       await logAudit(admin, "backup_conectar_inicio", null, ctx);
-      return startOneDriveConnect();
+      return startOneDriveConnect(admin.id, args.token);
     },
   ),
 
@@ -6955,7 +7325,8 @@ export const actions: Record<string, Handler> = {
       const admin = await requireAdmin(args.token);
       await requireStepUp(admin, args.token, args.stepUpPassword,
         "definir senha de backup", ctx);
-      const result = await setBackupPassword(args.password, args.currentPassword, args.reset);
+      const result = await withBackupPasswordLimit(admin, ctx, () =>
+        setBackupPassword(args.password, args.currentPassword, args.reset));
       await logAudit(admin, "backup_senha_definida", args.reset ? "redefinição" : null, ctx);
       return result;
     },
@@ -6997,7 +7368,8 @@ export const actions: Record<string, Handler> = {
       const admin = await requireAdmin(args.token);
       await requireStepUp(admin, args.token, args.stepUpPassword,
         "restaurar backup", ctx);
-      const result = await restoreBackup(admin.id, args.fileContent, args.password);
+      const result = await withBackupPasswordLimit(admin, ctx, () =>
+        restoreBackup(admin.id, args.fileContent, args.password));
       await logAudit(admin, "backup_restaurado",
         result.full
           ? `completo: ${result.users} contas, ${result.transactions} lançamentos`
@@ -7019,7 +7391,8 @@ export const actions: Record<string, Handler> = {
       const admin = await requireAdmin(args.token);
       await requireStepUp(admin, args.token, args.stepUpPassword,
         "restaurar backup do OneDrive", ctx);
-      const result = await restoreLatestFromOneDrive(admin.id, args.password);
+      const result = await withBackupPasswordLimit(admin, ctx, () =>
+        restoreLatestFromOneDrive(admin.id, args.password));
       await logAudit(admin, "backup_restaurado",
         `${result.fileName}: ${result.users} contas, ${result.transactions} lançamentos`,
         ctx);
@@ -7053,6 +7426,9 @@ export const actions: Record<string, Handler> = {
       const rangeStart = [prevRange.start, evoStart, yearStart].sort()[0] ?? start;
       const rangeEnd = [end, yearEnd].sort().at(-1) ?? end;
       const todayKey = saoPauloDateKey(Date.now());
+      // Recorrências renovam ao abrir o próprio painel (nunca na
+      // visão pública/somente leitura).
+      if (!readOnly) await renewRecurringSeries(user.id);
       // Janela das compras no crédito larga o bastante para cobrir os
       // ciclos atual/anterior e os fechamentos/vencimentos do calendário
       // do mês aberto, sem depender dos cartões: o excedente é filtrado
@@ -7846,6 +8222,10 @@ export const actions: Record<string, Handler> = {
       if (!cat || cat.type !== args.type) throw new Error("Categoria inválida para este tipo de lançamento.");
       const caixinhaId = await validateCaixinhaLink(user.id, cat, args.caixinhaId ?? null);
       const tripId = await validateTripLink(user.id, args.tripId ?? null);
+      // Vincular é usar o recurso: sem o plano, não vincula caixinha/
+      // viagem nova (ler/excluir o que já existe continua livre).
+      if (caixinhaId !== null) await assertEntitlement(user, "caixinhas");
+      if (tripId !== null) await assertEntitlement(user, "viagem");
 
       const parcelado = args.installments > 1;
       const seriesId = args.recurring || parcelado
@@ -7879,6 +8259,7 @@ export const actions: Record<string, Handler> = {
         }));
       }
 
+      await assertTransactionRoom(user.id, values.length);
       // Parcelas e recorrências herdam a mesma forma de pagamento e o
       // vínculo com a caixinha; só as ocorrências já pagas (a primeira)
       // ajustam o saldo dela agora — as pendentes ajustam ao baixar.
@@ -7946,6 +8327,14 @@ export const actions: Record<string, Handler> = {
       const tripId = await validateTripLink(
         user.id, args.tripId === undefined ? tx.tripId : args.tripId,
       );
+      // Vínculo NOVO é uso do recurso; manter o vínculo que já
+      // existia ao editar o próprio lançamento não é barrado.
+      if (caixinhaId !== null && caixinhaId !== tx.caixinhaId) {
+        await assertEntitlement(user, "caixinhas");
+      }
+      if (tripId !== null && tripId !== tx.tripId) {
+        await assertEntitlement(user, "viagem");
+      }
       const deltas = new Map<number, number>();
       addEffect(deltas, caixinhaEffectOf(tx), -1);
       addEffect(deltas, caixinhaEffectOf({
@@ -8018,6 +8407,14 @@ export const actions: Record<string, Handler> = {
         (r) => num(r.id),
       );
       await commitCaixinhaPlan(user.id, caixinhaPlan);
+      // "Este e os próximos" encerra a recorrência: o que sobrou da
+      // série não gera ocorrências novas ao abrir o painel.
+      if (args.mode === "futuros" && tx.seriesId) {
+        await exec(
+          "UPDATE transactions SET recurring = 0 WHERE user_id = ? AND series_id = ?",
+          [user.id, tx.seriesId],
+        );
+      }
       return { deleted: rows.length };
     },
   ),
@@ -8068,10 +8465,10 @@ export const actions: Record<string, Handler> = {
          ORDER BY date ASC, id ASC`,
         params, toTxRow, LARGE_QUERY_TIMEOUT_MS,
       );
-      // "Contém" filtrado aqui para respeitar acentos e maiúsculas.
-      const needle = args.descriptionContains.trim().toLowerCase();
+      // "Contém" sem acento nem maiúscula: "cartao" acha "Cartão".
+      const needle = normalizeText(args.descriptionContains.trim());
       const matched = needle
-        ? rows.filter((r) => r.description.toLowerCase().includes(needle))
+        ? rows.filter((r) => normalizeText(r.description).includes(needle))
         : rows;
       const LIMIT = 1000;
       return {
@@ -8157,6 +8554,14 @@ export const actions: Record<string, Handler> = {
       );
       if (siblings.some((c) => c.name.trim().toLowerCase() === args.name.trim().toLowerCase())) {
         throw new Error("Já existe uma categoria com esse nome.");
+      }
+      const totalCategories = await count(
+        "SELECT count(*) AS n FROM categories WHERE user_id = ?", [user.id],
+      );
+      if (totalCategories >= MAX_CATEGORIES_PER_USER) {
+        throw new Error(
+          `Limite de ${MAX_CATEGORIES_PER_USER} categorias por conta atingido. Exclua uma categoria sem uso para criar outra.`,
+        );
       }
       const inserted = await queryOne(
         `INSERT INTO categories (user_id, type, name, color, is_default, sort, created_at)
@@ -8325,6 +8730,14 @@ export const actions: Record<string, Handler> = {
       if (missingCategories.size > 200) {
         throw new Error("O arquivo criaria categorias demais (máximo de 200 novas por importação). Confira o arquivo.");
       }
+      if (cats.length + missingCategories.size > MAX_CATEGORIES_PER_USER) {
+        throw new Error(
+          `A importação passaria do limite de ${MAX_CATEGORIES_PER_USER} categorias por conta. Confira o arquivo.`,
+        );
+      }
+      // Só os novos contam para o teto: reimportar/atualizar o que
+      // já existe continua liberado mesmo com a conta no limite.
+      await assertTransactionRoom(user.id, toImport.length);
       let categoriesCreated = 0;
       const now = Date.now();
       for (const e of args.entries) {
@@ -8775,6 +9188,7 @@ export const actions: Record<string, Handler> = {
     }),
     async (args) => {
       const user = await requireUser(args.token);
+      await assertEntitlement(user, "faturas");
       const matchText = args.matchText?.trim() ? args.matchText.trim() : null;
       await assertCardMatchAvailable(user.id, matchText, args.id);
       const rows = await query(
@@ -8830,6 +9244,7 @@ export const actions: Record<string, Handler> = {
     }),
     async (args) => {
       const user = await requireUser(args.token);
+      await assertEntitlement(user, "faturas");
       const todayKey = saoPauloDateKey(Date.now());
       if (args.paidDate > todayKey) {
         throw new Error("A data do pagamento não pode ser no futuro.");
@@ -8957,6 +9372,17 @@ export const actions: Record<string, Handler> = {
     async (args) => {
       const user = await requireUser(args.token);
       await assertEntitlement(user, "caixinhas");
+      if (args.netCents > args.grossCents) {
+        throw new Error(
+          "O valor líquido não pode ser maior que o bruto. Confira os valores da caixinha.",
+        );
+      }
+      if (args.maturityDate && args.maturityDate.length === 10
+        && args.maturityDate < saoPauloDateKey(Date.now())) {
+        throw new Error(
+          "A data de vencimento já passou. Confira a data ou deixe o campo vazio.",
+        );
+      }
       const now = Date.now();
       const inserted = await queryOne(
         `INSERT INTO caixinhas
@@ -8990,6 +9416,32 @@ export const actions: Record<string, Handler> = {
     }),
     async (args) => {
       const user = await requireUser(args.token);
+      await assertEntitlement(user, "caixinhas");
+      if (args.netCents > args.grossCents) {
+        throw new Error(
+          "O valor líquido não pode ser maior que o bruto. Confira os valores da caixinha.",
+        );
+      }
+      const existingCaixinha = await queryOne(
+        "SELECT maturity_month FROM caixinhas WHERE id = ? AND user_id = ?",
+        [args.id, user.id],
+        (r) => (r.maturity_month ? String(r.maturity_month) : null),
+      );
+      if (existingCaixinha === null && !(await queryOne(
+        "SELECT id FROM caixinhas WHERE id = ? AND user_id = ?",
+        [args.id, user.id], (r) => num(r.id),
+      ))) {
+        throw new Error("Caixinha não encontrada.");
+      }
+      // Vencimento passado só barra se for data NOVA: caixinha que já
+      // venceu continua editável nos outros campos.
+      if (args.maturityDate && args.maturityDate.length === 10
+        && args.maturityDate < saoPauloDateKey(Date.now())
+        && args.maturityDate !== existingCaixinha) {
+        throw new Error(
+          "A data de vencimento já passou. Confira a data ou deixe o campo vazio.",
+        );
+      }
       const rows = await query(
         `UPDATE caixinhas
          SET name = ?, kind = ?, cdi_percent = ?, gross_cents = ?,
@@ -9576,14 +10028,19 @@ export const actions: Record<string, Handler> = {
       token: tokenField,
       name: z.string().trim().min(1, "Dê um nome à imagem.").max(120),
       purpose: z.enum(MEDIA_PURPOSES).default("geral"),
-      dataBase64: z.string().min(100).max(4_000_000),
+      // Imagem válida bem pequena (ex.: GIF de 1x1) tem base64 curto:
+      // o mínimo é só para barrar campo vazio, com erro em pt-BR.
+      dataBase64: z.string()
+        .min(16, "Arquivo de imagem inválido ou vazio. Escolha outra imagem.")
+        .max(4_000_000, "Imagem grande demais. Reduza o tamanho e tente de novo."),
     }),
     async (args, ctx) => {
       const admin = await requireAdmin(args.token);
-      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(args.dataBase64)) {
+      const compact = args.dataBase64.replace(/\s+/g, "");
+      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(compact)) {
         throw new Error("Arquivo de imagem inválido. Escolha outra imagem.");
       }
-      const bytes = Buffer.from(args.dataBase64, "base64");
+      const bytes = Buffer.from(compact, "base64");
       if (bytes.length === 0 || bytes.length > MAX_IMAGE_BYTES) {
         throw new Error(
           `Imagem grande demais (máximo ${Math.round(MAX_IMAGE_BYTES / 1024 / 1024)} MB). `
@@ -9691,9 +10148,12 @@ export const actions: Record<string, Handler> = {
       const target = await queryOne(
         "SELECT * FROM users WHERE username = ?", [username], toUserRow,
       );
-      if (!target) throw new Error("Usuário não encontrado.");
-      if (target.id === user.id) {
-        throw new Error("Você não pode denunciar a própria conta.");
+      // Genérico igual para @ inexistente e para a própria conta:
+      // não confirma existência de conta pelo erro da denúncia.
+      if (!target || target.id === user.id) {
+        throw new Error(
+          "Não foi possível enviar a denúncia para esse usuário. Confira o @ e tente de novo.",
+        );
       }
       const open = await count(
         `SELECT count(*) AS n FROM reports
@@ -10117,9 +10577,10 @@ export const actions: Record<string, Handler> = {
     }),
     async (args, ctx) => {
       const user = await requireUser(args.token);
-      if (!(await verifyPassword(args.password, user.passwordHash))) {
-        throw new Error("Senha incorreta. A conta não foi excluída.");
-      }
+      await verifyPasswordRateLimited(
+        user, args.password, "excluir conta", ctx,
+        "Senha incorreta. A conta não foi excluída.",
+      );
       await assertNotLastAdmin(user, "excluir");
       await deleteUserCascade(user);
       await logAudit(null, "conta_excluida",
@@ -10256,6 +10717,14 @@ export const actions: Record<string, Handler> = {
         if (rows.length === 0) throw new Error("Meta não encontrada.");
         id = args.id;
       } else {
+        const totalGoals = await count(
+          "SELECT count(*) AS n FROM user_goals WHERE user_id = ?", [user.id],
+        );
+        if (totalGoals >= MAX_GOALS_PER_USER) {
+          throw new Error(
+            `Limite de ${MAX_GOALS_PER_USER} metas por conta atingido. Exclua uma meta antiga para criar outra.`,
+          );
+        }
         const created = await queryOne(
           `INSERT INTO user_goals
              (user_id, title, target_cents, current_cents, deadline,

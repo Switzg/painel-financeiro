@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { db, ensureSchema } from "./db.js";
+import { safeRichUrl, sanitizeRichHtml } from "./richText.js";
 
 /* Backup automático criptografado no OneDrive (Microsoft Graph).
  *
@@ -332,7 +333,9 @@ export async function getBackupStatus() {
 
 /* ---------------- conexão OAuth com a Microsoft ---------------- */
 
-export async function startOneDriveConnect(): Promise<{ authorizeUrl: string }> {
+export async function startOneDriveConnect(
+  adminUserId: number, sessionToken: string,
+): Promise<{ authorizeUrl: string }> {
   await ensureSchema();
   if (!clientId() || !clientSecret()) {
     throw new Error("OneDrive ainda não configurado no servidor (faltam as credenciais do aplicativo Microsoft).");
@@ -345,8 +348,15 @@ export async function startOneDriveConnect(): Promise<{ authorizeUrl: string }> 
   await db().batch([
     { sql: "DELETE FROM oauth_states WHERE expires_at < ?", args: [now] },
     {
-      sql: "INSERT INTO oauth_states (state_hash, expires_at, created_at) VALUES (?, ?, ?)",
-      args: [await sha256Hex(state), now + STATE_TTL_MS, now],
+      // Amarrado à sessão do admin que iniciou: o retorno só é
+      // aceito do mesmo navegador/sessão (só o SHA-256 do token).
+      sql: `INSERT INTO oauth_states
+              (state_hash, expires_at, created_at, admin_user_id, session_hash)
+            VALUES (?, ?, ?, ?, ?)`,
+      args: [
+        await sha256Hex(state), now + STATE_TTL_MS, now,
+        adminUserId, await sha256Hex(sessionToken),
+      ],
     },
   ], "write");
   const params = new URLSearchParams({
@@ -391,16 +401,33 @@ async function tokenRequest(form: Record<string, string>): Promise<{
 /** Callback do OAuth: confere o state (uso único, 10 min), troca o
     código por tokens e guarda só o refresh token no servidor. */
 export async function handleOneDriveCallback(
-  code: string | null, state: string | null,
+  code: string | null, state: string | null, sessionToken: string | null,
 ): Promise<{ ok: boolean }> {
   await ensureSchema();
   if (!code || !state || code.length > 4096 || state.length > 200) return { ok: false };
+  if (!sessionToken) return { ok: false };
   const stateHash = await sha256Hex(state);
+  const sessionHash = await sha256Hex(sessionToken);
+  // Uso único E amarrado à sessão do admin que iniciou a conexão:
+  // sem o cookie da mesma sessão (ou com outra), nada é consumido
+  // nem conectado. States antigos sem vínculo caem aqui também —
+  // basta iniciar a conexão de novo.
   const found = await db().execute({
-    sql: "DELETE FROM oauth_states WHERE state_hash = ? AND expires_at >= ? RETURNING state_hash",
-    args: [stateHash, Date.now()],
+    sql: `DELETE FROM oauth_states
+           WHERE state_hash = ? AND expires_at >= ? AND session_hash = ?
+           RETURNING admin_user_id`,
+    args: [stateHash, Date.now(), sessionHash],
   });
   if (found.rows.length === 0) return { ok: false };
+  const adminUserId = Number(found.rows[0]?.admin_user_id ?? 0);
+  if (!adminUserId) return { ok: false };
+  const admin = await db().execute({
+    sql: `SELECT u.id FROM sessions s JOIN users u ON u.id = s.user_id
+           WHERE s.token_hash = ? AND s.expires_at > ?
+             AND u.id = ? AND u.role = 'admin' AND u.suspended = 0`,
+    args: [sessionHash, Date.now(), adminUserId],
+  });
+  if (admin.rows.length === 0) return { ok: false };
   try {
     const tokens = await tokenRequest({
       grant_type: "authorization_code",
@@ -638,6 +665,10 @@ const BACKUP_TABLES: BackupTable[] = [
     used_count:int expires_at:int? active:int created_at:int updated_at:int`),
   spec("licenses", `id:int code:text plan_id:int duration_days:int? status:text
     redeemed_by:int? redeemed_at:int? created_by:int? created_at:int`),
+  // Resgates de cupom 100% (schema v25): sem eles, restaurar um
+  // backup liberaria resgatar o mesmo cupom de novo.
+  spec("coupon_redemptions",
+    "coupon_id:int user_id:int plan_id:int? redeemed_at:int"),
   spec("notifications", `id:int user_id:int type:text title:text message:text
     link_kind:text? link_id:int? read_at:int? created_at:int`),
   spec("news", `id:int title:text summary:text body:text category:text
@@ -1146,6 +1177,7 @@ const BACKUP_REFS: Record<string, Record<string, string>> = {
   ticket_messages: { ticket_id: "tickets", author_user_id: "users" },
   coupons: { plan_id: "plans" },
   licenses: { plan_id: "plans", redeemed_by: "users", created_by: "users" },
+  coupon_redemptions: { coupon_id: "coupons", user_id: "users", plan_id: "plans" },
   notifications: { user_id: "users" },
   news: { author_id: "users" },
   reports: { reporter_id: "users", reported_user_id: "users", assigned_admin_id: "users" },
@@ -1171,6 +1203,7 @@ const BACKUP_UNIQUES: Record<string, string[]> = {
   content_engagement: ["kind+item_id+user_id+action"],
   media: ["sha256"],
   coupons: ["code"],
+  coupon_redemptions: ["coupon_id+user_id"],
   licenses: ["code"],
   ticket_categories: ["slug"],
   passkey_credentials: ["credential_id"],
@@ -1180,6 +1213,87 @@ const BACKUP_UNIQUES: Record<string, string[]> = {
 
 function invalidBackup(): Error {
   return new Error("Conteúdo do backup inválido.");
+}
+
+
+/* Sanitização do conteúdo restaurado: um backup adulterado (ou de
+   outra instalação) não pode plantar HTML/link/configuração que o
+   site não aceitaria pela interface. Corpo de aviso passa pelo
+   mesmo sanitizador da publicação; link/imagem só http(s) sem
+   usuário embutido (ou caminho interno de mídia mascarado);
+   app_settings só chaves conhecidas com valor válido — o resto é
+   descartado, não restaurado. */
+function restoreSafeImageUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const v = value.trim();
+  if (!v) return null;
+  if (/^\/api\/media\?t=[A-Za-z0-9_-]{43,64}$/.test(v)) return v;
+  return safeRichUrl(v);
+}
+function restoreSafeLinkUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const v = value.trim();
+  if (!v) return null;
+  // Caminho interno do próprio site (sem //, que seria outro host).
+  if (/^\/(?!\/)[^\s]*$/.test(v)) return v.slice(0, 500);
+  return safeRichUrl(v);
+}
+const RESTORE_SETTING_RULES: Record<string, (v: string) => string | null> = {
+  public_view_enabled: (v) => (v === "0" || v === "1" ? v : null),
+  public_mask_values: (v) => (v === "0" || v === "1" ? v : null),
+  maintenance_mode: (v) => (v === "0" || v === "1" ? v : null),
+  registration_open: (v) => (v === "0" || v === "1" ? v : null),
+  max_users: (v) => {
+    const n = Number(v);
+    return Number.isInteger(n) && n >= 1 && n <= 1000 ? String(n) : null;
+  },
+  max_open_tickets: (v) => {
+    const n = Number(v);
+    return Number.isInteger(n) && n >= 1 && n <= 50 ? String(n) : null;
+  },
+  site_name: (v) => (v.trim() ? v.trim().slice(0, 60) : null),
+  site_description: (v) => v.slice(0, 300),
+  maintenance_message: (v) => v.slice(0, 300),
+  support_notice: (v) => v.slice(0, 300),
+};
+function sanitizeRestoredPayload(
+  tables: Record<string, BackupRow[]>,
+): void {
+  for (const row of tables.news ?? []) {
+    if (typeof row.body === "string") row.body = sanitizeRichHtml(row.body);
+    row.image_url = restoreSafeImageUrl(row.image_url);
+  }
+  for (const row of tables.banners ?? []) {
+    row.link_url = restoreSafeLinkUrl(row.link_url);
+    row.image_url = restoreSafeImageUrl(row.image_url);
+  }
+  const settings = tables.app_settings;
+  if (settings) {
+    tables.app_settings = settings.flatMap((row) => {
+      const rule = RESTORE_SETTING_RULES[String(row.key ?? "")];
+      if (!rule || typeof row.value !== "string") return [];
+      const value = rule(row.value);
+      return value === null ? [] : [{ key: row.key, value }];
+    });
+  }
+}
+/* Formato exato do hash de senha do site (PBKDF2): restaurar um hash
+   fora do formato deixaria a conta sem login (ou com custo absurdo
+   de verificação), então o backup é recusado. */
+function isValidPasswordHash(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const parts = value.split("$");
+  if (parts.length !== 4 || parts[0] !== "pbkdf2") return false;
+  const iterations = Number(parts[1]);
+  if (!Number.isInteger(iterations) || iterations < 10_000 ||
+      iterations > 2_000_000) return false;
+  const b64 = /^[A-Za-z0-9+/]+={0,2}$/;
+  if (!b64.test(parts[2] ?? "") || !b64.test(parts[3] ?? "")) return false;
+  try {
+    const saltLen = atob(parts[2] ?? "").length;
+    const hashLen = atob(parts[3] ?? "").length;
+    return saltLen >= 8 && saltLen <= 64 && hashLen === 32;
+  } catch { return false; }
 }
 
 async function validatePayloadV2(
@@ -1207,7 +1321,8 @@ async function validatePayloadV2(
       // viagens, divisões, assinaturas dispensadas): tabela ausente
       // vale como vazia, para backup antigo continuar restaurando.
       ?? (["trusted_devices", "trips", "split_requests",
-        "subscription_dismissals", "card_invoice_payments"]
+        "subscription_dismissals", "card_invoice_payments",
+        "coupon_redemptions"]
         .includes(table.name) ? [] : undefined);
     if (!Array.isArray(rawRows) || rawRows.length > MAX_ROWS_PER_TABLE) {
       throw invalidBackup();
@@ -1328,7 +1443,7 @@ async function validatePayloadV2(
   for (const user of users) {
     if ((user.role !== "admin" && user.role !== "user")
       || typeof user.email !== "string" || !user.email.includes("@")
-      || typeof user.password_hash !== "string" || user.password_hash.length === 0
+      || !isValidPasswordHash(user.password_hash)
       || (user.totp_enabled !== 0 && user.totp_enabled !== 1)
       || (user.public_expenses !== 0 && user.public_expenses !== 1)
       || (user.public_expenses_mask_values !== 0
@@ -1337,10 +1452,11 @@ async function validatePayloadV2(
       throw invalidBackup();
     }
   }
-  // Configurações internas não vêm do arquivo (são do servidor atual).
-  for (const row of tables.app_settings ?? []) {
-    if (isInternalSettingKey(String(row.key))) throw invalidBackup();
-  }
+  // Conteúdo que a interface não aceitaria não entra pelo backup:
+  // corpo de aviso sanitizado, link/imagem validados e
+  // app_settings só com chaves conhecidas (internas/desconhecidas
+  // são descartadas, não restauradas).
+  sanitizeRestoredPayload(tables);
   // Mídia: tipo permitido, tamanho e SHA-256 conferindo com os bytes.
   for (const row of tables.media ?? []) {
     if (!["image/jpeg", "image/png", "image/webp", "image/gif"]

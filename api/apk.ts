@@ -55,7 +55,8 @@ function clientIp(req: Req): string {
   const first = (Array.isArray(forwarded) ? forwarded[0] : forwarded)
     ?.split(",")[0]?.trim();
   const real = req.headers?.["x-real-ip"];
-  const ip = first || (Array.isArray(real) ? real[0] : real) || "desconhecido";
+  // x-real-ip (borda) antes de x-forwarded-for (forjável na frente).
+  const ip = (Array.isArray(real) ? real[0] : real)?.trim() || first || "desconhecido";
   return ip.slice(0, 64);
 }
 

@@ -1225,7 +1225,10 @@ export interface Actions {
     result: { rows: ExportRowOut[] };
   };
   importTransactions: {
-    args: { token: string; entries: ImportEntry[] };
+    args: {
+      token: string; entries: ImportEntry[];
+      source?: "extrato" | "foto" | "arquivo";
+    };
     result: { imported: number; updated: number; skipped: number; categoriesCreated: number };
   };
   /** Lê fatura/extrato CSV e concilia com os lançamentos existentes.
@@ -1603,7 +1606,16 @@ async function call(action: string, args: unknown): Promise<unknown> {
     | { result?: unknown; error?: string }
     | null;
   if (!res.ok || !data || typeof data.error === "string") {
-    throw new Error(data?.error ?? "Algo deu errado. Tente de novo.");
+    const message = data?.error ?? "Algo deu errado. Tente de novo.";
+    // Sessão encerrada em outra aba/aparelho: avisa o app para
+    // limpar o cache na hora, em vez de seguir mostrando dados da
+    // conta anterior até recarregar.
+    if (res.status === 401 || /^Sessão expirada/.test(message)) {
+      try {
+        window.dispatchEvent(new CustomEvent("pf-session-expired"));
+      } catch { /* sem janela (teste) */ }
+    }
+    throw new Error(message);
   }
   return data.result;
 }
