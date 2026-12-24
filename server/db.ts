@@ -658,6 +658,62 @@ const SCHEMA_STATEMENTS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_card_payments_user_card
      ON card_invoice_payments(user_id, card_id, cycle_start)`,
+  // ---- Schema v26: cofre do "quase comprei", cápsula do tempo e
+  // desafio a dois. Termômetro, previsão de fatura, mapa de
+  // vazamentos e modo salário são cálculos sobre os lançamentos
+  // que já existem (sem tabela nova). ----
+  `CREATE TABLE IF NOT EXISTS almost_purchases (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    description TEXT NOT NULL,
+    amount_cents INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_almost_user ON almost_purchases(user_id, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS time_capsules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    prediction_cents INTEGER NOT NULL,
+    note TEXT,
+    reveal_date TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_capsules_user ON time_capsules(user_id, reveal_date)`,
+  // Desafio a dois: convite pelo @ (aceitar/recusar por notificação,
+  // como dividir conta); aportes registrados por cada lado somam
+  // para a meta comum. Não movimenta dinheiro de verdade.
+  `CREATE TABLE IF NOT EXISTS duo_challenges (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    creator_id INTEGER NOT NULL REFERENCES users(id),
+    partner_id INTEGER NOT NULL REFERENCES users(id),
+    title TEXT NOT NULL,
+    target_cents INTEGER NOT NULL,
+    deadline TEXT,
+    status TEXT NOT NULL DEFAULT 'pendente',
+    created_at INTEGER NOT NULL,
+    responded_at INTEGER
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_duo_creator ON duo_challenges(creator_id, status, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_duo_partner ON duo_challenges(partner_id, status, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS duo_challenge_entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    challenge_id INTEGER NOT NULL REFERENCES duo_challenges(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    amount_cents INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_duo_entries ON duo_challenge_entries(challenge_id, created_at)`,
+  // Dia perfeito: itens do dia ideal montado pela pessoa (café,
+  // passeio, jantar...) com custo estimado de cada um.
+  `CREATE TABLE IF NOT EXISTS perfect_day_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    label TEXT NOT NULL,
+    amount_cents INTEGER NOT NULL,
+    sort INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_perfect_day_user ON perfect_day_items(user_id, sort, id)`,
 ];
 
 // Colunas acrescentadas depois da primeira versão: em bancos que já
@@ -779,18 +835,27 @@ const ENTITLEMENTS_FREE_JSON = JSON.stringify({
   gastos_publicos: false, dividir_conta: true, assinaturas: false,
   simulador: true, viagem: false, importar_foto: false,
   importar_extrato: true,
+  termometro: true, cofre_quase: true, previsao_fatura: false,
+  vazamentos: true, desafio_dois: false, capsula_tempo: true,
+  modo_salario: true, dia_perfeito: true,
 });
 const ENTITLEMENTS_MID_JSON = JSON.stringify({
   exportacao: true, relatorios: true, caixinhas: true, faturas: true,
   gastos_publicos: false, dividir_conta: true, assinaturas: true,
   simulador: true, viagem: true, importar_foto: true,
   importar_extrato: true,
+  termometro: true, cofre_quase: true, previsao_fatura: true,
+  vazamentos: true, desafio_dois: true, capsula_tempo: true,
+  modo_salario: true, dia_perfeito: true,
 });
 const ENTITLEMENTS_ALL_JSON = JSON.stringify({
   exportacao: true, relatorios: true, caixinhas: true, faturas: true,
   gastos_publicos: true, dividir_conta: true, assinaturas: true,
   simulador: true, viagem: true, importar_foto: true,
   importar_extrato: true,
+  termometro: true, cofre_quase: true, previsao_fatura: true,
+  vazamentos: true, desafio_dois: true, capsula_tempo: true,
+  modo_salario: true, dia_perfeito: true,
 });
 
 /** Migra a configuração antiga de fatura única (card_configs) para a
@@ -1062,7 +1127,7 @@ async function finishSchemaSetup() {
 // maior parte do atraso ao abrir o painel. Com o marcador, a instância
 // fria faz 1 consulta e segue. Ao mudar o schema, suba a versão do
 // marcador para a preparação completa rodar de novo uma vez.
-const SCHEMA_MARKER = "schema_ready_v25";
+const SCHEMA_MARKER = "schema_ready_v26";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {
