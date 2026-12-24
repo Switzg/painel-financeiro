@@ -26,7 +26,9 @@ export type SubscriptionStatus = "gratuita" | "paga" | "atrasada";
 export type EntitlementKey =
   | "exportacao" | "relatorios" | "caixinhas" | "faturas"
   | "gastos_publicos" | "dividir_conta" | "assinaturas"
-  | "simulador" | "viagem" | "importar_foto" | "importar_extrato";
+  | "simulador" | "viagem" | "importar_foto" | "importar_extrato"
+  | "termometro" | "cofre_quase" | "previsao_fatura" | "vazamentos"
+  | "desafio_dois" | "capsula_tempo" | "modo_salario" | "dia_perfeito";
 
 /** Item do catálogo de recursos (rótulo/descrição vindos do servidor). */
 export type EntitlementCatalogItem = {
@@ -200,6 +202,45 @@ export type TripOut = {
   budgetCents: number; startDate: string; endDate: string;
   spentCents: number; pendingCents: number; remainingCents: number;
   txCount: number;
+};
+
+export type InsightsOut = {
+  balanceCents: number;
+  termometro: {
+    balanceCents: number; caixinhasCents: number;
+    avgDailyExpenseCents: number; observedDays: number;
+    freedomDays: number | null;
+  } | null;
+  vazamentos: { label: string; count: number; avgCents: number;
+                monthlyCents: number }[] | null;
+  previsaoFatura: {
+    cardId: number; cardName: string; cycleStart: string;
+    cycleEnd: string; dueDate: string; spentCents: number;
+    projectedCents: number; daysElapsed: number; daysTotal: number;
+  }[] | null;
+  modoSalario: {
+    salaryCents: number; salaryDate: string; contasCents: number;
+    guardarCents: number; livreCents: number;
+    avgMonthlyExpenseCents: number;
+  } | null;
+};
+export type AlmostOut = {
+  id: number; description: string; amountCents: number; createdAt: string;
+};
+export type CapsuleOut = {
+  id: number; revealDate: string; createdAt: string; revealed: boolean;
+  predictionCents: number | null; note: string | null;
+  balanceCents: number | null; diffCents: number | null;
+};
+export type DuoOut = {
+  id: number; creatorId: number; partnerId: number; title: string;
+  targetCents: number; deadline: string | null; status: string;
+  role: string; otherName: string; otherUsername: string | null;
+  myCents: number; otherCents: number; totalCents: number;
+  progressPercent: number; done: boolean; createdAt: string;
+};
+export type PerfectDayItemOut = {
+  id: number; label: string; amountCents: number;
 };
 export type CouponOut = {
   id: number; code: string; percent: number;
@@ -1011,6 +1052,65 @@ export interface Actions {
   tripDelete: {
     args: { token: string; id: number };
     result: { ok: boolean };
+  };
+  insightsOverview: {
+    args: { token: string };
+    result: InsightsOut;
+  };
+  almostList: {
+    args: { token: string };
+    result: { items: AlmostOut[]; totalCents: number; monthTotalCents: number };
+  };
+  almostCreate: {
+    args: { token: string; description: string; amountCents: number };
+    result: { ok: boolean; id: number };
+  };
+  almostDelete: {
+    args: { token: string; id: number };
+    result: { ok: boolean };
+  };
+  capsuleList: {
+    args: { token: string };
+    result: { capsules: CapsuleOut[]; balanceCents: number };
+  };
+  capsuleCreate: {
+    args: { token: string; predictionCents: number; note: string | null;
+            revealDate: string };
+    result: { ok: boolean; id: number };
+  };
+  capsuleDelete: {
+    args: { token: string; id: number };
+    result: { ok: boolean };
+  };
+  duoCreate: {
+    args: { token: string; username: string; title: string;
+            targetCents: number; deadline: string | null };
+    result: { ok: boolean; id: number; status: string };
+  };
+  duoList: {
+    args: { token: string };
+    result: { challenges: DuoOut[] };
+  };
+  duoRespond: {
+    args: { token: string; id: number; accept: boolean };
+    result: { ok: boolean; status: string };
+  };
+  duoContribute: {
+    args: { token: string; id: number; amountCents: number };
+    result: { ok: boolean; totalCents: number; done: boolean };
+  };
+  duoCancel: {
+    args: { token: string; id: number };
+    result: { ok: boolean; status: string };
+  };
+  perfectDayList: {
+    args: { token: string };
+    result: { items: PerfectDayItemOut[]; totalCents: number };
+  };
+  perfectDaySave: {
+    args: { token: string;
+            items: { label: string; amountCents: number }[] };
+    result: { ok: boolean; totalCents: number };
   };
   licenseRedeem: {
     args: { token: string; code: string };

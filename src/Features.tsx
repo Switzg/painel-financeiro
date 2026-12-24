@@ -1956,3 +1956,565 @@ export function ImportDialog({
     </Shell>
   );
 }
+
+/* ------------------------------------------------------------------ */
+/* Novidades: termômetro, cofre, previsão, vazamentos, desafio a      */
+/* dois, cápsula, modo salário e dia perfeito — uma tela só, em       */
+/* seções, para não poluir o menu. Seção sem plano mostra o caminho   */
+/* para os planos em vez de sumir.                                    */
+/* ------------------------------------------------------------------ */
+
+function LockedSection({ label, onOpenPlans }: {
+  label: string; onOpenPlans?: () => void;
+}) {
+  return (
+    <div className="rounded-2xl border border-[var(--border)] bg-[var(--amber-soft)] p-4 text-center">
+      <Lock size={20} className="mx-auto text-[var(--amber)]" aria-hidden />
+      <p className="mt-1 text-sm font-black">{label} é de outro plano</p>
+      {onOpenPlans && (
+        <button type="button" className={`${btnGhost} mt-2`} onClick={onOpenPlans}>
+          <Crown size={15} /> Ver planos
+        </button>
+      )}
+    </div>
+  );
+}
+
+function SectionTitle({ children }: { children: ReactNode }) {
+  return <h3 className="text-base font-black tracking-tight">{children}</h3>;
+}
+
+export function InsightsDialog({ token, showNotice, onClose, onOpenPlans }:
+  FeatureDialogProps) {
+  const queryClient = useQueryClient();
+  const [error, setError] = useState("");
+  const insights = useQuery({
+    queryKey: ["insights"],
+    queryFn: () => apiX.insightsOverview({ token }),
+  });
+  const almost = useQuery({
+    queryKey: ["almost"],
+    queryFn: () => apiX.almostList({ token }),
+  });
+  const capsules = useQuery({
+    queryKey: ["capsules"],
+    queryFn: () => apiX.capsuleList({ token }),
+  });
+  const duo = useQuery({
+    queryKey: ["duo"],
+    queryFn: () => apiX.duoList({ token }),
+  });
+  const perfectDay = useQuery({
+    queryKey: ["perfect-day"],
+    queryFn: () => apiX.perfectDayList({ token }),
+  });
+  const refresh = (key: string) =>
+    queryClient.invalidateQueries({ queryKey: [key] });
+  const fail = (e: unknown) => setError(errMsg(e, "Algo deu errado. Tente de novo."));
+
+  const [almostDesc, setAlmostDesc] = useState("");
+  const [almostAmount, setAlmostAmount] = useState("");
+  const almostCreate = useMutation({
+    mutationFn: () => {
+      const cents = parseAmountInput(almostAmount);
+      if (!almostDesc.trim()) throw new Error("O que você quase comprou?");
+      if (!cents) throw new Error("Informe quanto custava.");
+      return apiX.almostCreate({ token, description: almostDesc.trim(), amountCents: cents });
+    },
+    onSuccess: () => {
+      setAlmostDesc(""); setAlmostAmount(""); setError("");
+      refresh("almost"); showNotice?.("Guardado no cofre do quase comprei.");
+    },
+    onError: fail,
+  });
+  const almostDelete = useMutation({
+    mutationFn: (id: number) => apiX.almostDelete({ token, id }),
+    onSuccess: () => refresh("almost"), onError: fail,
+  });
+
+  const [capsuleAmount, setCapsuleAmount] = useState("");
+  const [capsuleNote, setCapsuleNote] = useState("");
+  const [capsuleDate, setCapsuleDate] = useState("");
+  const capsuleCreate = useMutation({
+    mutationFn: () => {
+      const cents = parseMoneyToCents(capsuleAmount);
+      if (cents === null || cents < 0) throw new Error("Informe sua previsão de saldo.");
+      if (!capsuleDate) throw new Error("Escolha a data de revelar.");
+      return apiX.capsuleCreate({
+        token, predictionCents: cents,
+        note: capsuleNote.trim() || null, revealDate: capsuleDate,
+      });
+    },
+    onSuccess: () => {
+      setCapsuleAmount(""); setCapsuleNote(""); setCapsuleDate("");
+      setError(""); refresh("capsules");
+      showNotice?.("Cápsula enterrada. Só revela na data.");
+    },
+    onError: fail,
+  });
+  const capsuleDelete = useMutation({
+    mutationFn: (id: number) => apiX.capsuleDelete({ token, id }),
+    onSuccess: () => refresh("capsules"), onError: fail,
+  });
+
+  const [duoUsername, setDuoUsername] = useState("");
+  const [duoTitle, setDuoTitle] = useState("");
+  const [duoTarget, setDuoTarget] = useState("");
+  const [duoDeadline, setDuoDeadline] = useState("");
+  const [duoAmounts, setDuoAmounts] = useState<Record<number, string>>({});
+  const duoCreate = useMutation({
+    mutationFn: () => {
+      const cents = parseAmountInput(duoTarget);
+      if (!duoUsername.trim()) throw new Error("Informe o @ da outra pessoa.");
+      if (!duoTitle.trim()) throw new Error("Dê um nome ao desafio.");
+      if (!cents) throw new Error("Informe a meta do desafio.");
+      return apiX.duoCreate({
+        token, username: duoUsername.trim(), title: duoTitle.trim(),
+        targetCents: cents, deadline: duoDeadline || null,
+      });
+    },
+    onSuccess: () => {
+      setDuoUsername(""); setDuoTitle(""); setDuoTarget("");
+      setDuoDeadline(""); setError(""); refresh("duo");
+      showNotice?.("Convite enviado. A pessoa aceita ou recusa pela notificação.");
+    },
+    onError: fail,
+  });
+  const duoRespond = useMutation({
+    mutationFn: (v: { id: number; accept: boolean }) =>
+      apiX.duoRespond({ token, ...v }),
+    onSuccess: () => { setError(""); refresh("duo"); }, onError: fail,
+  });
+  const duoContribute = useMutation({
+    mutationFn: (id: number) => {
+      const cents = parseAmountInput(duoAmounts[id] ?? "");
+      if (!cents) throw new Error("Informe quanto você guardou.");
+      return apiX.duoContribute({ token, id, amountCents: cents });
+    },
+    onSuccess: (_r, id) => {
+      setDuoAmounts((m) => ({ ...m, [id]: "" }));
+      setError(""); refresh("duo");
+    },
+    onError: fail,
+  });
+  const duoCancel = useMutation({
+    mutationFn: (id: number) => apiX.duoCancel({ token, id }),
+    onSuccess: () => refresh("duo"), onError: fail,
+  });
+
+  const [dayItems, setDayItems] = useState<{ label: string; amount: string }[] | null>(null);
+  const dayRows = dayItems ?? (perfectDay.data?.items ?? [])
+    .map((i) => ({ label: i.label, amount: centsToInput(i.amountCents) }));
+  const dayTotalCents = dayRows.reduce(
+    (s, i) => s + (parseMoneyToCents(i.amount) ?? 0), 0);
+  const daySave = useMutation({
+    mutationFn: () => apiX.perfectDaySave({
+      token,
+      items: dayRows
+        .filter((i) => i.label.trim())
+        .map((i) => {
+          const cents = parseAmountInput(i.amount);
+          if (!cents) throw new Error(`Informe o custo de "${i.label}".`);
+          return { label: i.label.trim(), amountCents: cents };
+        }),
+    }),
+    onSuccess: () => {
+      setError(""); refresh("perfect-day");
+      showNotice?.("Dia perfeito salvo.");
+    },
+    onError: fail,
+  });
+
+  const data = insights.data;
+  const loading = insights.isPending || almost.isPending
+    || capsules.isPending || duo.isPending || perfectDay.isPending;
+
+  return (
+    <Shell title="Novidades para você" onClose={onClose} wide>
+      <div className="space-y-7">
+        {error && <ErrorBox message={error} />}
+        {loading && <Loading label="Carregando suas novidades…" />}
+
+        {data && (
+          <section className="space-y-2">
+            <SectionTitle>🌡️ Termômetro de liberdade</SectionTitle>
+            {data.termometro ? (
+              <div className="rounded-2xl bg-[var(--surface-alt)] p-4">
+                <p className="text-3xl font-black">
+                  {data.termometro.freedomDays === null
+                    ? "—"
+                    : `${data.termometro.freedomDays} dias`}
+                </p>
+                <p className="mt-1 text-sm font-semibold text-[var(--dim)]">
+                  É quanto tempo você viveria sem salário com o saldo atual
+                  de {formatBRL(data.termometro.balanceCents)}, gastando em
+                  média {formatBRL(data.termometro.avgDailyExpenseCents)} por
+                  dia (média dos últimos {data.termometro.observedDays} dias).
+                  {data.termometro.caixinhasCents > 0 && (
+                    <> Nas caixinhas: {formatBRL(data.termometro.caixinhasCents)}.</>
+                  )}
+                </p>
+              </div>
+            ) : <LockedSection label="Termômetro de liberdade" onOpenPlans={onOpenPlans} />}
+          </section>
+        )}
+
+        <section className="space-y-2">
+          <SectionTitle>🐷 Cofre do quase comprei</SectionTitle>
+          <p className="text-sm font-semibold text-[var(--dim)]">
+            Desistiu de uma compra? Registra aqui: este mês você já
+            "ganhou" {formatBRL(almost.data?.monthTotalCents ?? 0)} não
+            comprando ({formatBRL(almost.data?.totalCents ?? 0)} no total).
+          </p>
+          <form className="flex flex-wrap items-end gap-2"
+            onSubmit={(e: FormEvent) => { e.preventDefault(); almostCreate.mutate(); }}>
+            <label className="min-w-40 flex-1">
+              <span className={labelCls}>Quase comprei</span>
+              <input className={inputCls} value={almostDesc}
+                onChange={(e) => setAlmostDesc(e.target.value)}
+                placeholder="Ex.: tênis novo" maxLength={140} />
+            </label>
+            <label className="w-32">
+              <span className={labelCls}>Custava (R$)</span>
+              <input className={inputCls} value={almostAmount}
+                onChange={(e) => setAlmostAmount(e.target.value)}
+                inputMode="decimal" placeholder="0,00" />
+            </label>
+            <button type="submit" className={btnPrimary}
+              disabled={almostCreate.isPending}>
+              <Plus size={16} /> Guardar
+            </button>
+          </form>
+          {(almost.data?.items ?? []).slice(0, 8).map((i) => (
+            <div key={i.id}
+              className="flex items-center gap-2 rounded-xl border border-[var(--border)] px-3 py-2 text-sm">
+              <span className="min-w-0 flex-1 truncate font-bold">{i.description}</span>
+              <span className="font-black text-[var(--brand)]">{formatBRL(i.amountCents)}</span>
+              <button type="button" aria-label={`Apagar ${i.description}`}
+                className="grid h-9 w-9 place-items-center rounded-full bg-[var(--surface-alt)]"
+                onClick={() => almostDelete.mutate(i.id)}>
+                <Trash2 size={15} />
+              </button>
+            </div>
+          ))}
+        </section>
+
+        {data && (
+          <section className="space-y-2">
+            <SectionTitle>🔮 Previsão de fatura</SectionTitle>
+            {data.previsaoFatura === null
+              ? <LockedSection label="Previsão de fatura" onOpenPlans={onOpenPlans} />
+              : data.previsaoFatura.length === 0
+                ? <p className="text-sm font-semibold text-[var(--dim)]">
+                    Nenhum cartão cadastrado ainda.
+                  </p>
+                : data.previsaoFatura.map((f) => (
+                  <div key={f.cardId}
+                    className="rounded-2xl bg-[var(--surface-alt)] p-4 text-sm">
+                    <p className="font-black">{f.cardName}</p>
+                    <p className="mt-1 font-semibold text-[var(--dim)]">
+                      Já gastou {formatBRL(f.spentCents)} neste ciclo
+                      (dia {f.daysElapsed} de {f.daysTotal}). Nesse ritmo, a
+                      fatura deve fechar em cerca de{" "}
+                      <strong className="text-[var(--text)]">
+                        {formatBRL(f.projectedCents)}
+                      </strong>{" "}
+                      — fecha em {dateLabelBR(f.cycleEnd)}, vence em{" "}
+                      {dateLabelBR(f.dueDate)}.
+                    </p>
+                  </div>
+                ))}
+          </section>
+        )}
+
+        {data && (
+          <section className="space-y-2">
+            <SectionTitle>🕳️ Mapa de vazamentos</SectionTitle>
+            {data.vazamentos === null
+              ? <LockedSection label="Mapa de vazamentos" onOpenPlans={onOpenPlans} />
+              : data.vazamentos.length === 0
+                ? <p className="text-sm font-semibold text-[var(--dim)]">
+                    Nenhum vazamento detectado: nada pequeno se repetindo
+                    demais nos últimos 90 dias.
+                  </p>
+                : data.vazamentos.map((v) => (
+                  <div key={v.label}
+                    className="flex items-center gap-2 rounded-xl border border-[var(--border)] px-3 py-2 text-sm">
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-bold">{v.label}</span>
+                      <span className="block text-xs font-semibold text-[var(--dim)]">
+                        {v.count}× em 90 dias · média {formatBRL(v.avgCents)}
+                      </span>
+                    </span>
+                    <span className="font-black text-[var(--expense)]">
+                      {formatBRL(v.monthlyCents)}/mês
+                    </span>
+                  </div>
+                ))}
+          </section>
+        )}
+
+        <section className="space-y-2">
+          <SectionTitle>👥 Desafio a dois</SectionTitle>
+          <form className="flex flex-wrap items-end gap-2"
+            onSubmit={(e: FormEvent) => { e.preventDefault(); duoCreate.mutate(); }}>
+            <label className="w-36">
+              <span className={labelCls}>@ da pessoa</span>
+              <input className={inputCls} value={duoUsername}
+                onChange={(e) => setDuoUsername(e.target.value)}
+                placeholder="@alguem" maxLength={32} />
+            </label>
+            <label className="min-w-40 flex-1">
+              <span className={labelCls}>Desafio</span>
+              <input className={inputCls} value={duoTitle}
+                onChange={(e) => setDuoTitle(e.target.value)}
+                placeholder="Ex.: viagem de fim de ano" maxLength={120} />
+            </label>
+            <label className="w-32">
+              <span className={labelCls}>Meta (R$)</span>
+              <input className={inputCls} value={duoTarget}
+                onChange={(e) => setDuoTarget(e.target.value)}
+                inputMode="decimal" placeholder="0,00" />
+            </label>
+            <label className="w-40">
+              <span className={labelCls}>Até quando (opcional)</span>
+              <input className={inputCls} type="date" value={duoDeadline}
+                onChange={(e) => setDuoDeadline(e.target.value)} />
+            </label>
+            <button type="submit" className={btnPrimary}
+              disabled={duoCreate.isPending}>
+              <Users size={16} /> Convidar
+            </button>
+          </form>
+          {(duo.data?.challenges ?? []).map((d) => (
+            <div key={d.id}
+              className="space-y-2 rounded-2xl border border-[var(--border)] p-4 text-sm">
+              <p className="font-black">
+                {d.title}{" "}
+                <span className="font-semibold text-[var(--dim)]">
+                  com {d.otherUsername ? `@${d.otherUsername}` : d.otherName}
+                  {d.deadline ? ` · até ${dateLabelBR(d.deadline)}` : ""}
+                </span>
+              </p>
+              {d.status === "pendente" && d.role === "partner" && (
+                <div className="flex gap-2">
+                  <button type="button" className={btnPrimary}
+                    disabled={duoRespond.isPending}
+                    onClick={() => duoRespond.mutate({ id: d.id, accept: true })}>
+                    <Check size={15} /> Aceitar
+                  </button>
+                  <button type="button" className={btnGhost}
+                    disabled={duoRespond.isPending}
+                    onClick={() => duoRespond.mutate({ id: d.id, accept: false })}>
+                    Recusar
+                  </button>
+                </div>
+              )}
+              {d.status === "pendente" && d.role === "creator" && (
+                <div className="flex items-center gap-2">
+                  <span className="font-semibold text-[var(--dim)]">
+                    Aguardando resposta…
+                  </span>
+                  <button type="button" className={btnGhost}
+                    disabled={duoCancel.isPending}
+                    onClick={() => duoCancel.mutate(d.id)}>
+                    Cancelar convite
+                  </button>
+                </div>
+              )}
+              {(d.status === "recusado" || d.status === "cancelado") && (
+                <p className="font-semibold text-[var(--dim)]">
+                  {d.status === "recusado" ? "Convite recusado." : "Convite cancelado."}
+                </p>
+              )}
+              {d.status === "aceito" && (
+                <>
+                  <div className="h-3 overflow-hidden rounded-full bg-[var(--surface-alt)]"
+                    role="progressbar" aria-valuenow={d.progressPercent}
+                    aria-valuemin={0} aria-valuemax={100}
+                    aria-label={`Progresso de ${d.title}`}>
+                    <div className="h-full rounded-full bg-[var(--accent)]"
+                      style={{ width: `${d.progressPercent}%` }} />
+                  </div>
+                  <p className="font-semibold text-[var(--dim)]">
+                    {formatBRL(d.totalCents)} de {formatBRL(d.targetCents)}{" "}
+                    ({d.progressPercent}%) · você {formatBRL(d.myCents)} ·{" "}
+                    {d.otherName} {formatBRL(d.otherCents)}
+                    {d.done ? " · 🎉 meta batida!" : ""}
+                  </p>
+                  <form className="flex flex-wrap items-end gap-2"
+                    onSubmit={(e: FormEvent) => {
+                      e.preventDefault(); duoContribute.mutate(d.id);
+                    }}>
+                    <label className="w-36">
+                      <span className={labelCls}>Guardei (R$)</span>
+                      <input className={inputCls}
+                        value={duoAmounts[d.id] ?? ""}
+                        onChange={(e) => setDuoAmounts(
+                          (m) => ({ ...m, [d.id]: e.target.value }))}
+                        inputMode="decimal" placeholder="0,00" />
+                    </label>
+                    <button type="submit" className={btnPrimary}
+                      disabled={duoContribute.isPending}>
+                      <Plus size={16} /> Registrar
+                    </button>
+                  </form>
+                </>
+              )}
+            </div>
+          ))}
+        </section>
+
+        <section className="space-y-2">
+          <SectionTitle>⏳ Cápsula do tempo</SectionTitle>
+          <p className="text-sm font-semibold text-[var(--dim)]">
+            Escreva quanto você acha que terá guardado numa data futura.
+            Fica escondido — nem você consegue espiar — até o dia chegar.
+          </p>
+          <form className="flex flex-wrap items-end gap-2"
+            onSubmit={(e: FormEvent) => { e.preventDefault(); capsuleCreate.mutate(); }}>
+            <label className="w-36">
+              <span className={labelCls}>Previsão (R$)</span>
+              <input className={inputCls} value={capsuleAmount}
+                onChange={(e) => setCapsuleAmount(e.target.value)}
+                inputMode="decimal" placeholder="0,00" />
+            </label>
+            <label className="w-40">
+              <span className={labelCls}>Revelar em</span>
+              <input className={inputCls} type="date" value={capsuleDate}
+                min={todayStr()}
+                onChange={(e) => setCapsuleDate(e.target.value)} />
+            </label>
+            <label className="min-w-40 flex-1">
+              <span className={labelCls}>Recado para o futuro (opcional)</span>
+              <input className={inputCls} value={capsuleNote}
+                onChange={(e) => setCapsuleNote(e.target.value)}
+                maxLength={280} placeholder="Ex.: espero ter quitado o cartão" />
+            </label>
+            <button type="submit" className={btnPrimary}
+              disabled={capsuleCreate.isPending}>
+              <Sparkles size={16} /> Enterrar
+            </button>
+          </form>
+          {(capsules.data?.capsules ?? []).map((c) => (
+            <div key={c.id}
+              className="flex items-center gap-2 rounded-xl border border-[var(--border)] px-3 py-2 text-sm">
+              <span className="min-w-0 flex-1">
+                {c.revealed ? (
+                  <>
+                    <span className="block font-bold">
+                      Você previu {formatBRL(c.predictionCents ?? 0)} e tem{" "}
+                      {formatBRL(c.balanceCents ?? 0)} —{" "}
+                      {(c.diffCents ?? 0) >= 0
+                        ? `${formatBRL(c.diffCents ?? 0)} acima da previsão 🎉`
+                        : `${formatBRL(-(c.diffCents ?? 0))} abaixo da previsão`}
+                    </span>
+                    {c.note && (
+                      <span className="block text-xs font-semibold text-[var(--dim)]">
+                        “{c.note}”
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <span className="block font-bold">
+                    🔒 Revela em {dateLabelBR(c.revealDate)}
+                  </span>
+                )}
+              </span>
+              <button type="button" aria-label="Apagar cápsula"
+                className="grid h-9 w-9 place-items-center rounded-full bg-[var(--surface-alt)]"
+                onClick={() => capsuleDelete.mutate(c.id)}>
+                <Trash2 size={15} />
+              </button>
+            </div>
+          ))}
+        </section>
+
+        {data && (
+          <section className="space-y-2">
+            <SectionTitle>💰 Modo salário</SectionTitle>
+            {data.modoSalario === null
+              ? <p className="text-sm font-semibold text-[var(--dim)]">
+                  Nenhum salário recente encontrado nos lançamentos para
+                  sugerir a divisão.
+                </p>
+              : (
+                <div className="rounded-2xl bg-[var(--surface-alt)] p-4 text-sm">
+                  <p className="font-semibold text-[var(--dim)]">
+                    Último salário:{" "}
+                    <strong className="text-[var(--text)]">
+                      {formatBRL(data.modoSalario.salaryCents)}
+                    </strong>{" "}
+                    em {dateLabelBR(data.modoSalario.salaryDate)}. Sugestão de
+                    divisão pelo seu histórico:
+                  </p>
+                  <ul className="mt-2 space-y-1 font-bold">
+                    <li>🧾 Contas do mês: {formatBRL(data.modoSalario.contasCents)}</li>
+                    <li>🐷 Guardar: {formatBRL(data.modoSalario.guardarCents)}</li>
+                    <li>🎉 Livre para gastar: {formatBRL(data.modoSalario.livreCents)}</li>
+                  </ul>
+                </div>
+              )}
+          </section>
+        )}
+
+        <section className="space-y-2">
+          <SectionTitle>☀️ Dia perfeito</SectionTitle>
+          <p className="text-sm font-semibold text-[var(--dim)]">
+            Monte seu dia ideal item a item e descubra quanto ele custa.
+            {data?.termometro && (
+              <> Seu gasto médio é{" "}
+                {formatBRL(data.termometro.avgDailyExpenseCents)}/dia.</>
+            )}
+          </p>
+          {dayRows.map((item, i) => (
+            <div key={i} className="flex flex-wrap items-end gap-2">
+              <label className="min-w-40 flex-1">
+                <span className={labelCls}>Item {i + 1}</span>
+                <input className={inputCls} value={item.label}
+                  maxLength={80} placeholder="Ex.: café da manhã na padaria"
+                  onChange={(e) => setDayItems(dayRows.map(
+                    (r, j) => j === i ? { ...r, label: e.target.value } : r))} />
+              </label>
+              <label className="w-32">
+                <span className={labelCls}>Custa (R$)</span>
+                <input className={inputCls} value={item.amount}
+                  inputMode="decimal" placeholder="0,00"
+                  onChange={(e) => setDayItems(dayRows.map(
+                    (r, j) => j === i ? { ...r, amount: e.target.value } : r))} />
+              </label>
+              <button type="button" aria-label={`Remover item ${i + 1}`}
+                className="grid h-11 w-11 place-items-center rounded-full bg-[var(--surface-alt)]"
+                onClick={() => setDayItems(dayRows.filter((_, j) => j !== i))}>
+                <Trash2 size={15} />
+              </button>
+            </div>
+          ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" className={btnGhost}
+              onClick={() => setDayItems([...dayRows, { label: "", amount: "" }])}>
+              <Plus size={15} /> Adicionar item
+            </button>
+            <button type="button" className={btnPrimary}
+              disabled={daySave.isPending}
+              onClick={() => daySave.mutate()}>
+              <Check size={15} /> Salvar dia perfeito
+            </button>
+            <span className="text-base font-black">
+              Total: {formatBRL(dayTotalCents)}
+            </span>
+          </div>
+          {dayTotalCents > 0 && data?.termometro
+            && data.termometro.avgDailyExpenseCents > 0 && (
+            <p className="text-sm font-semibold text-[var(--dim)]">
+              Isso é {(dayTotalCents / data.termometro.avgDailyExpenseCents)
+                .toFixed(1).replace(".", ",")}× seu gasto médio diário —
+              guardando {formatBRL(Math.round(dayTotalCents / 30))} por dia
+              durante um mês, você paga um dia perfeito por mês.
+            </p>
+          )}
+        </section>
+      </div>
+    </Shell>
+  );
+}

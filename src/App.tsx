@@ -32,6 +32,7 @@ const SubscriptionsDialog = lazy(() => import("./Features").then((m) => ({ defau
 const SimulatorDialog = lazy(() => import("./Features").then((m) => ({ default: m.SimulatorDialog })));
 const TripsDialog = lazy(() => import("./Features").then((m) => ({ default: m.TripsDialog })));
 const GenericImportDialog = lazy(() => import("./Features").then((m) => ({ default: m.ImportDialog })));
+const InsightsDialog = lazy(() => import("./Features").then((m) => ({ default: m.InsightsDialog })));
 const preloadLazy = {
   caixinhas: () => { void import("./lazy/CaixinhasPage"); },
   ano: () => { void import("./lazy/YearReviewPage"); },
@@ -701,7 +702,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
   const [newsOpen, setNewsOpen] = useState(false);
   const [newsInitialId, setNewsInitialId] = useState<number | null>(null);
   const [achievementsOpen, setAchievementsOpen] = useState(false);
-  const [featureOpen, setFeatureOpen] = useState<null | "split" | "subscriptions" | "simulator" | "trips" | "genericImport">(null);
+  const [featureOpen, setFeatureOpen] = useState<null | "split" | "subscriptions" | "simulator" | "trips" | "genericImport" | "insights">(null);
   const [ticketsInitialId, setTicketsInitialId] = useState<number | null>(null);
   const [adminTicketId, setAdminTicketId] = useState<number | null>(null);
   const [notice, setNotice] = useState("");
@@ -993,7 +994,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
             )}
             {user && (
               <NotificationsBell showNotice={showNotice}
-                onOpenTicket={(id) => { setTicketsInitialId(id); setTicketsOpen(true); }} onOpenSplit={() => setFeatureOpen("split")}
+                onOpenTicket={(id) => { setTicketsInitialId(id); setTicketsOpen(true); }} onOpenSplit={() => setFeatureOpen("split")} onOpenDuo={() => setFeatureOpen("insights")}
                 onOpenNews={(id) => { setNewsInitialId(id); setNewsOpen(true); }} />
             )}
             {user?.role === "admin" && (
@@ -1403,6 +1404,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
           {featureOpen === "subscriptions" && <SubscriptionsDialog token={token} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} />}
           {featureOpen === "simulator" && <SimulatorDialog token={token} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} />}
           {featureOpen === "trips" && <TripsDialog token={token} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} />}
+          {featureOpen === "insights" && <InsightsDialog token={token} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} />}
           {featureOpen === "genericImport" && <GenericImportDialog token={token} categories={data?.categories} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onImported={() => invalidate()} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} />}
         </Suspense>
       )}
@@ -3393,7 +3395,7 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
   onAdmin: () => void; onTickets: () => void; onPlan: () => void;
   onProfile: () => void; onAccount: () => void;
   onNews: () => void; onAchievements: () => void; onLogout: () => void;
-  onFeature: (f: "split" | "subscriptions" | "simulator" | "trips" | "genericImport") => void;
+  onFeature: (f: "split" | "subscriptions" | "simulator" | "trips" | "genericImport" | "insights") => void;
 }) {
   const item = "flex h-full min-h-12 w-full items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-left text-sm font-extrabold hover:border-[var(--brand)]";
   const hint = "block text-xs font-semibold text-[var(--dim)]";
@@ -3445,6 +3447,10 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
           <button type="button" onClick={() => onFeature("simulator")} className={item}>
             <TrendingUp size={18} className="shrink-0 text-[var(--brand)]" />
             <span>Simulador de economia<span className={hint}>Quanto rende guardar um valor todo mês, com juros</span></span>
+          </button>
+          <button type="button" onClick={() => onFeature("insights")} className={item}>
+            <Sparkles size={18} className="shrink-0 text-[var(--brand)]" />
+            <span>Novidades para você<span className={hint}>Termômetro de liberdade, cofre do quase comprei, previsão de fatura, vazamentos, desafio a dois, cápsula do tempo, modo salário e dia perfeito</span></span>
           </button>
           <button type="button" onClick={() => onFeature("trips")} className={item}>
             <Plane size={18} className="shrink-0 text-[var(--brand)]" />
@@ -6157,6 +6163,14 @@ const ENTITLEMENT_LABELS: { key: EntitlementKey; label: string }[] = [
   { key: "viagem", label: "Modo viagem" },
   { key: "importar_foto", label: "Importar por foto (trava de tela)" },
   { key: "importar_extrato", label: "Importar extrato/planilha" },
+  { key: "termometro", label: "Termômetro de liberdade" },
+  { key: "cofre_quase", label: "Cofre do quase comprei" },
+  { key: "previsao_fatura", label: "Previsão de fatura" },
+  { key: "vazamentos", label: "Mapa de vazamentos" },
+  { key: "desafio_dois", label: "Desafio a dois" },
+  { key: "capsula_tempo", label: "Cápsula do tempo" },
+  { key: "modo_salario", label: "Modo salário" },
+  { key: "dia_perfeito", label: "Dia perfeito" },
 ];
 const emptyEntitlements = (): Record<EntitlementKey, boolean> =>
   Object.fromEntries(ENTITLEMENT_LABELS.map((e) => [e.key, false])) as Record<EntitlementKey, boolean>;
@@ -8652,11 +8666,12 @@ export function notificationsPosition(rect: { left: number; right: number; top: 
    painel no topo). Fecha clicando fora, no Esc ou no X; a lista
    rola dentro do painel. Clicar numa notificação de ticket/aviso
    abre o destino. */
-function NotificationsBell({ showNotice, onOpenTicket, onOpenNews, onOpenSplit }: {
+function NotificationsBell({ showNotice, onOpenTicket, onOpenNews, onOpenSplit, onOpenDuo }: {
   showNotice: (m: string) => void;
   onOpenTicket: (id: number) => void;
   onOpenNews: (id: number) => void;
   onOpenSplit?: () => void;
+  onOpenDuo?: () => void;
 }) {
   const { token } = useAuth();
   const queryClient = useQueryClient();
@@ -8736,6 +8751,7 @@ function NotificationsBell({ showNotice, onOpenTicket, onOpenNews, onOpenSplit }
       close(); onOpenNews(n.linkId);
     }
     else if (kind.includes("split")) { close(); onOpenSplit?.(); }
+    else if (kind.includes("duo")) { close(); onOpenDuo?.(); }
   };
   return (
     <>
