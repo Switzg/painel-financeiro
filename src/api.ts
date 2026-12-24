@@ -70,6 +70,7 @@ export type BannerOut = {
   id: number; title: string; description: string;
   imageUrl: string | null; linkUrl: string | null;
   active: boolean; suspended: boolean; sort: number; views: number; clicks: number;
+  endsOn: string | null;
   createdAt: string; updatedAt: string;
 };
 
@@ -1518,6 +1519,7 @@ export interface Actions {
       token: string; id?: number | null; title: string;
       description?: string; imageUrl?: string | null;
       linkUrl?: string | null; active: boolean; sort?: number;
+      endsOn?: string | null;
     };
     result: { ok: boolean; id: number; imageWarning?: string | null };
   };

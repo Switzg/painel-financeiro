@@ -7937,6 +7937,7 @@ type BannerOut = {
   id: number; title: string; description: string;
   imageUrl: string | null; linkUrl: string | null;
   active: boolean; suspended: boolean; sort: number; views: number; clicks: number;
+  endsOn?: string | null;
 };
 type ReportOut = {
   id: number;
@@ -7998,6 +7999,7 @@ type ExtraApi = {
   adminBannerSave: (a: {
     token: string; id?: number; title: string; description: string;
     imageUrl: string | null; linkUrl: string | null; active: boolean; sort: number;
+    endsOn?: string | null;
   }) => Promise<{ ok: boolean; id?: number; imageWarning?: string | null }>;
   adminBannerDelete: (a: { token: string; id: number }) => Promise<{ ok: boolean }>;
   adminBannerSetSuspended: (a: { token: string; id: number; suspended: boolean }) =>
@@ -10639,6 +10641,7 @@ function AdminBannersSection({ showNotice, createRequest }: { showNotice: (m: st
   const [linkUrl, setLinkUrl] = useState("");
   const [active, setActive] = useState(true);
   const [sort, setSort] = useState("0");
+  const [endsOn, setEndsOn] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [error, setError] = useState("");
   const sectionRef = useRef<HTMLElement>(null);
@@ -10653,7 +10656,7 @@ function AdminBannersSection({ showNotice, createRequest }: { showNotice: (m: st
   };
   const resetForm = () => {
     setEditing(null); setFormOpen(false); setTitle(""); setDescription("");
-    setImageUrl(""); setLinkUrl(""); setActive(true); setSort("0");
+    setImageUrl(""); setLinkUrl(""); setActive(true); setSort("0"); setEndsOn("");
   };
   useEffect(() => {
     if (createRequest?.kind !== "banner") return;
@@ -10665,6 +10668,7 @@ function AdminBannersSection({ showNotice, createRequest }: { showNotice: (m: st
     setEditing(b); setFormOpen(true); setTitle(b.title);
     setDescription(b.description); setImageUrl(b.imageUrl ?? "");
     setLinkUrl(b.linkUrl ?? ""); setActive(b.active); setSort(String(b.sort ?? 0));
+    setEndsOn(b.endsOn ?? "");
   };
   const save = useMutation({
     mutationFn: () => apiX.adminBannerSave({
@@ -10672,6 +10676,7 @@ function AdminBannersSection({ showNotice, createRequest }: { showNotice: (m: st
       description: description.trim(), imageUrl: imageUrl.trim() || null,
       linkUrl: linkUrl.trim() || null, active,
       sort: Number.parseInt(sort, 10) || 0,
+      endsOn: endsOn || null,
     }),
     onSuccess: (r) => {
       setError(""); refresh();
@@ -10711,7 +10716,8 @@ function AdminBannersSection({ showNotice, createRequest }: { showNotice: (m: st
         Menor ordem aparece primeiro. Visualizações e cliques são contados.
         No menu Ações de cada banner dá para suspender (inativo, sai da
         faixa sem excluir) e reativar. A imagem por link é copiada para
-        dentro do site ao salvar.
+        dentro do site ao salvar. A data de fim é opcional: o banner
+        aparece até o fim daquele dia e sai sozinho no dia seguinte.
       </p>
       {error && <p role="alert" className="mt-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
       {formOpen && (
@@ -10752,6 +10758,17 @@ function AdminBannersSection({ showNotice, createRequest }: { showNotice: (m: st
               <input value={sort} inputMode="numeric"
                 onChange={(e) => setSort(e.target.value.replace(/[^\d-]/g, ""))}
                 className={`${X_INPUT} num`} />
+            </label>
+            <label className={X_LABEL}>Data de fim (opcional)
+              <input type="date" value={endsOn}
+                onChange={(e) => setEndsOn(e.target.value)}
+                aria-label="Data de fim do banner"
+                className={`${X_INPUT} num`} />
+              <span className="mt-1 block text-xs font-semibold text-[var(--dim)]">
+                {endsOn
+                  ? `Aparece até o fim de ${endsOn.split("-").reverse().join("/")} e sai sozinho no dia seguinte. Apague a data para não ter prazo.`
+                  : "Sem data, o banner fica até você suspender ou excluir."}
+              </span>
             </label>
             <label className="flex cursor-pointer items-center gap-2.5 self-end pb-2 text-sm font-bold">
               <input type="checkbox" checked={active}
@@ -10802,9 +10819,15 @@ function AdminBannersSection({ showNotice, createRequest }: { showNotice: (m: st
             <div className={`min-w-0 flex-1 pr-1 sm:pr-2 ${b.suspended ? "opacity-70" : ""}`}>
               <p className="flex flex-wrap items-center gap-1.5 text-sm font-black">
                 <span className="break-words">{b.title}</span>
-                <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${b.suspended ? "bg-[var(--amber-soft)] text-[var(--warn)]" : b.active ? "bg-[var(--brand-soft)] text-[var(--brand)]" : "bg-[var(--surface-alt)] text-[var(--dim)]"}`}>
-                  {b.suspended ? "suspenso" : b.active ? "ativo" : "inativo"}
+                <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${b.suspended ? "bg-[var(--amber-soft)] text-[var(--warn)]" : b.active && !(b.endsOn && b.endsOn < todayStr()) ? "bg-[var(--brand-soft)] text-[var(--brand)]" : "bg-[var(--surface-alt)] text-[var(--dim)]"}`}>
+                  {b.suspended ? "suspenso" : !b.active ? "inativo"
+                    : b.endsOn && b.endsOn < todayStr() ? "encerrado" : "ativo"}
                 </span>
+                {b.endsOn && (
+                  <span className="rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--dim)]">
+                    até {b.endsOn.split("-").reverse().join("/")}
+                  </span>
+                )}
               </p>
               <p className="num break-all text-xs font-semibold leading-relaxed text-[var(--dim)]">
                 ordem {b.sort ?? 0} · {b.views} visualizaç{b.views === 1 ? "ão" : "ões"} · {b.clicks} clique{b.clicks === 1 ? "" : "s"}
