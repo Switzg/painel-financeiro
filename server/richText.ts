@@ -61,6 +61,8 @@ export function safeRichUrl(raw: string | null | undefined): string | null {
   try {
     const url = new URL(trimmed);
     if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    // userinfo (https://site.com@malicioso/) disfarça o destino real
+    if (url.username || url.password) return null;
     return url.toString();
   } catch {
     return null;

@@ -8,8 +8,8 @@
  * texto foi apresentado. Este arquivo é puro (sem dependências)
  * para poder ser importado tanto pelo servidor quanto pela página. */
 
-export const PRIVACY_POLICY_VERSION = "1.11";
-export const COOKIES_POLICY_VERSION = "1.2";
+export const PRIVACY_POLICY_VERSION = "1.12";
+export const COOKIES_POLICY_VERSION = "1.3";
 export const LEGAL_EFFECTIVE_DATE = "23 de dezembro de 2026";
 export const PRIVACY_EFFECTIVE_DATE = LEGAL_EFFECTIVE_DATE;
 /* Cookies não mudou na revisão de 23/12/2026: versão e data próprias. */
@@ -26,6 +26,17 @@ export type LegalChange = {
    primeiro. Cada revisão diária que mudar o tratamento de dados
    deve ganhar uma entrada aqui, mesmo que pequena. */
 export const LEGAL_CHANGELOG: LegalChange[] = [
+  {
+    date: LEGAL_EFFECTIVE_DATE,
+    privacyVersion: PRIVACY_POLICY_VERSION,
+    cookiesVersion: COOKIES_POLICY_VERSION,
+    summary: [
+      "Cupom de 100%: ao ativar um plano com cupom de 100%, fica registrado o resgate na sua conta (qual cupom, qual plano e quando), porque cada conta só pode resgatar o mesmo cupom uma vez. Cupom de 100% agora precisa estar vinculado a um plano específico pelo administrador.",
+      "Dividir conta sem spam: para evitar enxurrada de pedidos e notificações entre as mesmas duas contas, o site conta os pedidos de divisão recentes entre o par (últimas 24 horas) e limita novos pedidos/cancelamentos repetidos nesse período. É só uma contagem a partir dos pedidos que já existem; nenhum dado novo é coletado.",
+      "Máscara dos gastos públicos mais forte: com os valores mascarados, o visitante também não recebe descrições dos lançamentos, nomes de categorias, caixinhas e cartões nem percentuais de progresso — continuam visíveis apenas datas, tipo (receita/despesa), situação (pago/pendente), forma de pagamento e contagens.",
+      "A Política de Cookies subiu para a versão 1.3 por um item novo no armazenamento local, pf-auth-event: um aviso interno entre abas do mesmo navegador (só tipo do evento e horário, sem dado da conta) para a aba antiga limpar o cache quando você entra ou sai em outra aba. Nenhum cookie novo.",
+    ],
+  },
   {
     date: LEGAL_EFFECTIVE_DATE,
     privacyVersion: PRIVACY_POLICY_VERSION,
