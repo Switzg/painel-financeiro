@@ -27,9 +27,15 @@ export default async function handler(req: Req, res: Res) {
   let ok = false;
   try {
     const url = new URL(req.url ?? "/", "https://painel.local");
+    // O retorno precisa vir do mesmo navegador/sessão do admin que
+    // iniciou a conexão: o cookie de sessão acompanha o redirect.
+    const cookie = req.headers?.cookie;
+    const cookieText = Array.isArray(cookie) ? cookie.join("; ") : (cookie ?? "");
+    const sessionToken = /(?:^|;\s*)pf_session=([^;]+)/.exec(cookieText)?.[1];
     ok = (await handleOneDriveCallback(
       url.searchParams.get("code"),
       url.searchParams.get("state"),
+      sessionToken ? decodeURIComponent(sessionToken) : null,
     )).ok;
   } catch (err) {
     console.error("[onedrive-callback] falhou:", err);

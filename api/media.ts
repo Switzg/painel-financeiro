@@ -34,8 +34,10 @@ function header(req: Req, name: string): string {
 }
 
 function clientIp(req: Req): string {
+  // x-real-ip (borda) antes de x-forwarded-for (forjável na frente).
+  const real = header(req, "x-real-ip").trim();
   const first = header(req, "x-forwarded-for").split(",")[0]?.trim();
-  const ip = first || header(req, "x-real-ip") || "desconhecido";
+  const ip = real || first || "desconhecido";
   return ip.slice(0, 64);
 }
 

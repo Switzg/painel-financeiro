@@ -55,9 +55,13 @@ function header(req: Req, name: string): string | undefined {
 }
 
 function clientIp(req: Req): string {
+  // x-real-ip é posto pela borda (Vercel) e não é forjável pelo
+  // cliente; x-forwarded-for pode vir com valores inventados na
+  // frente da cadeia. Preferir o primeiro.
+  const real = header(req, "x-real-ip")?.trim();
   const forwarded = header(req, "x-forwarded-for");
   const first = forwarded?.split(",")[0]?.trim();
-  const ip = first || header(req, "x-real-ip") || "desconhecido";
+  const ip = real || first || "desconhecido";
   return ip.slice(0, 64);
 }
 
@@ -115,12 +119,29 @@ const hits = new Map<string, number[]>();
 const MAX_PARALLEL_PER_IP = 12;
 const MAX_PARALLEL_PER_SESSION = 8;
 const concurrency = createConcurrencyLimiter(96);
+const MAX_RATE_ENTRIES = 5000;
 function rateLimited(ip: string): boolean {
   const now = Date.now();
   const list = (hits.get(ip) ?? []).filter((t) => now - t < 60_000);
   list.push(now);
+  // Reinsere no fim: a ordem do mapa vira ordem de uso recente.
+  hits.delete(ip);
   hits.set(ip, list);
-  if (hits.size > 5000) hits.clear();
+  if (hits.size > MAX_RATE_ENTRIES) {
+    // Expurga expirados primeiro; se ainda passar do teto, sai quem
+    // está há mais tempo sem uso. Nunca limpa tudo: limpar zerava o
+    // contador de todo mundo (inclusive de quem estava no limite).
+    for (const [key, times] of hits) {
+      if (hits.size <= MAX_RATE_ENTRIES) break;
+      if (key !== ip && times.every((t) => now - t >= 60_000)) {
+        hits.delete(key);
+      }
+    }
+    for (const key of hits.keys()) {
+      if (hits.size <= MAX_RATE_ENTRIES) break;
+      if (key !== ip) hits.delete(key);
+    }
+  }
   return list.length > 240;
 }
 
