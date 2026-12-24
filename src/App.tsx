@@ -8468,7 +8468,7 @@ function RichTextEditor({ value, onChange }: {
 
   return (
     <div ref={rootRef}
-      className="relative overflow-visible rounded-xl border border-[var(--border)] bg-[var(--bg)] transition-colors focus-within:border-[var(--brand)]">
+      className="relative flex h-full min-w-0 flex-col overflow-visible rounded-xl border border-[var(--border)] bg-[var(--bg)] transition-colors focus-within:border-[var(--brand)]">
       <div className="relative flex flex-wrap items-center gap-0.5 rounded-t-xl border-b border-[var(--border)] bg-[var(--surface-alt)] px-2 py-1.5"
         role="toolbar" aria-label="Formatação do texto">
         <Tool label="Desfazer (Ctrl+Z)" icon={<Undo2 size={15} aria-hidden />} run={() => exec("undo")} />
@@ -8588,8 +8588,8 @@ function RichTextEditor({ value, onChange }: {
         role="textbox" aria-multiline="true" aria-label="Texto completo do aviso"
         data-placeholder="Escreva o conteúdo do aviso aqui…"
         onInput={emit} onBlur={emit} onKeyUp={refreshActive} onMouseUp={refreshActive}
-        className="rich-body rich-editor min-h-56 px-4 py-3 text-sm font-semibold" />
-      <p className="flex flex-wrap gap-x-2 rounded-b-xl border-t border-[var(--border)] px-3 py-1.5 text-[11px] font-semibold text-[var(--dim)]">
+        className="rich-body rich-editor min-h-56 flex-1 px-4 py-3 text-sm font-semibold" />
+      <p className="mt-auto flex shrink-0 flex-wrap gap-x-2 rounded-b-xl border-t border-[var(--border)] px-3 py-1.5 text-[11px] font-semibold text-[var(--dim)]">
         <span>{words} {words === 1 ? "palavra" : "palavras"} · {plain.length} caracteres</span>
         <span aria-hidden>·</span>
         <span>a prévia ao lado mostra como o membro vê</span>
@@ -10526,7 +10526,7 @@ function AdminNewsSection({ showNotice, createRequest }: { showNotice: (m: strin
               <div className="mt-1 grid gap-3 lg:grid-cols-2">
                 <RichTextEditor value={body} onChange={setBody} />
                 <div aria-label="Pré-visualização do aviso"
-                  className="min-w-0 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
+                  className="h-full min-w-0 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
                   <p className="mb-2 text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">
                     Pré-visualização · atualização em tempo real
                   </p>
