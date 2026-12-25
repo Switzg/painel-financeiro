@@ -29,7 +29,8 @@ export type EntitlementKey =
   | "simulador" | "viagem" | "importar_foto" | "importar_extrato"
   | "termometro" | "cofre_quase" | "previsao_fatura" | "vazamentos"
   | "desafio_dois" | "capsula_tempo" | "modo_salario" | "dia_perfeito"
-  | "horas_vida" | "arvore_patrimonio";
+  | "horas_vida" | "arvore_patrimonio"
+  | "orcamentos" | "metas" | "calendario" | "parcelamentos" | "perfil_publico";
 
 /** Item do catálogo de recursos (rótulo/descrição vindos do servidor). */
 export type EntitlementCatalogItem = {
