@@ -32,6 +32,7 @@ export const LEGAL_CHANGELOG: LegalChange[] = [
     cookiesVersion: COOKIES_POLICY_VERSION,
     summary: [
       "Revisão diária de 24/12/2026: o corpo da Política de Privacidade passou a listar, nas seções do que é coletado, do que outros membros veem, do prazo de guarda e da exclusão da conta, os dados dos recursos novos que já estavam descritos neste resumo — cofre do quase comprei, cápsula do tempo, desafio a dois, dia perfeito e preço em horas de vida (renda mensal e horas de trabalho informadas). Nenhuma coleta nova: é só o texto completo alcançando o que os recursos já guardavam.",
+      "A lista de recursos configuráveis por plano ficou completa também com orçamentos por categoria, metas e conquistas, calendário financeiro, parcelamentos abertos e perfil público de membro. Nenhuma coleta nova.",
       "A Política de Cookies não mudou (segue na versão 1.3): nenhum cookie ou armazenamento novo no seu aparelho. Só a data de vigência dela foi corrigida para 23 de dezembro de 2026, dia em que a versão 1.3 entrou.",
     ],
   },

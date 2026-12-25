@@ -2742,6 +2742,8 @@ const ENTITLEMENT_KEYS = [
   "desafio_dois", "capsula_tempo", "modo_salario", "dia_perfeito",
   // Schema v27: preço em horas de vida e árvore do patrimônio.
   "horas_vida", "arvore_patrimonio",
+  // Recursos reais que faltavam no catálogo.
+  "orcamentos", "metas", "calendario", "parcelamentos", "perfil_publico",
 ] as const;
 type EntitlementKey = (typeof ENTITLEMENT_KEYS)[number];
 type Entitlements = Record<EntitlementKey, boolean>;
@@ -2767,6 +2769,11 @@ const ENTITLEMENT_CATALOG: { key: EntitlementKey; label: string; description: st
   { key: "dia_perfeito", label: "Dia perfeito", description: "Montar seu dia ideal item a item e ver quanto ele custa." },
   { key: "horas_vida", label: "Preço em horas de vida", description: "Cada compra convertida em horas do seu trabalho, pela sua renda e jornada." },
   { key: "arvore_patrimonio", label: "Árvore do patrimônio", description: "Seu patrimônio como uma árvore: galho por caixinha, floresce ou murcha conforme o mês." },
+  { key: "orcamentos", label: "Orçamentos por categoria", description: "Definir teto mensal por categoria e acompanhar o uso." },
+  { key: "metas", label: "Metas e conquistas", description: "Criar metas de economia e acompanhar conquistas." },
+  { key: "calendario", label: "Calendário financeiro", description: "Vencimentos e lançamentos organizados no calendário do mês." },
+  { key: "parcelamentos", label: "Parcelamentos abertos", description: "Compras parceladas em andamento, restante e próxima parcela." },
+  { key: "perfil_publico", label: "Perfil público de membro", description: "Aparecer na busca de membros com nome, @ e bio (sem finanças)." },
 ];
 const entitlementLabel = (key: EntitlementKey): string =>
   ENTITLEMENT_CATALOG.find((c) => c.key === key)?.label ?? key;
@@ -2780,6 +2787,8 @@ function defaultEntitlementsForPrice(priceCents: number): Entitlements {
     out.termometro = true; out.cofre_quase = true; out.vazamentos = true;
     out.capsula_tempo = true; out.modo_salario = true; out.dia_perfeito = true;
     out.horas_vida = true; out.arvore_patrimonio = true;
+    out.orcamentos = true; out.metas = true; out.calendario = true;
+    out.parcelamentos = true; out.perfil_publico = true;
     return out;
   }
   for (const k of ENTITLEMENT_KEYS) out[k] = true;
@@ -4712,6 +4721,9 @@ export const actions: Record<string, Handler> = {
       // ligado não é forçado a desligar ao salvar o perfil.
       if (publicExpenses && !user.publicExpenses) {
         await assertEntitlement(user, "gastos_publicos");
+      }
+      if (args.visibility === "publico" && user.profileVisibility !== "publico") {
+        await assertEntitlement(user, "perfil_publico");
       }
       const publicExpensesMask = args.publicExpensesMaskValues
         ?? user.publicExpensesMaskValues;
@@ -8820,14 +8832,17 @@ export const actions: Record<string, Handler> = {
         totalBalance,
         monthSummary,
         cardInvoices,
-        calendar,
+        calendar: (!sessionUser || sessionUser.id !== user.id
+          || (await effectiveEntitlements(sessionUser)).entitlements.calendario)
+          ? calendar : { days: [], events: [] },
         patrimony,
         alerts,
         descriptionSuggestions,
         paymentMethodView,
-        openInstallments: buildOpenInstallments(
-          installmentRows, catById, cardRows, todayKey,
-        ),
+        openInstallments: (!sessionUser || sessionUser.id !== user.id
+          || (await effectiveEntitlements(sessionUser)).entitlements.parcelamentos)
+          ? buildOpenInstallments(installmentRows, catById, cardRows, todayKey)
+          : [],
       };
     },
   ),
@@ -9296,6 +9311,7 @@ export const actions: Record<string, Handler> = {
       const cat = await ownCategory(user.id, args.categoryId);
       if (!cat) throw new Error("Categoria não encontrada.");
       if (cat.type !== "despesa") throw new Error("Orçamento vale para categorias de despesa.");
+      if (args.amountCents !== null) await assertEntitlement(user, "orcamentos");
       if (args.amountCents === null) {
         await exec("DELETE FROM budgets WHERE category_id = ?", [args.categoryId]);
       } else {
@@ -11483,6 +11499,7 @@ export const actions: Record<string, Handler> = {
     }),
     async (args) => {
       const user = await requireUser(args.token);
+      await assertEntitlement(user, "metas");
       const now = Date.now();
       const deadline = args.deadline ?? null;
       let id: number;

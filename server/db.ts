@@ -853,6 +853,8 @@ const ENTITLEMENTS_FREE_JSON = JSON.stringify({
   vazamentos: true, desafio_dois: false, capsula_tempo: true,
   modo_salario: true, dia_perfeito: true,
   horas_vida: true, arvore_patrimonio: true,
+  orcamentos: true, metas: true, calendario: true,
+  parcelamentos: true, perfil_publico: true,
 });
 const ENTITLEMENTS_MID_JSON = JSON.stringify({
   exportacao: true, relatorios: true, caixinhas: true, faturas: true,
@@ -863,6 +865,8 @@ const ENTITLEMENTS_MID_JSON = JSON.stringify({
   vazamentos: true, desafio_dois: true, capsula_tempo: true,
   modo_salario: true, dia_perfeito: true,
   horas_vida: true, arvore_patrimonio: true,
+  orcamentos: true, metas: true, calendario: true,
+  parcelamentos: true, perfil_publico: true,
 });
 const ENTITLEMENTS_ALL_JSON = JSON.stringify({
   exportacao: true, relatorios: true, caixinhas: true, faturas: true,
@@ -873,6 +877,8 @@ const ENTITLEMENTS_ALL_JSON = JSON.stringify({
   vazamentos: true, desafio_dois: true, capsula_tempo: true,
   modo_salario: true, dia_perfeito: true,
   horas_vida: true, arvore_patrimonio: true,
+  orcamentos: true, metas: true, calendario: true,
+  parcelamentos: true, perfil_publico: true,
 });
 
 /** Migra a configuração antiga de fatura única (card_configs) para a
@@ -914,19 +920,19 @@ async function finishSchemaSetup() {
       "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username) WHERE username IS NOT NULL",
       {
         sql: `INSERT INTO plans (name, price_cents, features, entitlements, active, sort, created_at, updated_at)
-              SELECT 'Grátis', 0, 'Lançamentos e categorias\nResumo do mês', ?, 1, 0, ?, ?
+              SELECT 'Grátis', 0, 'Lançamentos, categorias e resumo do mês\nOrçamentos, metas, calendário e parcelamentos\nDividir conta, simulador e importar extrato\nTermômetro, cofre, vazamentos, cápsula, modo salário, dia perfeito, horas de vida e árvore', ?, 1, 0, ?, ?
               WHERE NOT EXISTS (SELECT 1 FROM plans)`,
         args: [ENTITLEMENTS_FREE_JSON, now, now],
       },
       {
         sql: `INSERT INTO plans (name, price_cents, features, entitlements, active, sort, created_at, updated_at)
-              SELECT 'PRO', 1990, 'Tudo do Grátis\nCaixinhas e faturas\nRelatórios e exportação', ?, 1, 1, ?, ?
+              SELECT 'PRO', 1990, 'Tudo do Grátis\nCaixinhas, cartões e faturas\nRelatórios, Ano em revista e exportação\nAssinaturas, viagem, importar por foto, previsão de fatura e desafio a dois', ?, 1, 1, ?, ?
               WHERE (SELECT count(*) FROM plans) = 1`,
         args: [ENTITLEMENTS_MID_JSON, now, now],
       },
       {
         sql: `INSERT INTO plans (name, price_cents, features, entitlements, active, sort, created_at, updated_at)
-              SELECT 'Business', 4990, 'Tudo do PRO\nSuporte prioritário por ticket', ?, 1, 2, ?, ?
+              SELECT 'Business', 4990, 'Tudo do PRO\nGastos públicos\nSuporte prioritário por ticket', ?, 1, 2, ?, ?
               WHERE (SELECT count(*) FROM plans) = 2`,
         args: [ENTITLEMENTS_ALL_JSON, now, now],
       },

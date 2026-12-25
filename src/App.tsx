@@ -6173,9 +6173,28 @@ const ENTITLEMENT_LABELS: { key: EntitlementKey; label: string }[] = [
   { key: "dia_perfeito", label: "Dia perfeito" },
   { key: "horas_vida", label: "Preço em horas de vida" },
   { key: "arvore_patrimonio", label: "Árvore do patrimônio" },
+  { key: "orcamentos", label: "Orçamentos por categoria" },
+  { key: "metas", label: "Metas e conquistas" },
+  { key: "calendario", label: "Calendário financeiro" },
+  { key: "parcelamentos", label: "Parcelamentos abertos" },
+  { key: "perfil_publico", label: "Perfil público de membro" },
 ];
 const emptyEntitlements = (): Record<EntitlementKey, boolean> =>
   Object.fromEntries(ENTITLEMENT_LABELS.map((e) => [e.key, false])) as Record<EntitlementKey, boolean>;
+/* Padrão de plano novo pelo preço, igual ao servidor. */
+const defaultEntitlements = (priceCents: number): Record<EntitlementKey, boolean> => {
+  const out = emptyEntitlements();
+  if (priceCents <= 0) {
+    for (const k of ["dividir_conta", "simulador", "importar_extrato", "termometro",
+      "cofre_quase", "vazamentos", "capsula_tempo", "modo_salario", "dia_perfeito",
+      "horas_vida", "arvore_patrimonio", "orcamentos", "metas", "calendario",
+      "parcelamentos", "perfil_publico"] as EntitlementKey[]) out[k] = true;
+    return out;
+  }
+  for (const e of ENTITLEMENT_LABELS) out[e.key] = true;
+  if (priceCents < 3000) out.gastos_publicos = false;
+  return out;
+};
 
 /* Planos, cupons e licenças VIP (admin). */
 function CommerceSections({ showNotice, sub }: { showNotice: (m: string) => void; sub: string }) {
@@ -6204,7 +6223,7 @@ function CommerceSections({ showNotice, sub }: { showNotice: (m: string) => void
   const [planFeatures, setPlanFeatures] = useState("");
   const [planActive, setPlanActive] = useState(true);
   const [planSupport, setPlanSupport] = useState<TicketPriority>("baixa");
-  const [planEntitlements, setPlanEntitlements] = useState<Record<EntitlementKey, boolean>>(emptyEntitlements);
+  const [planEntitlements, setPlanEntitlements] = useState<Record<EntitlementKey, boolean>>(() => defaultEntitlements(0));
   const savePlan = useMutation({
     mutationFn: () => {
       const priceCents = parseMoneyAllowZero(planPrice);
@@ -6217,7 +6236,7 @@ function CommerceSections({ showNotice, sub }: { showNotice: (m: string) => void
     },
     onSuccess: () => {
       setPlanId(null); setPlanName(""); setPlanPrice("");
-      setPlanFeatures(""); setPlanActive(true); setPlanSupport("baixa"); setPlanEntitlements(emptyEntitlements());
+      setPlanFeatures(""); setPlanActive(true); setPlanSupport("baixa"); setPlanEntitlements(defaultEntitlements(0));
       done("Plano salvo.");
     },
     onError: fail,
@@ -6353,6 +6372,16 @@ function CommerceSections({ showNotice, sub }: { showNotice: (m: string) => void
                   <li key={f} className="flex gap-1.5"><Check size={13} className="mt-0.5 shrink-0 text-[var(--brand)]" />{f}</li>
                 ))}
               </ul>
+              <ul className="mt-2 space-y-1 text-xs font-semibold">
+                {ENTITLEMENT_LABELS.map((e) => (
+                  <li key={e.key} className={`flex gap-1.5 ${pl.entitlements[e.key] ? "" : "text-[var(--dim)] opacity-70"}`}>
+                    {pl.entitlements[e.key]
+                      ? <Check size={13} className="mt-0.5 shrink-0 text-[var(--income)]" aria-hidden />
+                      : <X size={13} className="mt-0.5 shrink-0 text-[var(--expense)]" aria-hidden />}
+                    {e.label}
+                  </li>
+                ))}
+              </ul>
               <p className="num mt-2 text-xs font-bold text-[var(--dim)]">
                 {pl.userCount} usuário(s) neste plano · suporte{" "}
                 {TICKET_PRIORITY_LABELS[pl.supportPriority].toLowerCase()}
@@ -6392,7 +6421,9 @@ function CommerceSections({ showNotice, sub }: { showNotice: (m: string) => void
           </label>
           <label className={labelCls}>Preço mensal (R$)
             <input aria-label="Preço do plano" value={planPrice} inputMode="decimal"
-              onChange={(e) => setPlanPrice(e.target.value)} placeholder="19,90"
+              onChange={(e) => { setPlanPrice(e.target.value);
+                if (!planId) setPlanEntitlements(defaultEntitlements(parseMoneyAllowZero(e.target.value) ?? 0)); }}
+              placeholder="19,90"
               className={`${inputCls} num`} />
           </label>
           <label className={`${labelCls} sm:col-span-2`}>Recursos (um por linha)
@@ -6440,7 +6471,7 @@ function CommerceSections({ showNotice, sub }: { showNotice: (m: string) => void
               <button type="button" className={ghostCls}
                 onClick={() => {
                   setPlanId(null); setPlanName(""); setPlanPrice("");
-                  setPlanFeatures(""); setPlanActive(true); setPlanSupport("baixa"); setPlanEntitlements(emptyEntitlements());
+                  setPlanFeatures(""); setPlanActive(true); setPlanSupport("baixa"); setPlanEntitlements(defaultEntitlements(0));
                 }}>
                 Cancelar edição
               </button>
