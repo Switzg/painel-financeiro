@@ -316,8 +316,10 @@ export type TxOut = {
   paymentMethod: PaymentMethod | null; cardLabel: string | null;
   /** Caixinha vinculada (Investimentos: aporte/resgate ajusta o saldo). */
   caixinhaId: number | null;
-  /** Caixinha de origem de um Pix pago com dinheiro dela (abate o saldo dela). */
+  /** Caixinha do Pix: despesa saiu dela, receita entrou nela. */
   sourceCaixinhaId: number | null;
+  /** Quanto mexeu na caixinha; null = valor inteiro. */
+  sourceCaixinhaCents: number | null;
   /** Viagem vinculada (conta no orçamento da viagem), se houver. */
   tripId: number | null;
 };
@@ -367,7 +369,8 @@ export type CardInvoiceOut = {
     cycleStart: string; cycleEnd: string; dueDate: string;
     sourceMethod: string | null; sourceLabel: string | null;
     /** Caixinha de onde saiu o dinheiro; null = não foi da caixinha. */
-    caixinhaId: number | null; caixinhaName: string | null;
+    caixinhaId: number | null; caixinhaCents: number | null;
+    caixinhaName: string | null;
   } | null;
   nearDue: boolean;
   usagePct: number | null;
@@ -1301,8 +1304,10 @@ export interface Actions {
       paymentMethod?: PaymentMethod | null; cardLabel?: string | null;
       /** Caixinha vinculada (só na categoria Investimentos). */
       caixinhaId?: number | null;
-      /** Caixinha de origem (só despesa no Pix fora de Investimentos). */
+      /** Caixinha do Pix (fora de Investimentos). */
       sourceCaixinhaId?: number | null;
+      /** Quanto mexeu nela; null/ausente = inteiro. */
+      sourceCaixinhaCents?: number | null;
       /** Viagem vinculada (conta no orçamento da viagem). */
       tripId?: number | null;
     };
@@ -1315,8 +1320,9 @@ export interface Actions {
       paymentMethod?: PaymentMethod | null; cardLabel?: string | null;
       /** Caixinha vinculada; null desvincula e desfaz o ajuste no saldo. */
       caixinhaId?: number | null;
-      /** Caixinha de origem do Pix; null = não veio da caixinha (desfaz o abatimento). */
+      /** Caixinha do Pix; null = conta comum (desfaz o ajuste). */
       sourceCaixinhaId?: number | null;
+      sourceCaixinhaCents?: number | null;
       /** Viagem vinculada; null desvincula do orçamento da viagem. */
       tripId?: number | null;
     };
@@ -1432,13 +1438,16 @@ export interface Actions {
       sourceLabel?: string | null;
       /** Caixinha de onde saiu o dinheiro; null = não foi da caixinha. */
       caixinhaId?: number | null;
+      /** Quanto saiu dela; null/ausente = inteiro. */
+      caixinhaCents?: number | null;
     };
     result: {
       ok: boolean; cardName: string;
       cycleStart: string; cycleEnd: string; dueDate: string;
       paidCents: number; remainingCents: number;
       settled: boolean; markedPaid: number;
-      caixinhaId: number | null; caixinhaName: string | null;
+      caixinhaId: number | null; caixinhaCents: number | null;
+      caixinhaName: string | null;
     };
   };
   undoCardInvoicePayment: {

@@ -1875,7 +1875,7 @@ function CardsCard({ data, onChanged, showNotice }: {
                 ? ` · ${inv.lastPayment.sourceMethod}${inv.lastPayment.sourceLabel ? ` · ${inv.lastPayment.sourceLabel}` : ""}`
                 : ""}
               {inv.lastPayment.caixinhaName
-                ? ` · saiu da caixinha ${inv.lastPayment.caixinhaName}` : ""}
+                ? ` · ${fmt(inv.lastPayment.caixinhaCents ?? inv.lastPayment.amountCents)} saiu da caixinha ${inv.lastPayment.caixinhaName}` : ""}
               {user && (
                 <button type="button" onClick={() => setUndoing(inv)}
                   className="ml-2 font-extrabold underline underline-offset-2">
@@ -2013,7 +2013,10 @@ function PayInvoiceModal({ inv, onClose, onPaid }: {
   const [paidDate, setPaidDate] = useState(todayStr());
   const [sourceMethod, setSourceMethod] = useState<PaymentMethod | "">("Pix");
   const [sourceLabel, setSourceLabel] = useState("");
-  const [caixinhaId, setCaixinhaId] = useState<number | null>(null);
+  // Pergunta obrigatória, sem pré-marcação: "unanswered" até responder.
+  const [caixinhaAnswer, setCaixinhaAnswer] = useState<"unanswered" | "nao" | number>("unanswered");
+  const [caixinhaPartial, setCaixinhaPartial] = useState("");
+  const caixinhaId = typeof caixinhaAnswer === "number" ? caixinhaAnswer : null;
   const [error, setError] = useState("");
   const caixinhasQuery = useQuery({
     queryKey: ["caixinhas", token ? "auth" : "publico"],
@@ -2030,13 +2033,15 @@ function PayInvoiceModal({ inv, onClose, onPaid }: {
       sourceMethod: sourceMethod || null,
       sourceLabel: sourceLabel.trim() || null,
       caixinhaId,
+      caixinhaCents: caixinhaId !== null && caixinhaPartial.trim()
+        ? parseAmountToCents(caixinhaPartial) : null,
     }),
     onSuccess: (r) => onPaid(
       (r.settled
         ? `Fatura ${inv.name} paga — zerada. A do mês seguinte já é a próxima a pagar.`
         : `Pagamento registrado na fatura ${inv.name}. Restam ${fmt(r.remainingCents)}.`)
       + (r.caixinhaName
-        ? ` O valor saiu da caixinha ${r.caixinhaName} (saldo dela abatido, sem duplicar a saída).`
+        ? ` ${fmt(r.caixinhaCents ?? r.paidCents)} saíram da caixinha ${r.caixinhaName} (saldo dela abatido, sem duplicar a saída).`
         : "")),
     onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível registrar o pagamento."),
   });
@@ -2048,6 +2053,17 @@ function PayInvoiceModal({ inv, onClose, onPaid }: {
     if (cents > inv.approxPayableCents) {
       setError(`O valor passa do restante da fatura (${fmt(inv.approxPayableCents)}).`);
       return;
+    }
+    if (caixinhaOptions.length > 0 && caixinhaAnswer === "unanswered") {
+      setError("Responda se esse dinheiro saiu de alguma caixinha.");
+      return;
+    }
+    if (caixinhaId !== null && caixinhaPartial.trim()) {
+      const partial = parseAmountToCents(caixinhaPartial);
+      if (partial === null || partial > cents) {
+        setError("Quanto saiu da caixinha precisa ser maior que zero e no máximo o valor pago — ou deixe vazio para o valor inteiro.");
+        return;
+      }
     }
     if (!paidDate) { setError("Informe a data do pagamento."); return; }
     if (paidDate > todayStr()) { setError("A data do pagamento não pode ser no futuro."); return; }
@@ -2105,20 +2121,34 @@ function PayInvoiceModal({ inv, onClose, onPaid }: {
             <label className={labelCls}>
               Esse dinheiro saiu de alguma caixinha?
               <Dropdown ariaLabel="Caixinha de origem do pagamento da fatura"
-                value={caixinhaId ?? ""}
-                onChange={(v) => setCaixinhaId(v === "" ? null : Number(v))}
+                value={caixinhaAnswer === "unanswered" ? "unanswered"
+                  : caixinhaAnswer === "nao" ? "" : String(caixinhaAnswer)}
+                onChange={(v) => setCaixinhaAnswer(
+                  v === "unanswered" ? "unanswered" : v === "" ? "nao" : Number(v))}
                 className={inputCls}
-                options={[{ value: "", label: "Não — foi da conta comum" },
+                options={[{ value: "unanswered", label: "Escolha uma resposta…" },
+                  { value: "", label: "Não — foi da conta comum" },
                   ...caixinhaOptions.map((c) => ({
                     value: String(c.id),
                     label: `Sim — ${c.name} · ${fmt(c.estimatedGrossCents)}`,
                   }))]} />
             </label>
             <p className="mt-1.5 text-xs font-semibold text-[var(--dim)]">
-              {caixinhaId === null
-                ? "Se o dinheiro estava guardado numa caixinha, escolha qual: o saldo dela é abatido."
-                : "Ao confirmar, o valor abate do saldo da caixinha escolhida. O saldo total não cai de novo — as compras já estão contadas."}
+              {caixinhaAnswer === "unanswered"
+                ? "Resposta obrigatória: se o dinheiro estava guardado numa caixinha, escolha qual para abater o saldo dela."
+                : caixinhaId === null
+                  ? "Conta comum: nenhuma caixinha é abatida."
+                  : "Ao confirmar, o valor abate do saldo da caixinha escolhida. O saldo total não cai de novo — as compras já estão contadas."}
             </p>
+            {caixinhaId !== null && (
+              <label className={`${labelCls} mt-2`}>
+                Quanto saiu da caixinha (R$, vazio = valor inteiro)
+                <input aria-label="Quanto saiu da caixinha no pagamento da fatura"
+                  inputMode="decimal" value={caixinhaPartial}
+                  onChange={(e) => setCaixinhaPartial(e.target.value)}
+                  placeholder={amount} className={`${inputCls} num`} />
+              </label>
+            )}
           </div>
         )}
         {error && <p role="alert" className="text-xs font-bold text-[var(--expense)]">{error}</p>}
@@ -2472,7 +2502,7 @@ function TxBadges({ tx }: { tx: Tx }) {
       )}
       {tx.sourceCaixinhaId !== null && (
         <span className="inline-flex max-w-full items-center gap-1 rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--dim)]">
-          <Wallet size={11} /> saiu da caixinha
+          <Wallet size={11} /> {tx.type === "receita" ? "foi para a caixinha" : "saiu da caixinha"}{tx.sourceCaixinhaCents !== null && tx.sourceCaixinhaCents !== tx.amountCents ? ` · ${fmt(tx.sourceCaixinhaCents)}` : ""}
         </span>
       )}
     </>
@@ -3831,8 +3861,14 @@ function TransactionForm({ month, categories, editing, initial = null, suggestio
   const [cardLabel, setCardLabel] = useState(editing?.cardLabel ?? initial?.cardLabel ?? "");
   const [caixinhaId, setCaixinhaId] = useState<number | null>(
     editing?.caixinhaId ?? initial?.caixinhaId ?? null);
-  const [sourceCaixinhaId, setSourceCaixinhaId] = useState<number | null>(
-    editing?.sourceCaixinhaId ?? null);
+  // Pergunta obrigatória sem pré-marcação; editando um lançamento que
+  // já tinha caixinha, a resposta dele vem escolhida.
+  const [sourceAnswer, setSourceAnswer] = useState<"unanswered" | "nao" | number>(
+    editing?.sourceCaixinhaId ?? "unanswered");
+  const [sourcePartial, setSourcePartial] = useState(
+    editing?.sourceCaixinhaCents != null
+      ? centsToInput(editing.sourceCaixinhaCents) : "");
+  const sourceCaixinhaId = typeof sourceAnswer === "number" ? sourceAnswer : null;
   const [tripId, setTripId] = useState<number | null>(editing?.tripId ?? null);
   const tripsQuery = useQuery({
     queryKey: ["trips"], queryFn: () => api.tripsList({ token }), enabled: !!token,
@@ -3886,8 +3922,7 @@ function TransactionForm({ month, categories, editing, initial = null, suggestio
     ?.name.trim().toLowerCase() === "investimentos";
   // Pix pago com dinheiro da caixinha: pergunta a origem (fora de
   // Investimentos, onde o vínculo já é aporte/resgate).
-  const isPixFromCaixinha = type === "despesa" && paymentMethod === "Pix"
-    && !isInvestimentos;
+  const isPixFromCaixinha = paymentMethod === "Pix" && !isInvestimentos;
   const caixinhasQuery = useQuery({
     queryKey: ["caixinhas", token ? "auth" : "publico"],
     queryFn: () => api.listCaixinhas({ token }),
@@ -3919,6 +3954,8 @@ function TransactionForm({ month, categories, editing, initial = null, suggestio
         cardLabel: isCardPayment(paymentMethod) && cardLabel.trim() ? cardLabel.trim() : null,
         caixinhaId: isInvestimentos ? caixinhaId : null,
         sourceCaixinhaId: isPixFromCaixinha ? sourceCaixinhaId : null,
+        sourceCaixinhaCents: isPixFromCaixinha && sourceCaixinhaId !== null
+          && sourcePartial.trim() ? parseAmountToCents(sourcePartial) : null,
         tripId,
       };
       if (editing) {
@@ -3952,6 +3989,22 @@ function TransactionForm({ month, categories, editing, initial = null, suggestio
     if (cents === null) { setError("Informe um valor válido, por exemplo 250,00."); return; }
     if (!date) { setError("Escolha a data do lançamento."); return; }
     if (selectedCategory === null) { setError("Escolha uma categoria."); return; }
+    if (isPixFromCaixinha && caixinhaOptions.length > 0
+      && sourceAnswer === "unanswered") {
+      setError(type === "despesa"
+        ? "Responda se esse Pix saiu de alguma caixinha."
+        : "Responda se esse Pix recebido foi para alguma caixinha.");
+      return;
+    }
+    if (isPixFromCaixinha && sourceCaixinhaId !== null && sourcePartial.trim()) {
+      const partial = parseAmountToCents(sourcePartial);
+      if (partial === null || partial > cents) {
+        setError(type === "despesa"
+          ? "Quanto saiu da caixinha precisa ser maior que zero e no máximo o valor do Pix — ou deixe vazio para o valor inteiro."
+          : "Quanto foi para a caixinha precisa ser maior que zero e no máximo o valor do Pix — ou deixe vazio para o valor inteiro.");
+        return;
+      }
+    }
     if (parcelado && !(installmentsNum >= 2 && installmentsNum <= 48)) {
       setError("Informe o número de parcelas, de 2 a 48.");
       return;
@@ -4085,27 +4138,51 @@ function TransactionForm({ month, categories, editing, initial = null, suggestio
         {isPixFromCaixinha && caixinhaOptions.length > 0 && (
           <div>
             <label className={labelCls}>
-              Esse Pix saiu de alguma caixinha?
-              <Dropdown ariaLabel="Caixinha de origem do Pix"
-                value={sourceCaixinhaId ?? ""}
-                onChange={(v) => setSourceCaixinhaId(v === "" ? null : Number(v))}
+              {type === "despesa"
+                ? "Esse Pix saiu de alguma caixinha?"
+                : "Esse Pix recebido foi para alguma caixinha?"}
+              <Dropdown ariaLabel="Caixinha do Pix"
+                value={sourceAnswer === "unanswered" ? "unanswered"
+                  : sourceAnswer === "nao" ? "" : String(sourceAnswer)}
+                onChange={(v) => setSourceAnswer(
+                  v === "unanswered" ? "unanswered" : v === "" ? "nao" : Number(v))}
                 className={inputCls}
-                options={[{ value: "", label: "Não — foi da conta comum" },
+                options={[{ value: "unanswered", label: "Escolha uma resposta…" },
+                  { value: "", label: "Não — foi da conta comum" },
                   ...caixinhaOptions.map((c) => ({
                     value: String(c.id),
                     label: `Sim — ${c.name} · ${fmt(c.estimatedGrossCents)}`,
                   }))]} />
             </label>
             <p className="mt-1.5 text-xs font-semibold text-[var(--dim)]">
-              {sourceCaixinhaId === null
-                ? "Se o dinheiro estava guardado numa caixinha, escolha qual: o saldo dela é abatido."
-                : status === "pendente"
-                  ? "Como está pendente, o saldo da caixinha só abate quando você baixar. O saldo total cai uma vez só, pelo lançamento."
-                  : "Ao salvar, o valor abate do saldo da caixinha escolhida. O saldo total cai uma vez só, pelo lançamento — sem duplicar a saída."}
+              {sourceAnswer === "unanswered"
+                ? "Resposta obrigatória para salvar este Pix."
+                : sourceCaixinhaId === null
+                  ? "Conta comum: nenhuma caixinha é mexida."
+                  : status === "pendente"
+                    ? "Como está pendente, o saldo da caixinha só ajusta quando você baixar. O saldo total mexe uma vez só, pelo lançamento."
+                    : type === "despesa"
+                      ? "Ao salvar, o valor abate do saldo da caixinha escolhida. O saldo total cai uma vez só, pelo lançamento — sem duplicar a saída."
+                      : "Ao salvar, o valor soma no saldo da caixinha escolhida. O saldo total sobe uma vez só, pelo lançamento — sem duplicar a entrada."}
             </p>
+            {sourceCaixinhaId !== null && (
+              <label className={`${labelCls} mt-2`}>
+                {type === "despesa"
+                  ? "Quanto saiu da caixinha (R$, vazio = valor inteiro)"
+                  : "Quanto foi para a caixinha (R$, vazio = valor inteiro)"}
+                <input aria-label="Quanto mexeu na caixinha neste Pix"
+                  inputMode="decimal" value={sourcePartial}
+                  onChange={(e) => setSourcePartial(e.target.value)}
+                  placeholder={amount} className={`${inputCls} num`} />
+                {parcelado && !editing && sourcePartial.trim() && (
+                  <span className="mt-1 block text-[11px] font-semibold normal-case tracking-normal">
+                    Esse valor é o total: ele divide entre as parcelas.
+                  </span>
+                )}
+              </label>
+            )}
           </div>
         )}
-
         {!editing && (
           <div className="space-y-2">
             <label className="flex cursor-pointer items-start gap-3 rounded-xl bg-[var(--surface-alt)] p-3.5">
