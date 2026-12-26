@@ -8,9 +8,9 @@
  * texto foi apresentado. Este arquivo é puro (sem dependências)
  * para poder ser importado tanto pelo servidor quanto pela página. */
 
-export const PRIVACY_POLICY_VERSION = "1.15";
+export const PRIVACY_POLICY_VERSION = "1.16";
 export const COOKIES_POLICY_VERSION = "1.3";
-export const LEGAL_EFFECTIVE_DATE = "24 de dezembro de 2026";
+export const LEGAL_EFFECTIVE_DATE = "26 de dezembro de 2026";
 export const PRIVACY_EFFECTIVE_DATE = LEGAL_EFFECTIVE_DATE;
 /* Cookies v1.3 entrou em 23/12/2026 (pf-auth-event): data própria. */
 export const COOKIES_EFFECTIVE_DATE = "23 de dezembro de 2026";
@@ -27,8 +27,17 @@ export type LegalChange = {
    deve ganhar uma entrada aqui, mesmo que pequena. */
 export const LEGAL_CHANGELOG: LegalChange[] = [
   {
-    date: LEGAL_EFFECTIVE_DATE,
+    date: "26 de dezembro de 2026",
     privacyVersion: PRIVACY_POLICY_VERSION,
+    cookiesVersion: COOKIES_POLICY_VERSION,
+    summary: [
+      "Origem em caixinha: ao lançar uma despesa paga no Pix ou registrar o pagamento de uma fatura, o site pergunta se o dinheiro saiu de alguma caixinha e, se você escolher uma, guarda essa origem junto do lançamento/pagamento para abater o saldo dela (sem duplicar a saída no saldo total). Desfazer o pagamento da fatura devolve o valor à caixinha. Nenhum dado novo além dessa origem que você informa.",
+      "A Política de Cookies não mudou (segue na versão 1.3): nenhum cookie ou armazenamento novo no seu aparelho.",
+    ],
+  },
+  {
+    date: "24 de dezembro de 2026",
+    privacyVersion: "1.15",
     cookiesVersion: COOKIES_POLICY_VERSION,
     summary: [
       "Revisão diária de 24/12/2026: o corpo da Política de Privacidade passou a listar, nas seções do que é coletado, do que outros membros veem, do prazo de guarda e da exclusão da conta, os dados dos recursos novos que já estavam descritos neste resumo — cofre do quase comprei, cápsula do tempo, desafio a dois, dia perfeito e preço em horas de vida (renda mensal e horas de trabalho informadas). Nenhuma coleta nova: é só o texto completo alcançando o que os recursos já guardavam.",
@@ -37,7 +46,7 @@ export const LEGAL_CHANGELOG: LegalChange[] = [
     ],
   },
   {
-    date: LEGAL_EFFECTIVE_DATE,
+    date: "24 de dezembro de 2026",
     privacyVersion: "1.14",
     cookiesVersion: COOKIES_POLICY_VERSION,
     summary: [

@@ -180,6 +180,9 @@ const SCHEMA_STATEMENTS = [
     -- Caixinha vinculada (lançamento de Investimentos: aporte/resgate
     -- ajusta o saldo dela automaticamente). NULL = sem vínculo.
     caixinha_id INTEGER,
+    -- Origem em caixinha (schema v29): despesa no Pix paga com
+    -- dinheiro da caixinha; abate o saldo dela ao baixar.
+    source_caixinha_id INTEGER,
     -- Viagem vinculada (schema v21, modo viagem): NULL = sem viagem.
     trip_id INTEGER,
     created_at INTEGER NOT NULL,
@@ -655,6 +658,14 @@ const SCHEMA_STATEMENTS = [
     paid_date TEXT NOT NULL,
     source_method TEXT,
     source_label TEXT,
+    -- Origem em caixinha (schema v29): pagar a fatura com dinheiro
+    -- da caixinha abate o saldo dela, sem criar lançamento nem
+    -- mexer no saldo total (as compras já são despesa).
+    caixinha_id INTEGER,
+    -- Para desfazer coerente: quanto abateu das parcelas anteriores
+    -- e quais compras pendentes foram baixadas por este pagamento.
+    pending_covered_cents INTEGER NOT NULL DEFAULT 0,
+    marked_paid_ids TEXT,
     created_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_card_payments_user_card
@@ -785,6 +796,13 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   // Data de fim opcional do banner (schema v28): AAAA-MM-DD, dia
   // inclusivo no fuso de São Paulo; NULL = sem prazo.
   { table: "banners", column: "ends_on", definition: "TEXT" },
+  // Origem em caixinha (schema v29): Pix pago com dinheiro da
+  // caixinha abate o saldo dela; pagamento de fatura idem, com os
+  // dados para desfazer (parcelas anteriores e compras baixadas).
+  { table: "transactions", column: "source_caixinha_id", definition: "INTEGER" },
+  { table: "card_invoice_payments", column: "caixinha_id", definition: "INTEGER" },
+  { table: "card_invoice_payments", column: "pending_covered_cents", definition: "INTEGER NOT NULL DEFAULT 0" },
+  { table: "card_invoice_payments", column: "marked_paid_ids", definition: "TEXT" },
   // Aceite da Política de Privacidade e da de Cookies (schema v14).
   { table: "users", column: "legal_accepted_at", definition: "INTEGER" },
   { table: "users", column: "privacy_policy_version", definition: "TEXT" },
@@ -993,6 +1011,7 @@ async function finishSchemaSetup() {
       // Índice da viagem vinculada (coluna nova só existe após a
       // migração de colunas em banco antigo).
       "CREATE INDEX IF NOT EXISTS idx_tx_trip ON transactions(trip_id)",
+      "CREATE INDEX IF NOT EXISTS idx_tx_source_caixinha ON transactions(source_caixinha_id)",
       // Schema v21: recursos por plano. Planos que já existiam (sem
       // entitlements) recebem o padrão pelo preço UMA vez: grátis =
       // simulador + importar extrato + dividir conta; intermediário
@@ -1164,7 +1183,7 @@ async function finishSchemaSetup() {
 // maior parte do atraso ao abrir o painel. Com o marcador, a instância
 // fria faz 1 consulta e segue. Ao mudar o schema, suba a versão do
 // marcador para a preparação completa rodar de novo uma vez.
-const SCHEMA_MARKER = "schema_ready_v28";
+const SCHEMA_MARKER = "schema_ready_v29";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {

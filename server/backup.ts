@@ -636,6 +636,7 @@ const BACKUP_TABLES: BackupTable[] = [
   spec("card_invoice_payments", `id:int user_id:int card_id:int
     cycle_start:text cycle_end:text due_date:text amount_cents:int
     paid_date:text source_method:text? source_label:text?
+    caixinha_id:int?~ pending_covered_cents:int~ marked_paid_ids:text?~
     created_at:int`),
   // Modo viagem (schema v21) antes dos lançamentos que a referenciam.
   spec("trips", `id:int user_id:int name:text destination:text?
@@ -644,7 +645,7 @@ const BACKUP_TABLES: BackupTable[] = [
   spec("transactions", `id:int user_id:int? type:text amount_cents:int date:text
     category_id:int description:text recurring:int series_id:text? status:text
     installment_current:int? installment_total:int? payment_method:text?
-    card_label:text? caixinha_id:int? trip_id:int?~ created_at:int updated_at:int`),
+    card_label:text? caixinha_id:int? source_caixinha_id:int?~ trip_id:int?~ created_at:int updated_at:int`),
   // Dividir conta (schema v21): creator/target são conferidos;
   // creator_tx_id/target_tx_id NÃO são referência rígida (o
   // lançamento do outro lado pode sobreviver à exclusão de uma conta).
@@ -1181,10 +1182,10 @@ const BACKUP_REFS: Record<string, Record<string, string>> = {
   budgets: { category_id: "categories" },
   caixinhas: { user_id: "users" },
   cards: { user_id: "users" },
-  card_invoice_payments: { user_id: "users", card_id: "cards" },
+  card_invoice_payments: { user_id: "users", card_id: "cards", caixinha_id: "caixinhas" },
   card_configs: { user_id: "users" },
   trips: { user_id: "users" },
-  transactions: { user_id: "users", category_id: "categories", caixinha_id: "caixinhas", trip_id: "trips" },
+  transactions: { user_id: "users", category_id: "categories", caixinha_id: "caixinhas", source_caixinha_id: "caixinhas", trip_id: "trips" },
   split_requests: { creator_id: "users", target_id: "users" },
   subscription_dismissals: { user_id: "users" },
   almost_purchases: { user_id: "users" },
