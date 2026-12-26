@@ -1780,6 +1780,18 @@ function CardsCard({ data, onChanged, showNotice }: {
   const [editing, setEditing] = useState<CardInvoiceOut | null>(null);
   const [deleting, setDeleting] = useState<CardInvoiceOut | null>(null);
   const [paying, setPaying] = useState<CardInvoiceOut | null>(null);
+  const [undoing, setUndoing] = useState<CardInvoiceOut | null>(null);
+
+  const undoPayment = useMutation({
+    mutationFn: (id: number) => api.undoCardInvoicePayment({ token, id }),
+    onSuccess: (r) => {
+      setUndoing(null); onChanged();
+      showNotice(r.caixinhaName
+        ? `Pagamento desfeito — ${fmt(r.amountCents)} voltaram para a caixinha ${r.caixinhaName} e a fatura voltou a ficar a pagar.`
+        : "Pagamento desfeito — a fatura voltou a ficar a pagar.");
+    },
+    onError: (e) => showNotice(e instanceof Error ? e.message : "Não foi possível desfazer."),
+  });
 
   const remove = useMutation({
     mutationFn: (id: number) => api.deleteCard({ token, id }),
@@ -1862,6 +1874,14 @@ function CardsCard({ data, onChanged, showNotice }: {
               {inv.lastPayment.sourceMethod
                 ? ` · ${inv.lastPayment.sourceMethod}${inv.lastPayment.sourceLabel ? ` · ${inv.lastPayment.sourceLabel}` : ""}`
                 : ""}
+              {inv.lastPayment.caixinhaName
+                ? ` · saiu da caixinha ${inv.lastPayment.caixinhaName}` : ""}
+              {user && (
+                <button type="button" onClick={() => setUndoing(inv)}
+                  className="ml-2 font-extrabold underline underline-offset-2">
+                  Desfazer
+                </button>
+              )}
             </p>
           )}
           <dl className="mt-3 space-y-1.5 border-t border-[var(--border)] pt-3 text-sm">
@@ -1925,6 +1945,31 @@ function CardsCard({ data, onChanged, showNotice }: {
         </article>
       ))}
 
+      {undoing?.lastPayment && (
+        <Modal title={`Desfazer pagamento da fatura ${undoing.name}?`}
+          onClose={() => setUndoing(null)}>
+          <p className="text-sm text-[var(--dim)]">
+            O pagamento de {fmt(undoing.lastPayment.amountCents)} de{" "}
+            {dateKeyLabel(undoing.lastPayment.paidDate)} é apagado e a
+            fatura volta a ficar a pagar
+            {undoing.lastPayment.caixinhaName
+              ? `, com o valor devolvido à caixinha ${undoing.lastPayment.caixinhaName}`
+              : ""}.
+            As compras que ele baixou voltam a ficar pendentes.
+          </p>
+          <div className="mt-4 flex gap-2">
+            <button type="button" disabled={undoPayment.isPending}
+              onClick={() => undoing.lastPayment && undoPayment.mutate(undoing.lastPayment.id)}
+              className="flex-1 rounded-full bg-[var(--expense)] py-2.5 text-sm font-extrabold text-[var(--on-expense)] disabled:opacity-60">
+              {undoPayment.isPending ? "Desfazendo…" : "Desfazer pagamento"}
+            </button>
+            <button type="button" onClick={() => setUndoing(null)}
+              className="rounded-full border border-[var(--border)] px-4 py-2.5 text-sm font-bold">
+              Cancelar
+            </button>
+          </div>
+        </Modal>
+      )}
       {paying && (
         <PayInvoiceModal inv={paying} onClose={() => setPaying(null)}
           onPaid={(msg) => { setPaying(null); onChanged(); showNotice(msg); }} />
@@ -1968,7 +2013,14 @@ function PayInvoiceModal({ inv, onClose, onPaid }: {
   const [paidDate, setPaidDate] = useState(todayStr());
   const [sourceMethod, setSourceMethod] = useState<PaymentMethod | "">("Pix");
   const [sourceLabel, setSourceLabel] = useState("");
+  const [caixinhaId, setCaixinhaId] = useState<number | null>(null);
   const [error, setError] = useState("");
+  const caixinhasQuery = useQuery({
+    queryKey: ["caixinhas", token ? "auth" : "publico"],
+    queryFn: () => api.listCaixinhas({ token }),
+    enabled: !!token,
+  });
+  const caixinhaOptions = caixinhasQuery.data?.caixinhas ?? [];
 
   const pay = useMutation({
     mutationFn: () => api.payCardInvoice({
@@ -1977,10 +2029,15 @@ function PayInvoiceModal({ inv, onClose, onPaid }: {
       paidDate,
       sourceMethod: sourceMethod || null,
       sourceLabel: sourceLabel.trim() || null,
+      caixinhaId,
     }),
-    onSuccess: (r) => onPaid(r.settled
-      ? `Fatura ${inv.name} paga — zerada. A do mês seguinte já é a próxima a pagar.`
-      : `Pagamento registrado na fatura ${inv.name}. Restam ${fmt(r.remainingCents)}.`),
+    onSuccess: (r) => onPaid(
+      (r.settled
+        ? `Fatura ${inv.name} paga — zerada. A do mês seguinte já é a próxima a pagar.`
+        : `Pagamento registrado na fatura ${inv.name}. Restam ${fmt(r.remainingCents)}.`)
+      + (r.caixinhaName
+        ? ` O valor saiu da caixinha ${r.caixinhaName} (saldo dela abatido, sem duplicar a saída).`
+        : "")),
     onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível registrar o pagamento."),
   });
 
@@ -2043,6 +2100,27 @@ function PayInvoiceModal({ inv, onClose, onPaid }: {
               placeholder="Ex.: Itaú, Nubank…" className={`${inputCls} mt-0`} />
           </div>
         </div>
+        {caixinhaOptions.length > 0 && (
+          <div>
+            <label className={labelCls}>
+              Esse dinheiro saiu de alguma caixinha?
+              <Dropdown ariaLabel="Caixinha de origem do pagamento da fatura"
+                value={caixinhaId ?? ""}
+                onChange={(v) => setCaixinhaId(v === "" ? null : Number(v))}
+                className={inputCls}
+                options={[{ value: "", label: "Não — foi da conta comum" },
+                  ...caixinhaOptions.map((c) => ({
+                    value: String(c.id),
+                    label: `Sim — ${c.name} · ${fmt(c.estimatedGrossCents)}`,
+                  }))]} />
+            </label>
+            <p className="mt-1.5 text-xs font-semibold text-[var(--dim)]">
+              {caixinhaId === null
+                ? "Se o dinheiro estava guardado numa caixinha, escolha qual: o saldo dela é abatido."
+                : "Ao confirmar, o valor abate do saldo da caixinha escolhida. O saldo total não cai de novo — as compras já estão contadas."}
+            </p>
+          </div>
+        )}
         {error && <p role="alert" className="text-xs font-bold text-[var(--expense)]">{error}</p>}
         <div className="flex gap-2">
           <button type="submit" disabled={pay.isPending}
@@ -2390,6 +2468,11 @@ function TxBadges({ tx }: { tx: Tx }) {
         <span className="inline-flex max-w-full items-center gap-1 rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--dim)]">
           {isCardPayment(tx.paymentMethod) ? <CreditCard size={11} /> : <Wallet size={11} />}
           {paymentLabel(tx)}
+        </span>
+      )}
+      {tx.sourceCaixinhaId !== null && (
+        <span className="inline-flex max-w-full items-center gap-1 rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--dim)]">
+          <Wallet size={11} /> saiu da caixinha
         </span>
       )}
     </>
@@ -3748,6 +3831,8 @@ function TransactionForm({ month, categories, editing, initial = null, suggestio
   const [cardLabel, setCardLabel] = useState(editing?.cardLabel ?? initial?.cardLabel ?? "");
   const [caixinhaId, setCaixinhaId] = useState<number | null>(
     editing?.caixinhaId ?? initial?.caixinhaId ?? null);
+  const [sourceCaixinhaId, setSourceCaixinhaId] = useState<number | null>(
+    editing?.sourceCaixinhaId ?? null);
   const [tripId, setTripId] = useState<number | null>(editing?.tripId ?? null);
   const tripsQuery = useQuery({
     queryKey: ["trips"], queryFn: () => api.tripsList({ token }), enabled: !!token,
@@ -3799,10 +3884,14 @@ function TransactionForm({ month, categories, editing, initial = null, suggestio
   // saldo dela) e receita é resgate (subtrai), automaticamente ao salvar.
   const isInvestimentos = options.find((c) => c.id === selectedCategory)
     ?.name.trim().toLowerCase() === "investimentos";
+  // Pix pago com dinheiro da caixinha: pergunta a origem (fora de
+  // Investimentos, onde o vínculo já é aporte/resgate).
+  const isPixFromCaixinha = type === "despesa" && paymentMethod === "Pix"
+    && !isInvestimentos;
   const caixinhasQuery = useQuery({
     queryKey: ["caixinhas", token ? "auth" : "publico"],
     queryFn: () => api.listCaixinhas({ token }),
-    enabled: isInvestimentos && !!token,
+    enabled: (isInvestimentos || isPixFromCaixinha) && !!token,
   });
   const caixinhaOptions = caixinhasQuery.data?.caixinhas ?? [];
   const amountCents = parseAmountToCents(amount);
@@ -3829,6 +3918,7 @@ function TransactionForm({ month, categories, editing, initial = null, suggestio
         paymentMethod: paymentMethod === "" ? null : paymentMethod,
         cardLabel: isCardPayment(paymentMethod) && cardLabel.trim() ? cardLabel.trim() : null,
         caixinhaId: isInvestimentos ? caixinhaId : null,
+        sourceCaixinhaId: isPixFromCaixinha ? sourceCaixinhaId : null,
         tripId,
       };
       if (editing) {
@@ -3992,6 +4082,30 @@ function TransactionForm({ month, categories, editing, initial = null, suggestio
           )}
         </div>
 
+        {isPixFromCaixinha && caixinhaOptions.length > 0 && (
+          <div>
+            <label className={labelCls}>
+              Esse Pix saiu de alguma caixinha?
+              <Dropdown ariaLabel="Caixinha de origem do Pix"
+                value={sourceCaixinhaId ?? ""}
+                onChange={(v) => setSourceCaixinhaId(v === "" ? null : Number(v))}
+                className={inputCls}
+                options={[{ value: "", label: "Não — foi da conta comum" },
+                  ...caixinhaOptions.map((c) => ({
+                    value: String(c.id),
+                    label: `Sim — ${c.name} · ${fmt(c.estimatedGrossCents)}`,
+                  }))]} />
+            </label>
+            <p className="mt-1.5 text-xs font-semibold text-[var(--dim)]">
+              {sourceCaixinhaId === null
+                ? "Se o dinheiro estava guardado numa caixinha, escolha qual: o saldo dela é abatido."
+                : status === "pendente"
+                  ? "Como está pendente, o saldo da caixinha só abate quando você baixar. O saldo total cai uma vez só, pelo lançamento."
+                  : "Ao salvar, o valor abate do saldo da caixinha escolhida. O saldo total cai uma vez só, pelo lançamento — sem duplicar a saída."}
+            </p>
+          </div>
+        )}
+
         {!editing && (
           <div className="space-y-2">
             <label className="flex cursor-pointer items-start gap-3 rounded-xl bg-[var(--surface-alt)] p-3.5">
@@ -4073,9 +4187,9 @@ function DeleteConfirm({ tx, onClose, onDone }: { tx: Tx; onClose: () => void; o
         <span className={`num font-semibold ${tx.type === "receita" ? "text-[var(--income)]" : "text-[var(--expense)]"}`}>{fmtSigned(tx)}</span>
         {isParcel ? ` · parcela ${tx.installmentCurrent}/${tx.installmentTotal}` : ""}
       </p>
-      {tx.caixinhaId !== null && (
+      {(tx.caixinhaId !== null || tx.sourceCaixinhaId !== null) && (
         <p className="mt-2 text-sm text-[var(--dim)]">
-          Este lançamento está vinculado a uma caixinha: excluir desfaz o ajuste no saldo dela.
+          Este lançamento mexeu numa caixinha: excluir desfaz o ajuste no saldo dela.
         </p>
       )}
       {tx.seriesId ? (
