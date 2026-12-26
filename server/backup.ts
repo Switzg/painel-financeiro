@@ -636,7 +636,7 @@ const BACKUP_TABLES: BackupTable[] = [
   spec("card_invoice_payments", `id:int user_id:int card_id:int
     cycle_start:text cycle_end:text due_date:text amount_cents:int
     paid_date:text source_method:text? source_label:text?
-    caixinha_id:int?~ pending_covered_cents:int~ marked_paid_ids:text?~
+    caixinha_id:int?~ caixinha_cents:int?~ pending_covered_cents:int~ marked_paid_ids:text?~
     created_at:int`),
   // Modo viagem (schema v21) antes dos lançamentos que a referenciam.
   spec("trips", `id:int user_id:int name:text destination:text?
@@ -645,7 +645,7 @@ const BACKUP_TABLES: BackupTable[] = [
   spec("transactions", `id:int user_id:int? type:text amount_cents:int date:text
     category_id:int description:text recurring:int series_id:text? status:text
     installment_current:int? installment_total:int? payment_method:text?
-    card_label:text? caixinha_id:int? source_caixinha_id:int?~ trip_id:int?~ created_at:int updated_at:int`),
+    card_label:text? caixinha_id:int? source_caixinha_id:int?~ source_caixinha_cents:int?~ trip_id:int?~ created_at:int updated_at:int`),
   // Dividir conta (schema v21): creator/target são conferidos;
   // creator_tx_id/target_tx_id NÃO são referência rígida (o
   // lançamento do outro lado pode sobreviver à exclusão de uma conta).

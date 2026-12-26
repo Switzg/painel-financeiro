@@ -205,8 +205,10 @@ type TxRow = {
   installmentCurrent: number | null; installmentTotal: number | null;
   paymentMethod: PaymentMethod | null; cardLabel: string | null;
   caixinhaId: number | null;
-  /** Caixinha de origem de um Pix pago com dinheiro dela (v29). */
+  /** Caixinha do Pix (v29/v30): despesa saiu dela, receita entrou nela. */
   sourceCaixinhaId: number | null;
+  /** Quanto do valor mexeu na caixinha; null = inteiro (v29). */
+  sourceCaixinhaCents: number | null;
   tripId: number | null;
 };
 
@@ -281,6 +283,7 @@ function toTxRow(r: Record<string, unknown>): TxRow {
       ? null : String(r.card_label),
     caixinhaId: numOrNull(r.caixinha_id),
     sourceCaixinhaId: numOrNull(r.source_caixinha_id),
+    sourceCaixinhaCents: numOrNull(r.source_caixinha_cents),
     tripId: numOrNull(r.trip_id),
   };
 }
@@ -1800,8 +1803,8 @@ async function renewRecurringSeries(userId: number): Promise<void> {
            (user_id, type, amount_cents, date, category_id, description,
             recurring, series_id, status, installment_current,
             installment_total, payment_method, card_label, caixinha_id,
-            source_caixinha_id, trip_id, created_at, updated_at)
-         SELECT ?, ?, ?, ?, ?, ?, 1, ?, 'pendente', NULL, NULL, ?, ?, ?, ?, ?, ?, ?
+            source_caixinha_id, source_caixinha_cents, trip_id, created_at, updated_at)
+         SELECT ?, ?, ?, ?, ?, ?, 1, ?, 'pendente', NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?
          WHERE NOT EXISTS (
            SELECT 1 FROM transactions
            WHERE user_id = ? AND series_id = ? AND date = ?)
@@ -1809,7 +1812,7 @@ async function renewRecurringSeries(userId: number): Promise<void> {
         [userId, template.type, template.amountCents, date,
          template.categoryId, template.description, template.seriesId,
          template.paymentMethod, template.cardLabel, template.caixinhaId,
-         template.sourceCaixinhaId, template.tripId, now, now, userId, template.seriesId, date],
+         template.sourceCaixinhaId, template.sourceCaixinhaCents, template.tripId, now, now, userId, template.seriesId, date],
         (r) => num(r.id),
       );
       if (inserted.length > 0) room--;
@@ -1826,7 +1829,8 @@ function toTx(r: TxRow, catById: Map<number, CatRow>) {
     description: r.description, recurring: r.recurring, seriesId: r.seriesId,
     status: r.status, installmentCurrent: r.installmentCurrent, installmentTotal: r.installmentTotal,
     paymentMethod: r.paymentMethod, cardLabel: r.cardLabel,
-    caixinhaId: r.caixinhaId, sourceCaixinhaId: r.sourceCaixinhaId, tripId: r.tripId,
+    caixinhaId: r.caixinhaId, sourceCaixinhaId: r.sourceCaixinhaId,
+    sourceCaixinhaCents: r.sourceCaixinhaCents, tripId: r.tripId,
   };
 }
 function summarize(rows: TxRow[]) {
@@ -1879,14 +1883,20 @@ function caixinhaEffectOf(tx: {
   type: "receita" | "despesa"; amountCents: number;
   status: "pago" | "pendente"; caixinhaId: number | null;
   sourceCaixinhaId?: number | null;
+  sourceCaixinhaCents?: number | null;
 }): CaixinhaEffect | null {
   if (tx.status !== "pago") return null;
-  // Pix pago com dinheiro da caixinha (schema v29): a despesa já
-  // reduz o saldo total uma vez; aqui só abate a composição — o
-  // saldo da caixinha desce e o de fora dela sobe na mesma medida,
-  // sem duplicar a saída. Nunca coexiste com caixinhaId (validado).
-  if (tx.sourceCaixinhaId != null && tx.type === "despesa") {
-    return { caixinhaId: tx.sourceCaixinhaId, deltaCents: -tx.amountCents };
+  // Pix com dinheiro da caixinha (v29/v30): o lançamento já mexe no
+  // saldo total uma vez; aqui só ajusta a composição — despesa abate
+  // a caixinha, receita soma nela, pelo valor informado (parcial ou
+  // inteiro), sem duplicar. Nunca coexiste com caixinhaId (validado).
+  if (tx.sourceCaixinhaId != null) {
+    const cents = Math.min(tx.sourceCaixinhaCents ?? tx.amountCents, tx.amountCents);
+    if (cents <= 0) return null;
+    return {
+      caixinhaId: tx.sourceCaixinhaId,
+      deltaCents: tx.type === "despesa" ? -cents : cents,
+    };
   }
   if (tx.caixinhaId === null) return null;
   return {
@@ -1962,22 +1972,37 @@ async function validateCaixinhaLink(
   if (!cx) throw new Error("Caixinha não encontrada.");
   return cx.id;
 }
-/** Origem em caixinha: só despesa paga no Pix fora de Investimentos
-    (em Investimentos o vínculo já é aporte/resgate). Da própria conta. */
+/** Caixinha do Pix: despesa saiu dela, receita entrou nela; só no
+    Pix fora de Investimentos (lá o vínculo já é aporte/resgate).
+    Valor parcial opcional: null = inteiro; precisa caber no valor. */
 async function validateSourceCaixinha(
   userId: number, cat: CatRow, type: "receita" | "despesa",
   paymentMethod: PaymentMethod | null, sourceCaixinhaId: number | null,
-): Promise<number | null> {
-  if (sourceCaixinhaId === null) return null;
-  if (type !== "despesa" || paymentMethod !== "Pix" || isInvestimentos(cat)) {
+  sourceCaixinhaCents: number | null, amountCents: number,
+): Promise<{ id: number | null; cents: number | null }> {
+  if (sourceCaixinhaId === null) {
+    if (sourceCaixinhaCents !== null) {
+      throw new Error("Escolha a caixinha para informar quanto mexeu nela.");
+    }
+    return { id: null, cents: null };
+  }
+  if (paymentMethod !== "Pix" || isInvestimentos(cat)) {
     throw new Error(
-      "Dinheiro saindo da caixinha vale para despesa paga no Pix " +
-      "fora da categoria Investimentos. Confira a forma de pagamento.",
+      "Caixinha no Pix vale fora da categoria Investimentos. " +
+      "Confira a forma de pagamento.",
+    );
+  }
+  if (sourceCaixinhaCents !== null
+    && (sourceCaixinhaCents <= 0 || sourceCaixinhaCents > amountCents)) {
+    throw new Error(
+      type === "despesa"
+        ? "Quanto saiu da caixinha precisa ser maior que zero e no máximo o valor do Pix."
+        : "Quanto foi para a caixinha precisa ser maior que zero e no máximo o valor do Pix.",
     );
   }
   const cx = await ownCaixinha(userId, sourceCaixinhaId);
   if (!cx) throw new Error("Caixinha não encontrada.");
-  return cx.id;
+  return { id: cx.id, cents: sourceCaixinhaCents };
 }
 
 
@@ -2185,6 +2210,8 @@ type CardPaymentRow = {
   sourceMethod: string | null; sourceLabel: string | null;
   /** Caixinha de onde saiu o dinheiro (v29); null = conta comum. */
   caixinhaId: number | null;
+  /** Quanto saiu dela (v30); null = valor inteiro. */
+  caixinhaCents: number | null;
   /** Quanto abateu das parcelas anteriores (para desfazer). */
   pendingCoveredCents: number;
   /** Compras pendentes baixadas por este pagamento (para desfazer). */
@@ -2198,6 +2225,7 @@ const toCardPaymentRow = (r: Record<string, unknown>): CardPaymentRow => ({
   sourceMethod: r.source_method ? String(r.source_method) : null,
   sourceLabel: r.source_label ? String(r.source_label) : null,
   caixinhaId: numOrNull(r.caixinha_id),
+  caixinhaCents: numOrNull(r.caixinha_cents),
   pendingCoveredCents: num(r.pending_covered_cents),
   markedPaidIds: (() => {
     try {
@@ -8542,6 +8570,7 @@ export const actions: Record<string, Handler> = {
             sourceMethod: inv.lastPayment.sourceMethod,
             sourceLabel: inv.lastPayment.sourceLabel,
             caixinhaId: inv.lastPayment.caixinhaId,
+            caixinhaCents: inv.lastPayment.caixinhaCents,
             caixinhaName: inv.lastPayment.caixinhaId !== null
               ? (caixinhaRows.find((c) => c.id === inv.lastPayment?.caixinhaId)?.name ?? null)
               : null,
@@ -9055,6 +9084,7 @@ export const actions: Record<string, Handler> = {
       cardLabel: z.string().trim().max(60).nullable().optional(),
       caixinhaId: z.number().int().positive().nullable().optional(),
       sourceCaixinhaId: z.number().int().positive().nullable().optional(),
+      sourceCaixinhaCents: z.number().int().positive().nullable().optional(),
       tripId: z.number().int().positive().nullable().optional(),
     }),
     async (args) => {
@@ -9064,10 +9094,12 @@ export const actions: Record<string, Handler> = {
       if (!cat || cat.type !== args.type) throw new Error("Categoria inválida para este tipo de lançamento.");
       const caixinhaId = await validateCaixinhaLink(user.id, cat, args.caixinhaId ?? null);
       const payment = normalizePayment(args.paymentMethod, args.cardLabel);
-      const sourceCaixinhaId = await validateSourceCaixinha(
+      const source = await validateSourceCaixinha(
         user.id, cat, args.type, payment.paymentMethod,
-        args.sourceCaixinhaId ?? null,
+        args.sourceCaixinhaId ?? null, args.sourceCaixinhaCents ?? null,
+        args.amountCents,
       );
+      const sourceCaixinhaId = source.id;
       const tripId = await validateTripLink(user.id, args.tripId ?? null);
       // Vincular é usar o recurso: sem o plano, não vincula caixinha/
       // viagem nova (ler/excluir o que já existe continua livre).
@@ -9082,7 +9114,8 @@ export const actions: Record<string, Handler> = {
       const now = Date.now();
 
       type NewTx = {
-        amountCents: number; date: string; recurring: boolean;
+        amountCents: number; sourceCaixinhaCents: number | null;
+        date: string; recurring: boolean;
         status: "pago" | "pendente";
         installmentCurrent: number | null; installmentTotal: number | null;
       };
@@ -9090,8 +9123,17 @@ export const actions: Record<string, Handler> = {
       if (parcelado) {
         const base = Math.floor(args.amountCents / args.installments);
         const remainder = args.amountCents - base * args.installments;
+        // Valor parcial da caixinha divide entre as parcelas na
+        // mesma proporção do resto de centavos.
+        const cxTotal = source.cents;
+        const cxBase = cxTotal === null ? null
+          : Math.floor(cxTotal / args.installments);
+        const cxRemainder = cxTotal === null || cxBase === null ? 0
+          : cxTotal - cxBase * args.installments;
         values = Array.from({ length: args.installments }, (_, i) => ({
           amountCents: base + (i < remainder ? 1 : 0),
+          sourceCaixinhaCents: cxBase === null ? null
+            : cxBase + (i < cxRemainder ? 1 : 0) || null,
           date: addMonthsToDate(args.date, i),
           recurring: false,
           status: i === 0 ? args.status : ("pendente" as const),
@@ -9101,6 +9143,7 @@ export const actions: Record<string, Handler> = {
         const occurrences = args.recurring ? 12 : 1;
         values = Array.from({ length: occurrences }, (_, i) => ({
           amountCents: args.amountCents,
+          sourceCaixinhaCents: source.cents,
           date: addMonthsToDate(args.date, i),
           recurring: args.recurring,
           status: i === 0 ? args.status : ("pendente" as const),
@@ -9118,6 +9161,7 @@ export const actions: Record<string, Handler> = {
         addEffect(deltas, caixinhaEffectOf({
           type: args.type, amountCents: v.amountCents, status: v.status,
           caixinhaId, sourceCaixinhaId,
+          sourceCaixinhaCents: v.sourceCaixinhaCents,
         }), 1);
       }
       const caixinhaPlan = await planCaixinhaDeltas(user.id, deltas, true);
@@ -9128,13 +9172,13 @@ export const actions: Record<string, Handler> = {
              (user_id, type, amount_cents, date, category_id, description, recurring,
               series_id, status, installment_current, installment_total,
               payment_method, card_label, caixinha_id, source_caixinha_id,
-              trip_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+              source_caixinha_cents, trip_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
           [user.id, args.type, v.amountCents, v.date, args.categoryId, args.description,
             v.recurring ? 1 : 0, seriesId, v.status,
             v.installmentCurrent, v.installmentTotal,
             payment.paymentMethod, payment.cardLabel, caixinhaId,
-            sourceCaixinhaId, tripId, now, now],
+            sourceCaixinhaId, v.sourceCaixinhaCents, tripId, now, now],
           (r) => num(r.id),
         );
         if (!firstId) firstId = row ?? 0;
@@ -9159,6 +9203,7 @@ export const actions: Record<string, Handler> = {
       cardLabel: z.string().trim().max(60).nullable().optional(),
       caixinhaId: z.number().int().positive().nullable().optional(),
       sourceCaixinhaId: z.number().int().positive().nullable().optional(),
+      sourceCaixinhaCents: z.number().int().positive().nullable().optional(),
       tripId: z.number().int().positive().nullable().optional(),
     }),
     async (args) => {
@@ -9180,14 +9225,21 @@ export const actions: Record<string, Handler> = {
       // se continuar despesa no Pix fora de Investimentos; mudando
       // tipo/forma/categoria, desvincula e o abatimento é desfeito.
       // null explícito desvincula (dinheiro não veio da caixinha).
-      const sourceEligible = args.type === "despesa"
-        && payment.paymentMethod === "Pix" && !isInvestimentos(cat);
+      const sourceEligible = payment.paymentMethod === "Pix"
+        && !isInvestimentos(cat);
       const requestedSource = args.sourceCaixinhaId === undefined
         ? (sourceEligible ? tx.sourceCaixinhaId : null)
         : args.sourceCaixinhaId;
-      const sourceCaixinhaId = await validateSourceCaixinha(
+      const requestedCents = args.sourceCaixinhaCents === undefined
+        ? (requestedSource !== null && requestedSource === tx.sourceCaixinhaId
+          ? tx.sourceCaixinhaCents : null)
+        : args.sourceCaixinhaCents;
+      const source = await validateSourceCaixinha(
         user.id, cat, args.type, payment.paymentMethod, requestedSource,
+        requestedCents, args.amountCents,
       );
+      const sourceCaixinhaId = source.id;
+      const sourceCaixinhaCents = source.cents;
       // Sem tripId no pedido mantém a viagem atual; null desvincula.
       const tripId = await validateTripLink(
         user.id, args.tripId === undefined ? tx.tripId : args.tripId,
@@ -9207,17 +9259,20 @@ export const actions: Record<string, Handler> = {
       addEffect(deltas, caixinhaEffectOf({
         type: args.type, amountCents: args.amountCents,
         status: args.status, caixinhaId, sourceCaixinhaId,
+        sourceCaixinhaCents,
       }), 1);
       const caixinhaPlan = await planCaixinhaDeltas(user.id, deltas, true);
       await exec(
         `UPDATE transactions
          SET type = ?, amount_cents = ?, date = ?, category_id = ?, description = ?,
              recurring = ?, status = ?, payment_method = ?, card_label = ?,
-             caixinha_id = ?, source_caixinha_id = ?, trip_id = ?, updated_at = ?
+             caixinha_id = ?, source_caixinha_id = ?, source_caixinha_cents = ?,
+             trip_id = ?, updated_at = ?
          WHERE id = ? AND user_id = ?`,
         [args.type, args.amountCents, args.date, args.categoryId, args.description,
           args.recurring ? 1 : 0, args.status, payment.paymentMethod, payment.cardLabel,
-          caixinhaId, sourceCaixinhaId, tripId, Date.now(), args.id, user.id],
+          caixinhaId, sourceCaixinhaId, sourceCaixinhaCents, tripId,
+          Date.now(), args.id, user.id],
       );
       await commitCaixinhaPlan(user.id, caixinhaPlan);
       return { ok: true };
@@ -10111,6 +10166,8 @@ export const actions: Record<string, Handler> = {
       sourceLabel: z.string().trim().max(60).nullable().optional(),
       /** Caixinha de onde saiu o dinheiro; null = não foi da caixinha. */
       caixinhaId: z.number().int().positive().nullable().optional(),
+      /** Quanto saiu dela; null/ausente = valor inteiro. */
+      caixinhaCents: z.number().int().positive().nullable().optional(),
     }),
     async (args) => {
       const user = await requireUser(args.token);
@@ -10167,6 +10224,15 @@ export const actions: Record<string, Handler> = {
       // patrimônio), sem lançamento novo e sem mexer no saldo total
       // — as compras já são despesa desde a data da compra.
       const caixinhaId = args.caixinhaId ?? null;
+      const caixinhaCents = args.caixinhaCents ?? null;
+      if (caixinhaId === null && caixinhaCents !== null) {
+        throw new Error("Escolha a caixinha para informar quanto saiu dela.");
+      }
+      if (caixinhaCents !== null && caixinhaCents > args.amountCents) {
+        throw new Error(
+          "Quanto saiu da caixinha precisa ser no máximo o valor pago da fatura.",
+        );
+      }
       let caixinhaName: string | null = null;
       let caixinhaPlan: CaixinhaBalancePlan = [];
       if (caixinhaId !== null) {
@@ -10175,7 +10241,9 @@ export const actions: Record<string, Handler> = {
         if (!cx) throw new Error("Caixinha não encontrada.");
         caixinhaName = cx.name;
         caixinhaPlan = await planCaixinhaDeltas(
-          user.id, new Map([[caixinhaId, -args.amountCents]]), true,
+          user.id,
+          new Map([[caixinhaId, -(caixinhaCents ?? args.amountCents)]]),
+          true,
         );
       }
       const now = Date.now();
@@ -10198,13 +10266,13 @@ export const actions: Record<string, Handler> = {
         sql: `INSERT INTO card_invoice_payments
                 (user_id, card_id, cycle_start, cycle_end, due_date,
                  amount_cents, paid_date, source_method, source_label,
-                 caixinha_id, pending_covered_cents, marked_paid_ids,
-                 created_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                 caixinha_id, caixinha_cents, pending_covered_cents,
+                 marked_paid_ids, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         args: [user.id, card.id, payable.cycleStart, payable.cycleEnd,
           payable.dueDate, args.amountCents, args.paidDate,
           args.sourceMethod ?? null, sourceLabel,
-          caixinhaId, pendingCovered,
+          caixinhaId, caixinhaCents, pendingCovered,
           markedPaidIds.length ? JSON.stringify(markedPaidIds) : null, now],
       }];
       // Abatimento da caixinha no mesmo lote: ou grava tudo, ou nada.
@@ -10246,7 +10314,7 @@ export const actions: Record<string, Handler> = {
         remainingCents: inv.approxPayableCents - args.amountCents,
         settled: args.amountCents >= inv.approxPayableCents,
         markedPaid,
-        caixinhaId, caixinhaName,
+        caixinhaId, caixinhaCents, caixinhaName,
       };
     },
   ),
@@ -10294,7 +10362,9 @@ export const actions: Record<string, Handler> = {
         if (cx) {
           caixinhaName = cx.name;
           const plan = await planCaixinhaDeltas(
-            user.id, new Map([[cx.id, payment.amountCents]]), false,
+            user.id,
+            new Map([[cx.id, payment.caixinhaCents ?? payment.amountCents]]),
+            false,
           );
           for (const item of plan) {
             writes.push({
@@ -10316,7 +10386,8 @@ export const actions: Record<string, Handler> = {
       }
       await batchExec(writes);
       return {
-        ok: true, amountCents: payment.amountCents,
+        ok: true,
+        amountCents: payment.caixinhaCents ?? payment.amountCents,
         caixinhaId: payment.caixinhaId, caixinhaName,
       };
     },
@@ -10443,13 +10514,13 @@ export const actions: Record<string, Handler> = {
         [args.id, user.id],
       );
       await exec(
-        "UPDATE transactions SET source_caixinha_id = NULL WHERE source_caixinha_id = ? AND user_id = ?",
+        "UPDATE transactions SET source_caixinha_id = NULL, source_caixinha_cents = NULL WHERE source_caixinha_id = ? AND user_id = ?",
         [args.id, user.id],
       );
       // Pagamento de fatura já registrado fica; só perde a origem
       // (desfazer depois não tem caixinha para devolver).
       await exec(
-        "UPDATE card_invoice_payments SET caixinha_id = NULL WHERE caixinha_id = ? AND user_id = ?",
+        "UPDATE card_invoice_payments SET caixinha_id = NULL, caixinha_cents = NULL WHERE caixinha_id = ? AND user_id = ?",
         [args.id, user.id],
       );
       return { deleted: rows.length };
