@@ -4,11 +4,6 @@
    (React.lazy) só quando a página legal é aberta. */
 import { Cookie, ShieldCheck } from "lucide-react";
 import { BrandLogo } from "./Brand";
-import {
-  COOKIES_POLICY_VERSION,
-  LEGAL_EFFECTIVE_DATE,
-  PRIVACY_POLICY_VERSION,
-} from "../server/legal";
 
 export type LegalPageKind = "privacidade" | "cookies";
 
@@ -21,7 +16,8 @@ export function legalPageFromPath(pathname: string): LegalPageKind | null {
 
 /** Rodapé visível com ou sem login (painel, entrada e páginas legais).
     Layout em duas faixas: marca à esquerda e links legais agrupados à
-    direita; embaixo, versões e ano. No celular, tudo empilha centrado. */
+    direita; embaixo, só o ano. Versões das políticas ficam só nas
+    páginas delas. No celular, tudo empilha centrado. */
 export function LegalFooter({ className = "" }: { className?: string }) {
   const linkClass =
     "inline-flex min-h-10 items-center justify-center gap-1.5 rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold leading-tight text-[var(--brand)] transition-colors hover:border-[var(--brand)] hover:bg-[var(--brand-soft)]";
@@ -45,10 +41,7 @@ export function LegalFooter({ className = "" }: { className?: string }) {
             </a>
           </nav>
         </div>
-        <div className="mt-5 flex flex-col items-center gap-1 border-t border-[var(--border)] pt-3 text-center text-[11px] sm:flex-row sm:justify-between sm:text-left">
-          <p>
-            Privacidade v{PRIVACY_POLICY_VERSION} · Cookies v{COOKIES_POLICY_VERSION} · vigentes desde {LEGAL_EFFECTIVE_DATE}
-          </p>
+        <div className="mt-5 border-t border-[var(--border)] pt-3 text-center text-[11px] sm:text-right">
           <p>© {new Date().getFullYear()} Meryw</p>
         </div>
       </div>

@@ -4629,13 +4629,12 @@ function AuthForm({ isFirstSetup, canRegister, onAuthed, intro }: {
                   className="font-extrabold text-[var(--brand)] underline underline-offset-2">
                   Política de Privacidade
                 </a>{" "}
-                (v{PRIVACY_POLICY_VERSION}) e a{" "}
+                e a{" "}
                 <a href="/cookies" target="_blank" rel="noopener noreferrer"
                   className="font-extrabold text-[var(--brand)] underline underline-offset-2">
                   Política de Cookies
-                </a>{" "}
-                (v{COOKIES_POLICY_VERSION}). O aceite, com data e versões, fica
-                registrado na minha conta.
+                </a>
+                . O aceite fica registrado na minha conta.
               </span>
             </label>
           )}
