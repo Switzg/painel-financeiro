@@ -183,6 +183,7 @@ const SCHEMA_STATEMENTS = [
     -- Origem em caixinha (schema v29): despesa no Pix paga com
     -- dinheiro da caixinha; abate o saldo dela ao baixar.
     source_caixinha_id INTEGER,
+    source_caixinha_cents INTEGER,
     -- Viagem vinculada (schema v21, modo viagem): NULL = sem viagem.
     trip_id INTEGER,
     created_at INTEGER NOT NULL,
@@ -662,6 +663,7 @@ const SCHEMA_STATEMENTS = [
     -- da caixinha abate o saldo dela, sem criar lançamento nem
     -- mexer no saldo total (as compras já são despesa).
     caixinha_id INTEGER,
+    caixinha_cents INTEGER,
     -- Para desfazer coerente: quanto abateu das parcelas anteriores
     -- e quais compras pendentes foram baixadas por este pagamento.
     pending_covered_cents INTEGER NOT NULL DEFAULT 0,
@@ -803,6 +805,11 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: "card_invoice_payments", column: "caixinha_id", definition: "INTEGER" },
   { table: "card_invoice_payments", column: "pending_covered_cents", definition: "INTEGER NOT NULL DEFAULT 0" },
   { table: "card_invoice_payments", column: "marked_paid_ids", definition: "TEXT" },
+  // Valor parcial da caixinha (schema v30): quanto do Pix/fatura
+  // saiu (ou, no Pix recebido, entrou) na caixinha. NULL = valor
+  // inteiro (registros da v29).
+  { table: "transactions", column: "source_caixinha_cents", definition: "INTEGER" },
+  { table: "card_invoice_payments", column: "caixinha_cents", definition: "INTEGER" },
   // Aceite da Política de Privacidade e da de Cookies (schema v14).
   { table: "users", column: "legal_accepted_at", definition: "INTEGER" },
   { table: "users", column: "privacy_policy_version", definition: "TEXT" },
@@ -1183,7 +1190,7 @@ async function finishSchemaSetup() {
 // maior parte do atraso ao abrir o painel. Com o marcador, a instância
 // fria faz 1 consulta e segue. Ao mudar o schema, suba a versão do
 // marcador para a preparação completa rodar de novo uma vez.
-const SCHEMA_MARKER = "schema_ready_v29";
+const SCHEMA_MARKER = "schema_ready_v30";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {
