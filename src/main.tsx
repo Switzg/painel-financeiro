@@ -7,7 +7,14 @@ import "./theme.css";
 
 const queryClient = new QueryClient({
   defaultOptions: {
-    queries: { retry: 1, staleTime: 30_000 },
+    // networkMode "always": no modo padrão ("online"), se o navegador/
+    // WebView do app disser que está offline (troca de Wi-Fi/dados,
+    // navigator.onLine preso em false), a consulta fica PAUSADA para
+    // sempre — a tela de carregamento nunca sai nem mostra erro, e o
+    // botão de entrar fica em "Aguarde…" sem fim. Tentando sempre, a
+    // falha real de rede cai no timeout/erro com "Tentar de novo".
+    queries: { retry: 1, staleTime: 30_000, networkMode: "always" },
+    mutations: { networkMode: "always" },
   },
 });
 
@@ -34,13 +41,33 @@ async function checkForUpdate() {
   if (checkingUpdate || document.visibilityState !== "visible") return;
   checkingUpdate = true;
   try {
-    const res = await fetch("/", { cache: "no-store" });
-    if (!res.ok) return;
-    const html = await res.text();
-    const fresh = [...html.matchAll(/<script[^>]+src="([^"]+)"/g)].map((m) => m[1]);
-    if (fresh.length && fresh.some((src) => !currentScripts.has(src))) {
-      location.reload();
+    // Sem timeout, um fetch pendurado travava a checagem para sempre.
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 10_000);
+    let html: string;
+    try {
+      const res = await fetch("/", { cache: "no-store", signal: controller.signal });
+      if (!res.ok) return;
+      html = await res.text();
+    } finally {
+      window.clearTimeout(timer);
     }
+    const fresh = [...html.matchAll(/<script[^>]+src="([^"]+)"/g)].map((m) => m[1]);
+    if (!fresh.length || !fresh.some((src) => !currentScripts.has(src))) {
+      try { sessionStorage.removeItem("pf-update-reload"); } catch { /* sem storage */ }
+      return;
+    }
+    // Trava anti-loop: se já recarregamos por esta mesma versão e a
+    // página voltou com os scripts antigos (cache do WebView/CDN
+    // servindo o index velho), recarregar de novo só repete a tela
+    // de carregamento infinitamente. Uma tentativa por versão; a
+    // próxima publicação (scripts diferentes) libera outra.
+    const target = fresh.join(",");
+    try {
+      if (sessionStorage.getItem("pf-update-reload") === target) return;
+      sessionStorage.setItem("pf-update-reload", target);
+    } catch { /* sem storage: recarrega como antes */ }
+    location.reload();
   } catch { /* offline: tenta na próxima vez */ }
   finally { checkingUpdate = false; }
 }

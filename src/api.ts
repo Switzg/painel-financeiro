@@ -1716,7 +1716,27 @@ function csrfToken(): string {
   return match?.[1] ? decodeURIComponent(match[1]) : "";
 }
 
-async function call(action: string, args: unknown): Promise<unknown> {
+/* Erro de CSRF (403 antes de a ação rodar): acontece na corrida do
+   login — pedido disparado antes de entrar chega ao servidor já com
+   o cookie de sessão novo, mas com o cabeçalho CSRF velho/vazio.
+   Como nada executou no servidor, repetir uma vez já com o cookie
+   CSRF atualizado é seguro e cura a corrida em silêncio. */
+class CsrfMismatchError extends Error {}
+
+/* Aviso de sessão expirada no máximo uma vez a cada 5 s: vários
+   pedidos em paralelo falhando juntos disparavam o evento em rajada,
+   cada um limpando o cache e reiniciando a tela de carregamento. */
+let lastSessionExpiredNoticeAt = 0;
+function notifySessionExpired() {
+  const now = Date.now();
+  if (now - lastSessionExpiredNoticeAt < 5_000) return;
+  lastSessionExpiredNoticeAt = now;
+  try {
+    window.dispatchEvent(new CustomEvent("pf-session-expired"));
+  } catch { /* sem janela (teste) */ }
+}
+
+async function callOnce(action: string, args: unknown): Promise<unknown> {
   // "sessao" é o sentinela de "logado pelo cookie httpOnly": não vai
   // para o servidor. Token de verdade (migração) vai como está.
   let finalArgs = args;
@@ -1761,17 +1781,44 @@ async function call(action: string, args: unknown): Promise<unknown> {
     | null;
   if (!res.ok || !data || typeof data.error === "string") {
     const message = data?.error ?? "Algo deu errado. Tente de novo.";
-    // Sessão encerrada em outra aba/aparelho: avisa o app para
-    // limpar o cache na hora, em vez de seguir mostrando dados da
-    // conta anterior até recarregar.
-    if (res.status === 401 || /^Sessão expirada/.test(message)) {
-      try {
-        window.dispatchEvent(new CustomEvent("pf-session-expired"));
-      } catch { /* sem janela (teste) */ }
+    // CSRF desencontrado (403 "...Recarregue a página...") NÃO é
+    // sessão expirada: a sessão pode estar válida e só o cabeçalho
+    // ficou velho na corrida do login. Tratar como expirada limpava
+    // o cache, a autenticação voltava logada, os pedidos repetiam e
+    // a tela ficava em carregamento infinito. Quem chama repete uma
+    // vez com o CSRF fresco (ver call abaixo).
+    if (res.status === 403 && /^Sessão expirada ou inválida\. Recarregue/.test(message)) {
+      throw new CsrfMismatchError(message);
+    }
+    // Sessão encerrada de verdade (401 ou "...Entre novamente."):
+    // avisa o app para limpar o cache na hora, em vez de seguir
+    // mostrando dados da conta anterior até recarregar.
+    if (res.status === 401 || /^Sessão expirada ou inválida\. Entre novamente/.test(message)) {
+      notifySessionExpired();
     }
     throw new Error(message);
   }
   return data.result;
+}
+
+async function call(action: string, args: unknown): Promise<unknown> {
+  try {
+    return await callOnce(action, args);
+  } catch (e) {
+    if (!(e instanceof CsrfMismatchError)) throw e;
+    // Espera curta para o cookie CSRF do login assentar e repete uma
+    // única vez, relendo o cookie. Se desencontrar de novo, o erro
+    // sobe para a tela (com "Tentar de novo") — nunca em loop.
+    await new Promise((resolve) => window.setTimeout(resolve, 350));
+    try {
+      return await callOnce(action, args);
+    } catch (retryError) {
+      if (retryError instanceof CsrfMismatchError) {
+        throw new Error("Sua sessão precisa ser confirmada. Recarregue a página e tente de novo.");
+      }
+      throw retryError;
+    }
+  }
 }
 
 export const api = new Proxy({} as Api, {

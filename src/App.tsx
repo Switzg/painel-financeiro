@@ -385,6 +385,37 @@ export function PanelSkeleton({ label }: { label: string }) {
   );
 }
 
+/* Tela inicial enquanto a autenticação responde. Se passar de 10 s
+   (rede pendurada, servidor frio), mostra o que está acontecendo e
+   um botão para tentar de novo — nunca um carregamento sem fim e
+   sem saída. */
+function AuthLoading({ onRetry }: { onRetry: () => void }) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSlow(true), 10_000);
+    return () => window.clearTimeout(timer);
+  }, []);
+  return (
+    <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
+      <div className="mx-auto w-full max-w-[88rem] px-3 pt-8 sm:px-6">
+        <PanelSkeleton label="Carregando o painel" />
+        {slow && (
+          <div role="status" className="mx-auto mt-6 max-w-md text-center">
+            <p className="text-sm font-semibold text-[var(--dim)]">
+              Está demorando mais que o normal para entrar. Confira sua
+              conexão e tente de novo — seus dados continuam salvos.
+            </p>
+            <button type="button" onClick={onRetry}
+              className="mt-3 inline-flex min-h-11 items-center gap-2 rounded-full bg-[var(--accent)] px-5 py-2 text-sm font-extrabold text-[var(--on-accent)]">
+              Tentar de novo
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /* Menu próprio da administração: na view admin, o cabeçalho e as abas
    do site somem e entra esta navegação de seções, com volta clara ao
    site. Cada seção mostra só o seu bloco (menos poluição). */
@@ -12152,6 +12183,14 @@ export function App() {
     prevAuthUserId.current = currentId;
   }, [auth.data, queryClient]);
 
+  // Travas anti-loop da sessão: pedidos disparados antes do login
+  // podem falhar logo depois dele (cookie trocou no meio do caminho)
+  // e o aviso de "sessão expirada" deles não pode derrubar o login
+  // que acabou de acontecer nem limpar o cache em rajada — era um
+  // dos caminhos para a tela ficar carregando sem fim.
+  const lastAuthedAtRef = useRef(0);
+  const lastExpiredHandledAtRef = useRef(0);
+
   const signalAuthChange = (kind: "login" | "logout") => {
     try {
       localStorage.setItem("pf-auth-event", `${kind}:${Date.now()}`);
@@ -12159,6 +12198,7 @@ export function App() {
   };
 
   const onAuthed = () => {
+    lastAuthedAtRef.current = Date.now();
     try { localStorage.removeItem(TOKEN_KEY); } catch { /* ok */ }
     signalAuthChange("login");
     setToken("sessao");
@@ -12200,6 +12240,14 @@ export function App() {
       }
     };
     const onExpired = () => {
+      const now = Date.now();
+      // Logo após entrar, "expirada" é quase sempre pedido velho de
+      // antes do login falhando atrasado — ignorar por 10 s. E no
+      // máximo uma limpeza a cada 5 s: sem isso, pedidos em paralelo
+      // falhando juntos reiniciavam a tela de carregamento em loop.
+      if (now - lastAuthedAtRef.current < 10_000) return;
+      if (now - lastExpiredHandledAtRef.current < 5_000) return;
+      lastExpiredHandledAtRef.current = now;
       queryClient.clear();
       setToken("");
       void queryClient.invalidateQueries({ queryKey: ["auth"] });
@@ -12244,11 +12292,11 @@ export function App() {
 
   if (auth.isPending) {
     return (
-      <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
-        <div className="mx-auto w-full max-w-[88rem] px-3 pt-8 sm:px-6">
-          <PanelSkeleton label="Carregando o painel" />
-        </div>
-      </div>
+      <AuthLoading onRetry={() => {
+        // Cancela a tentativa pendurada e busca de novo do zero.
+        void queryClient.cancelQueries({ queryKey: ["auth"] })
+          .then(() => auth.refetch());
+      }} />
     );
   }
 
