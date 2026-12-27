@@ -6038,6 +6038,30 @@ export const actions: Record<string, Handler> = {
     },
   ),
 
+  /* Planos na página pública (sem login): só o que já é vitrine —
+     nome, preço, textos e recursos liberados dos planos ativos.
+     Sem contagem de usuários, sem cupom/licença, sem dado pessoal.
+     A ativação continua exigindo conta (redeemCode). */
+  publicPlans: defineAction(
+    z.object({}),
+    async () => {
+      const plans = await query(
+        "SELECT * FROM plans WHERE active = 1 ORDER BY sort ASC, id ASC",
+        [], toPlanRow,
+      );
+      return {
+        plans: plans.map((pl) => {
+          const out = planOut(pl);
+          return {
+            id: out.id, name: out.name, priceCents: out.priceCents,
+            features: out.features, entitlements: out.entitlements,
+          };
+        }),
+        catalog: ENTITLEMENT_CATALOG,
+      };
+    },
+  ),
+
   /* Meu plano: plano atual, validade, assinatura e planos ativos. */
   myPlan: defineAction(
     z.object({ token: tokenField }),

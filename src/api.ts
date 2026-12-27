@@ -1009,6 +1009,19 @@ export interface Actions {
     args: { token: string; id: number };
     result: { ok: boolean };
   };
+  /** Planos da página pública, sem login: só vitrine (nome, preço,
+      textos e recursos), nenhum dado de conta. */
+  publicPlans: {
+    args: Record<string, never>;
+    result: {
+      plans: {
+        id: number; name: string; priceCents: number;
+        features: string[];
+        entitlements: Record<EntitlementKey, boolean>;
+      }[];
+      catalog: EntitlementCatalogItem[];
+    };
+  };
   myPlan: {
     args: { token: string };
     result: {

@@ -328,3 +328,58 @@ nav[aria-label="Navegação principal"] button { overflow-wrap: normal; word-bre
 .rich-editor:empty::before { content: attr(data-placeholder); color: var(--dim); pointer-events: none; }
 .rich-editor:focus { outline: none; }
 .rich-editor::selection, .rich-editor *::selection { background: color-mix(in srgb, var(--brand) 45%, transparent); }
+
+/* ---- Fase 1 (2026-12-26): refinamento profissional do painel ----
+   Microinterações consistentes, seleção na cor da marca, foco mais
+   visível, skeleton com brilho e rolagem discreta. Tudo respeita
+   prefers-reduced-motion e não desloca layout. */
+::selection { background: rgb(242 168 29 / 0.45); }
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+
+button, a { transition: background-color 0.18s ease, border-color 0.18s ease,
+  color 0.18s ease, box-shadow 0.18s ease, transform 0.12s ease, opacity 0.18s ease; }
+button:not(:disabled):active { transform: scale(0.985); }
+@media (prefers-reduced-motion: reduce) {
+  button, a { transition: none; }
+  button:not(:disabled):active { transform: none; }
+}
+
+.card, .card-list { transition: box-shadow 0.25s ease, border-color 0.25s ease; }
+.card:hover {
+  border-color: color-mix(in srgb, var(--brand) 28%, var(--border));
+  box-shadow: 0 2px 4px rgb(11 35 64 / 0.05), 0 16px 34px -24px rgb(11 35 64 / 0.5);
+}
+
+input:focus, textarea:focus, select:focus {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 18%, transparent);
+}
+:focus-visible { outline-offset: 3px; border-radius: 6px; }
+
+@keyframes skeleton-shine {
+  from { background-position: 120% 0; }
+  to { background-position: -120% 0; }
+}
+.skeleton {
+  background: linear-gradient(100deg, var(--surface-alt) 40%,
+    color-mix(in srgb, var(--surface-alt) 55%, var(--surface)) 50%,
+    var(--surface-alt) 60%);
+  background-size: 220% 100%;
+  animation: skeleton-shine 1.6s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) { .skeleton { animation: none; } }
+
+/* Rolagem fina e discreta na página inteira (desktop). */
+@media (pointer: fine) {
+  html { scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb {
+    background: var(--border); border-radius: 999px;
+    border: 2px solid var(--bg);
+  }
+  ::-webkit-scrollbar-track { background: transparent; }
+}
+
+/* Âncoras da página pública não escondem atrás do cabeçalho fixo. */
+section[id], div[id="gastos-publicos"] { scroll-margin-top: 6.5rem; }

@@ -33,6 +33,7 @@ const SimulatorDialog = lazy(() => import("./Features").then((m) => ({ default: 
 const TripsDialog = lazy(() => import("./Features").then((m) => ({ default: m.TripsDialog })));
 const GenericImportDialog = lazy(() => import("./Features").then((m) => ({ default: m.ImportDialog })));
 const InsightsDialog = lazy(() => import("./Features").then((m) => ({ default: m.InsightsDialog })));
+const PublicSite = lazy(() => import("./PublicSite").then((m) => ({ default: m.PublicSite })));
 const preloadLazy = {
   caixinhas: () => { void import("./lazy/CaixinhasPage"); },
   ano: () => { void import("./lazy/YearReviewPage"); },
@@ -695,7 +696,7 @@ function PublicProfilesStrip({ profiles, selectedId, onSelect }: {
 }
 
 function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean }) {
-  const { token, user, logout, requireLogin, site } = useAuth();
+  const { token, user, canRegister, logout, requireLogin, site } = useAuth();
   usePrivacy(); // re-renderiza a árvore quando o olho alterna (fmt lê a flag)
   const readOnly = !user;
   // ?view=admin já foi limpo da URL na raiz; a intenção vem por prop e
@@ -1051,12 +1052,27 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
       )}
 
       <main className={`mx-auto w-full max-w-[88rem] px-3 pt-5 sm:px-6 sm:pb-12 ${isAdminView ? "pb-[calc(env(safe-area-inset-bottom)+2rem)]" : "pb-[calc(env(safe-area-inset-bottom)+7.5rem)]"}`}>
+        {/* Página pública profissional para quem chega sem login.
+            Os gastos públicos opt-in continuam logo abaixo, no
+            painel somente leitura de sempre — nada muda para quem
+            optou nem para quem não optou. Logado não vê a vitrine. */}
+        {!user && !isAdminView && (
+          <div className="mb-10">
+            <Suspense fallback={<PanelSkeleton label="Carregando a página inicial" />}>
+              <PublicSite embedded siteName={site?.siteName ?? "Meryw"}
+                siteDescription={site?.siteDescription ?? ""}
+                canRegister={canRegister} onLogin={requireLogin} />
+            </Suspense>
+          </div>
+        )}
         {!user && !isAdminView && profiles.length > 0 && (
-          <PublicProfilesStrip profiles={profiles} selectedId={publicUserId}
-            onSelect={(id) => { setPublicSelectedId(id); setPublicManual(true); }} />
+          <div id="gastos-publicos" className="scroll-mt-28">
+            <PublicProfilesStrip profiles={profiles} selectedId={publicUserId}
+              onSelect={(id) => { setPublicSelectedId(id); setPublicManual(true); }} />
+          </div>
         )}
         {!user && !isAdminView && publicProfiles.isSuccess && profiles.length === 0 && (
-          <section aria-label="Gastos públicos" className="card mb-5 p-5 text-center">
+          <section id="gastos-publicos" aria-label="Gastos públicos" className="card mb-5 scroll-mt-28 p-5 text-center">
             <Users size={22} className="mx-auto text-[var(--brand)]" aria-hidden />
             <h2 className="mt-2 text-lg font-black tracking-tight">Ninguém deixou os gastos públicos ainda</h2>
             <p className="mx-auto mt-1 max-w-md text-sm font-semibold text-[var(--dim)]">
@@ -4785,7 +4801,7 @@ function LoginModal({ canRegister, onAuthed, onClose }: {
         isFirstSetup={false}
         canRegister={canRegister}
         onAuthed={onAuthed}
-        intro="A visualização do painel é pública. Entre para lançar, editar, excluir e exportar."
+        intro="Entre para ver e lançar. Sem login, ninguém vê seus dados — gastos públicos só aparecem se a pessoa optar por isso na conta dela."
       />
     </Modal>
   );
@@ -12165,8 +12181,10 @@ export function App() {
   });
 
   useEffect(() => {
-    if (auth.data?.site?.siteName) document.title = auth.data.site.siteName;
-  }, [auth.data?.site?.siteName]);
+    const name = auth.data?.site?.siteName;
+    const description = auth.data?.site?.siteDescription;
+    if (name) document.title = description ? `${name} — ${description}` : name;
+  }, [auth.data?.site?.siteName, auth.data?.site?.siteDescription]);
 
   // Conta trocou/saiu (detectado ao voltar para a aba ou por outra
   // aba): apaga todo o cache menos a própria autenticação.
@@ -12345,15 +12363,40 @@ export function App() {
     );
   }
 
-  // Visão pública desligada e sem sessão: tela de login limpa,
-  // sem nenhum dado do painel. Em manutenção, o login continua
-  // disponível para o administrador entrar e desligar. Quem pediu
-  // o admin deslogado também cai no login (mesmo com visão pública
-  // ligada): ao entrar, admin vai ao admin e conta comum, ao 404.
-  if (!user && (!publicViewEnabled || maintenanceEnabled || adminRequested)) {
+  // Em manutenção, o login continua disponível para o
+  // administrador entrar e desligar. Quem pediu o admin deslogado
+  // também cai no login (mesmo com visão pública ligada): ao
+  // entrar, admin vai ao admin e conta comum, ao 404.
+  if (!user && (maintenanceEnabled || adminRequested)) {
     return (
       <AuthScreen isFirstSetup={false} canRegister={canRegister}
         onAuthed={onAuthed} maintenance={maintenanceEnabled} site={site} />
+    );
+  }
+
+  // Visão pública desligada e sem sessão: página pública
+  // profissional (identidade, recursos, planos, segurança), sem
+  // nenhum dado do painel. Entrar continua no modal de sempre.
+  if (!user && !publicViewEnabled) {
+    return (
+      <>
+        <Suspense fallback={(
+          <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
+            <div className="mx-auto w-full max-w-5xl px-4 pt-8 sm:px-6">
+              <PanelSkeleton label="Carregando a página inicial" />
+            </div>
+          </div>
+        )}>
+          <PublicSite siteName={site.siteName}
+            siteDescription={site.siteDescription}
+            canRegister={canRegister}
+            onLogin={() => setLoginOpen(true)} />
+        </Suspense>
+        {loginOpen && (
+          <LoginModal canRegister={canRegister} onAuthed={onAuthed}
+            onClose={() => setLoginOpen(false)} />
+        )}
+      </>
     );
   }
 

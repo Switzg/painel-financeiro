@@ -23,13 +23,15 @@ export function LegalFooter({ className = "" }: { className?: string }) {
     "inline-flex min-h-10 items-center justify-center gap-1.5 rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold leading-tight text-[var(--brand)] transition-colors hover:border-[var(--brand)] hover:bg-[var(--brand-soft)]";
   return (
     <footer className={`border-t border-[var(--border)] text-xs font-semibold text-[var(--dim)] ${className}`}>
-      <div className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-6">
+      <div className="mx-auto w-full max-w-[80rem] px-4 py-7 sm:px-6">
         <div className="flex flex-col items-center gap-4 text-center sm:flex-row sm:items-center sm:justify-between sm:text-left">
-          <div className="flex items-center gap-2.5">
-            <BrandLogo size={30} />
+          <div className="flex items-center gap-3">
+            <BrandLogo size={36} />
             <span className="leading-tight">
               <span className="block text-base font-black tracking-tight text-[var(--text)]">Meryw</span>
-              <span className="block text-[11px] font-bold">Painel financeiro pessoal</span>
+              <span className="block text-[11px] font-bold">
+                Painel financeiro pessoal · Suas finanças, só suas.
+              </span>
             </span>
           </div>
           <nav aria-label="Documentos legais" className="flex flex-wrap items-center justify-center gap-2">
@@ -41,8 +43,9 @@ export function LegalFooter({ className = "" }: { className?: string }) {
             </a>
           </nav>
         </div>
-        <div className="mt-5 border-t border-[var(--border)] pt-3 text-center text-[11px] sm:text-right">
+        <div className="mt-5 flex flex-col items-center gap-1 border-t border-[var(--border)] pt-3 text-center text-[11px] sm:flex-row sm:justify-between sm:text-left">
           <p>© {new Date().getFullYear()} Meryw</p>
+          <p>Privado por padrão · gastos públicos só por escolha da conta</p>
         </div>
       </div>
     </footer>
