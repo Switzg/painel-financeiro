@@ -968,6 +968,14 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   // pode ficar suspenso (inativo, some para os membros sem excluir).
   { table: "news", column: "suspended", definition: "INTEGER NOT NULL DEFAULT 0" },
   { table: "banners", column: "suspended", definition: "INTEGER NOT NULL DEFAULT 0" },
+  // Correção 2026-12-27: ticket_categories.suspended entrou no
+  // CREATE TABLE e na allowlist do backup completo, mas nunca nesta
+  // migração — em banco antigo (produção) a coluna não existia e o
+  // backup (automático e manual) falhava com "no such column:
+  // suspended". users.suspended idem por segurança: se um banco
+  // anterior à suspensão de contas aparecer, a coluna é criada.
+  { table: "ticket_categories", column: "suspended", definition: "INTEGER NOT NULL DEFAULT 0" },
+  { table: "users", column: "suspended", definition: "INTEGER NOT NULL DEFAULT 0" },
   // Data de fim opcional do banner (schema v28): AAAA-MM-DD, dia
   // inclusivo no fuso de São Paulo; NULL = sem prazo.
   { table: "banners", column: "ends_on", definition: "TEXT" },
@@ -1366,7 +1374,11 @@ async function finishSchemaSetup() {
 // maior parte do atraso ao abrir o painel. Com o marcador, a instância
 // fria faz 1 consulta e segue. Ao mudar o schema, suba a versão do
 // marcador para a preparação completa rodar de novo uma vez.
-const SCHEMA_MARKER = "schema_ready_v31";
+// v32: migração da coluna ticket_categories.suspended (e
+// users.suspended) em bancos antigos — sem subir o marcador, a
+// preparação completa não rodaria de novo em produção e o backup
+// continuaria falhando.
+const SCHEMA_MARKER = "schema_ready_v32";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {

@@ -610,8 +610,10 @@ function spec(name: string, cols: string): BackupTable {
 const BACKUP_TABLES: BackupTable[] = [
   spec("plans", `id:int name:text price_cents:int features:text active:int sort:int
     created_at:int updated_at:int support_priority:text entitlements:text~`),
+  // suspended opcional (~): backup antigo, de antes da coluna
+  // existir no banco, restaura com 0.
   spec("ticket_categories", `id:int slug:text name:text description:text
-    base_priority:text active:int suspended:int sort:int created_at:int updated_at:int`),
+    base_priority:text active:int suspended:int~ sort:int created_at:int updated_at:int`),
   spec("users", `id:int name:text username:text? email:text password_hash:text
     role:text suspended:int suspended_reason:text?~ suspended_at:int?~
     suspended_until:int?~ subscription_status:text subscription_updated_at:int?
@@ -1406,7 +1408,14 @@ async function validatePayloadV2(
         "subscription_dismissals", "card_invoice_payments",
         "coupon_redemptions", "almost_purchases", "time_capsules",
         "duo_challenges", "duo_challenge_entries", "perfect_day_items",
-        "work_profiles"]
+        "work_profiles",
+        // Fase 4 (schema v31): backup anterior a ela não tem estas
+        // tabelas; ausentes valem como vazias.
+        "trash_items", "tx_templates", "category_rules", "attachments",
+        "reminders", "family_spaces", "family_members", "family_entries",
+        "split_groups", "split_group_members", "split_group_expenses",
+        "split_group_shares", "split_group_settlements", "shared_goals",
+        "shared_goal_contributions"]
         .includes(table.name) ? [] : undefined);
     if (!Array.isArray(rawRows) || rawRows.length > MAX_ROWS_PER_TABLE) {
       throw invalidBackup();
