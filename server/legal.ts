@@ -8,12 +8,13 @@
  * texto foi apresentado. Este arquivo é puro (sem dependências)
  * para poder ser importado tanto pelo servidor quanto pela página. */
 
-export const PRIVACY_POLICY_VERSION = "1.19";
-export const COOKIES_POLICY_VERSION = "1.3";
-export const LEGAL_EFFECTIVE_DATE = "26 de dezembro de 2026";
+export const PRIVACY_POLICY_VERSION = "1.20";
+export const COOKIES_POLICY_VERSION = "1.4";
+export const LEGAL_EFFECTIVE_DATE = "27 de dezembro de 2026";
 export const PRIVACY_EFFECTIVE_DATE = LEGAL_EFFECTIVE_DATE;
-/* Cookies v1.3 entrou em 23/12/2026 (pf-auth-event): data própria. */
-export const COOKIES_EFFECTIVE_DATE = "23 de dezembro de 2026";
+/* Cookies v1.4 entrou em 27/12/2026 (preferências da fase 2 e
+   pf-update-reload): data própria. */
+export const COOKIES_EFFECTIVE_DATE = "27 de dezembro de 2026";
 
 export type LegalChange = {
   date: string;
@@ -27,9 +28,18 @@ export type LegalChange = {
    deve ganhar uma entrada aqui, mesmo que pequena. */
 export const LEGAL_CHANGELOG: LegalChange[] = [
   {
+    date: "27 de dezembro de 2026",
+    privacyVersion: "1.20",
+    cookiesVersion: "1.4",
+    summary: [
+      "Revisão diária de 27/12/2026: a Política de Cookies passou a listar armazenamentos que já existiam no seu aparelho desde 26/12 e faltavam no texto — pf-appearance (tema automático/claro/escuro, tamanho do texto, contraste alto e reduzir movimento) e as chaves pf-phase2-*, separadas por conta (ordem e blocos ocultos do painel personalizável e do resumo, filtros salvos do extrato, primeiros passos dispensados, modo foco e tour já visto). Tudo fica só no seu aparelho e nada disso é enviado ao servidor.",
+      "Também entrou na lista o pf-update-reload, um registro temporário da aba (sessionStorage) com os nomes dos arquivos da versão nova do site, para recarregar uma única vez por versão e evitar loop de atualização; some ao fechar a aba. Nenhuma coleta nova surgiu: é só o texto alcançando o que o site já guardava no aparelho. A Política de Privacidade ganhou a mesma menção curta.",
+    ],
+  },
+  {
     date: "26 de dezembro de 2026",
-    privacyVersion: PRIVACY_POLICY_VERSION,
-    cookiesVersion: COOKIES_POLICY_VERSION,
+    privacyVersion: "1.19",
+    cookiesVersion: "1.3",
     summary: [
       "Organização avançada: lixeira guarda foto do lançamento excluído por 30 dias para restaurar; modelos e regras automáticas guardam o padrão que você criar; comprovantes (foto ou PDF) ficam só na sua conta, sem link público, e só você baixa depois de entrar; lembretes guardam título, data e repetição.",
       "Família/casal, grupos de divisão e objetivos a dois: quem participa vê nome, @, lançamentos do espaço/grupo, partes, acertos e contribuições dos participantes — sem misturar com o painel pessoal de ninguém. Histórico de atividades mostra entradas e ações relevantes da sua conta; assistente de perguntas, status, novidades e ajuda respondem só com dados da sua conta e do serviço, sem enviar nada para fora.",
@@ -38,8 +48,8 @@ export const LEGAL_CHANGELOG: LegalChange[] = [
   },
   {
     date: "26 de dezembro de 2026",
-    privacyVersion: PRIVACY_POLICY_VERSION,
-    cookiesVersion: COOKIES_POLICY_VERSION,
+    privacyVersion: "1.18",
+    cookiesVersion: "1.3",
     summary: [
       "Central financeira: resumo semanal/mensal, previsão de saldo, comparador de meses, mapa do dinheiro, orçamento inteligente, metas com marcos, radar de assinaturas, alertas proativos e simuladores avançados são cálculos e visualizações sobre lançamentos, categorias, orçamentos, metas, caixinhas, faturas e recorrências que você já tem. Aplicar um orçamento sugerido grava o teto da categoria, como já acontecia ao definir orçamento manualmente; dispensar uma assinatura no radar guarda a dispensa, como já acontecia. Nenhum dado novo é coletado e os cálculos dos simuladores acontecem no seu aparelho.",
       "A lista de recursos configuráveis por plano passou a incluir a central financeira, e os nomes de radar de assinaturas e simuladores avançados foram atualizados. A Política de Cookies não mudou: nenhum cookie ou armazenamento novo no seu aparelho.",
@@ -47,8 +57,8 @@ export const LEGAL_CHANGELOG: LegalChange[] = [
   },
   {
     date: "26 de dezembro de 2026",
-    privacyVersion: PRIVACY_POLICY_VERSION,
-    cookiesVersion: COOKIES_POLICY_VERSION,
+    privacyVersion: "1.17",
+    cookiesVersion: "1.3",
     summary: [
       "Caixinha no Pix e na fatura, agora completa: a pergunta é obrigatória (sem resposta pré-marcada), dá para informar só uma parte do valor que saiu da caixinha e um Pix recebido também pode ser destinado a uma caixinha — fica guardado qual caixinha e quanto mexeu nela, para ajustar o saldo dela sem duplicar no saldo total. Nenhum dado novo além dessa escolha que você informa.",
       "A Política de Cookies não mudou (segue na versão 1.3): nenhum cookie ou armazenamento novo no seu aparelho.",
@@ -57,7 +67,7 @@ export const LEGAL_CHANGELOG: LegalChange[] = [
   {
     date: "26 de dezembro de 2026",
     privacyVersion: "1.16",
-    cookiesVersion: COOKIES_POLICY_VERSION,
+    cookiesVersion: "1.3",
     summary: [
       "Origem em caixinha: ao lançar uma despesa paga no Pix ou registrar o pagamento de uma fatura, o site pergunta se o dinheiro saiu de alguma caixinha e, se você escolher uma, guarda essa origem junto do lançamento/pagamento para abater o saldo dela (sem duplicar a saída no saldo total). Desfazer o pagamento da fatura devolve o valor à caixinha. Nenhum dado novo além dessa origem que você informa.",
       "A Política de Cookies não mudou (segue na versão 1.3): nenhum cookie ou armazenamento novo no seu aparelho.",
@@ -66,7 +76,7 @@ export const LEGAL_CHANGELOG: LegalChange[] = [
   {
     date: "24 de dezembro de 2026",
     privacyVersion: "1.15",
-    cookiesVersion: COOKIES_POLICY_VERSION,
+    cookiesVersion: "1.3",
     summary: [
       "Revisão diária de 24/12/2026: o corpo da Política de Privacidade passou a listar, nas seções do que é coletado, do que outros membros veem, do prazo de guarda e da exclusão da conta, os dados dos recursos novos que já estavam descritos neste resumo — cofre do quase comprei, cápsula do tempo, desafio a dois, dia perfeito e preço em horas de vida (renda mensal e horas de trabalho informadas). Nenhuma coleta nova: é só o texto completo alcançando o que os recursos já guardavam.",
       "A lista de recursos configuráveis por plano ficou completa também com orçamentos por categoria, metas e conquistas, calendário financeiro, parcelamentos abertos e perfil público de membro. Nenhuma coleta nova.",
@@ -76,7 +86,7 @@ export const LEGAL_CHANGELOG: LegalChange[] = [
   {
     date: "24 de dezembro de 2026",
     privacyVersion: "1.14",
-    cookiesVersion: COOKIES_POLICY_VERSION,
+    cookiesVersion: "1.3",
     summary: [
       "Preço em horas de vida: se você informar sua renda mensal e quantas horas trabalha por mês, esses dois valores ficam guardados na sua conta para converter preços e compras em horas de trabalho. Sem informar, o cálculo sugere a renda pelo seu último salário ou pela média das receitas — só cálculo sobre lançamentos que você já tem. Árvore do patrimônio é só uma visualização do saldo e das caixinhas, sem coleta nova.",
       "A Política de Cookies não mudou (segue na versão 1.3): nenhum cookie ou armazenamento novo no seu aparelho.",
@@ -85,7 +95,7 @@ export const LEGAL_CHANGELOG: LegalChange[] = [
   {
     date: "23 de dezembro de 2026",
     privacyVersion: "1.13",
-    cookiesVersion: COOKIES_POLICY_VERSION,
+    cookiesVersion: "1.3",
     summary: [
       "Novos recursos guardam dados novos na sua conta: cofre do quase comprei (o que você desistiu de comprar e quanto custava), cápsula do tempo (sua previsão e a nota, escondidas até a data de revelar), desafio a dois (convite pelo @ — a outra pessoa vê seu nome, @, título e meta; aportes de cada lado ficam visíveis para os dois) e dia perfeito (itens e custos do seu dia ideal). Termômetro de liberdade, previsão de fatura, mapa de vazamentos e modo salário são só cálculos sobre os lançamentos que você já tem, sem coleta nova.",
       "Cupom de 100%: ao ativar um plano com cupom de 100%, fica registrado o resgate na sua conta (qual cupom, qual plano e quando), porque cada conta só pode resgatar o mesmo cupom uma vez. Cupom de 100% agora precisa estar vinculado a um plano específico pelo administrador.",
@@ -97,7 +107,7 @@ export const LEGAL_CHANGELOG: LegalChange[] = [
   {
     date: "23 de dezembro de 2026",
     privacyVersion: "1.13",
-    cookiesVersion: COOKIES_POLICY_VERSION,
+    cookiesVersion: "1.2",
     summary: [
       "Suspensão de conta com motivo e prazo: se o administrador suspender uma conta, ficam guardados o motivo informado, a data da suspensão e o prazo (temporário, em dias, ou permanente). O motivo e o prazo aparecem para a própria pessoa ao tentar entrar; suspensão temporária termina sozinha no fim do prazo e reativar apaga motivo e prazo guardados.",
       "Pagar fatura do cartão: ao registrar o pagamento de uma fatura, ficam guardados o valor, a data e a conta de origem que você informar (forma e nome da conta). É só um registro interno para zerar a fatura e mostrar a do mês seguinte — o site não movimenta dinheiro nem acessa sua conta bancária.",
@@ -110,7 +120,7 @@ export const LEGAL_CHANGELOG: LegalChange[] = [
   {
     date: "22 de dezembro de 2026",
     privacyVersion: "1.8",
-    cookiesVersion: COOKIES_POLICY_VERSION,
+    cookiesVersion: "1.2",
     summary: [
       "Imagens protegidas: as imagens de banners, avisos e da biblioteca ficam guardadas só dentro do site, em endereço com código aleatório longo que não dá para adivinhar — sem o código certo o acesso dá erro, outro site embutindo a imagem é bloqueado e nenhum arquivo de imagem fica em endereço público comum do site.",
       "Biblioteca de imagens do administrador: imagens enviadas do aparelho dele (ou copiadas de link) ficam guardadas no próprio site, com nome e uso (banner, aviso ou geral), para escolher ao criar banners e avisos sem depender de hospedagem externa. Só o administrador envia, organiza e exclui; imagem em uso não pode ser excluída.",
@@ -120,7 +130,7 @@ export const LEGAL_CHANGELOG: LegalChange[] = [
   {
     date: "22 de dezembro de 2026",
     privacyVersion: "1.6",
-    cookiesVersion: COOKIES_POLICY_VERSION,
+    cookiesVersion: "1.2",
     summary: [
       "Gastos públicos por escolha da própria conta: em Configurações da conta, cada pessoa pode marcar se quer deixar os próprios gastos públicos. Quem marca entra na página inicial (nome, @ e bio) e qualquer pessoa com o link vê o painel dela somente leitura, com a opção de mascarar os valores; quem não marca continua privado e não aparece. A chave geral do administrador continua valendo: desligada, nenhum painel público aparece. Desmarcar tira a conta da página inicial na hora.",
       "A Política de Cookies não mudou (segue na versão 1.2): nenhum cookie ou armazenamento novo no seu aparelho.",
@@ -129,7 +139,7 @@ export const LEGAL_CHANGELOG: LegalChange[] = [
   {
     date: "22 de dezembro de 2026",
     privacyVersion: "1.5",
-    cookiesVersion: COOKIES_POLICY_VERSION,
+    cookiesVersion: "1.2",
     summary: [
       "Baixar e atualizar o aplicativo Android agora acontece pelo próprio site (/baixar-apk): quem busca o arquivo é o servidor, então seu aparelho não fala mais com o GitHub nessa hora e nenhum dado seu (nem o endereço IP) é enviado para lá. A verificação de atualização dentro do aplicativo também passou a perguntar a versão mais recente ao próprio site.",
       "A Política de Cookies não mudou (segue na versão 1.2): nenhum cookie ou armazenamento novo no seu aparelho.",
@@ -138,7 +148,7 @@ export const LEGAL_CHANGELOG: LegalChange[] = [
   {
     date: "22 de dezembro de 2026",
     privacyVersion: "1.4",
-    cookiesVersion: COOKIES_POLICY_VERSION,
+    cookiesVersion: "1.2",
     summary: [
       "Aparelhos confiáveis: cada celular, PC e navegador que entra na conta ganha um identificador aleatório persistente (cookie essencial pf_device, com cópia no armazenamento local), guardado no servidor só como hash, com nome aproximado do aparelho e primeiro/último acesso. Entrar de aparelho conhecido não gera mais alerta de novo acesso; aparelho desconhecido gera o alerta uma vez e fica reconhecido. Você vê, renomeia e esquece aparelhos em Configurações da conta → Segurança; esquecer encerra as sessões dele. O identificador não é senha nem entra sozinho na conta.",
       "A Política de Cookies subiu para a versão 1.2 por causa do cookie essencial pf_device e da cópia pf-device-id no armazenamento local.",
