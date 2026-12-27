@@ -8,7 +8,7 @@
  * texto foi apresentado. Este arquivo é puro (sem dependências)
  * para poder ser importado tanto pelo servidor quanto pela página. */
 
-export const PRIVACY_POLICY_VERSION = "1.17";
+export const PRIVACY_POLICY_VERSION = "1.18";
 export const COOKIES_POLICY_VERSION = "1.3";
 export const LEGAL_EFFECTIVE_DATE = "26 de dezembro de 2026";
 export const PRIVACY_EFFECTIVE_DATE = LEGAL_EFFECTIVE_DATE;
@@ -26,6 +26,15 @@ export type LegalChange = {
    primeiro. Cada revisão diária que mudar o tratamento de dados
    deve ganhar uma entrada aqui, mesmo que pequena. */
 export const LEGAL_CHANGELOG: LegalChange[] = [
+  {
+    date: "26 de dezembro de 2026",
+    privacyVersion: PRIVACY_POLICY_VERSION,
+    cookiesVersion: COOKIES_POLICY_VERSION,
+    summary: [
+      "Central financeira: resumo semanal/mensal, previsão de saldo, comparador de meses, mapa do dinheiro, orçamento inteligente, metas com marcos, radar de assinaturas, alertas proativos e simuladores avançados são cálculos e visualizações sobre lançamentos, categorias, orçamentos, metas, caixinhas, faturas e recorrências que você já tem. Aplicar um orçamento sugerido grava o teto da categoria, como já acontecia ao definir orçamento manualmente; dispensar uma assinatura no radar guarda a dispensa, como já acontecia. Nenhum dado novo é coletado e os cálculos dos simuladores acontecem no seu aparelho.",
+      "A lista de recursos configuráveis por plano passou a incluir a central financeira, e os nomes de radar de assinaturas e simuladores avançados foram atualizados. A Política de Cookies não mudou: nenhum cookie ou armazenamento novo no seu aparelho.",
+    ],
+  },
   {
     date: "26 de dezembro de 2026",
     privacyVersion: PRIVACY_POLICY_VERSION,
