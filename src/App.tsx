@@ -6296,7 +6296,7 @@ function LoginModal({ canRegister, onAuthed, onClose }: {
 
 /* ---------------- Caixinhas ----------------
    Dinheiro guardado nas caixinhas do banco (ex.: Nubank), lançado à mão
-   com valor bruto e líquido. Como as caixinhas rendem todo dia útil, o
+   com valor líquido (bruto opcional). Como as caixinhas rendem todo dia útil, o
    servidor projeta uma estimativa de hoje pelo CDI (Banco Central) desde
    a última atualização informada; totais, meta e a comparação com o
    saldo acumulado do painel usam a estimativa, sempre rotulada. Editar

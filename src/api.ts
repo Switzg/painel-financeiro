@@ -755,11 +755,15 @@ export type CaixinhaKind =
 export type CaixinhaOut = {
   id: number; name: string; kind: CaixinhaKind;
   cdiPercent: number | null;
-  /** Valores informados pelo dono na última atualização (base da projeção). */
-  grossCents: number; netCents: number;
+  /** Valores informados pelo dono na última atualização (base da projeção).
+      grossKnown=false: só o líquido foi informado (bruto opcional) —
+      grossCents/estimatedGrossCents são só a base interna (= líquido)
+      e a tela mostra apenas o líquido. */
+  grossCents: number; grossKnown: boolean; netCents: number;
   /** Estimativa de hoje com o rendimento diário do CDI (dias úteis). */
   estimatedGrossCents: number; estimatedNetCents: number;
-  /** Ganho bruto aproximado por dia útil, em centavos. */
+  /** Ganho aproximado por dia útil, em centavos (líquido quando só o
+      líquido foi informado). */
   estimatedDailyGainCents: number;
   /** Dias úteis decorridos desde a data base da projeção. */
   businessDaysElapsed: number;
@@ -1609,6 +1613,8 @@ export interface Actions {
       realYieldTotals: (RealYieldOut & { baseNetCents: number }) | null;
       /** Projeção do total das caixinhas só com rendimento. */
       projectionTotals: {
+        /** Soma das bases projetadas (bruto de quem tem, líquido de quem não tem). */
+        baseCents: number;
         months6Cents: number; months12Cents: number; months24Cents: number;
       };
     };
@@ -1664,7 +1670,9 @@ export interface Actions {
   addCaixinha: {
     args: {
       token: string; name: string; kind: CaixinhaKind;
-      cdiPercent?: number | null; grossCents: number; netCents: number;
+      cdiPercent?: number | null;
+      /** Bruto opcional: null/ausente = só o líquido informado. */
+      grossCents?: number | null; netCents: number;
       goalCents?: number | null;
       maturityDate?: string | null;
     };
@@ -1673,7 +1681,9 @@ export interface Actions {
   updateCaixinha: {
     args: {
       token: string; id: number; name: string; kind: CaixinhaKind;
-      cdiPercent?: number | null; grossCents: number; netCents: number;
+      cdiPercent?: number | null;
+      /** Bruto opcional: null/ausente = só o líquido informado. */
+      grossCents?: number | null; netCents: number;
       goalCents?: number | null;
       maturityDate?: string | null;
     };
