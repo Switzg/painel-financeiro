@@ -226,7 +226,10 @@ type TxRow = {
 
 type CaixinhaRow = {
   id: number; userId: number | null; name: string; kind: CaixinhaKind;
-  cdiPercent: number | null; grossCents: number; netCents: number;
+  cdiPercent: number | null; grossCents: number;
+  /** true = só o líquido foi informado (bruto opcional, schema v33);
+      grossCents guarda o líquido como base interna, não é bruto real. */
+  grossUnknown: boolean; netCents: number;
   goalCents: number | null;
   maturityDate: string | null; createdAt: number; updatedAt: number;
 };
@@ -311,7 +314,8 @@ function toCaixinhaRow(r: Record<string, unknown>): CaixinhaRow {
       : (CAIXINHA_KINDS as readonly string[]).includes(String(r.kind))
         ? (r.kind as CaixinhaKind) : "Outro",
     cdiPercent: numOrNull(r.cdi_percent),
-    grossCents: num(r.gross_cents), netCents: num(r.net_cents),
+    grossCents: num(r.gross_cents), grossUnknown: bool(r.gross_unknown),
+    netCents: num(r.net_cents),
     goalCents: numOrNull(r.goal_cents),
     // Coluna antiga maturity_month guarda a data exata (AAAA-MM-DD)
     // ou, em registros antigos, só o mês (AAAA-MM).
@@ -323,10 +327,15 @@ function toCaixinhaRow(r: Record<string, unknown>): CaixinhaRow {
 
 /* ---------------- Rendimento diário estimado das caixinhas ----------------
    As caixinhas rendem todo dia útil. A partir do último valor informado
-   pelo dono (bruto/líquido + data da atualização), o painel projeta uma
-   ESTIMATIVA para hoje: bruto × (1 + CDI diário × % do CDI) ^ dias úteis
-   decorridos (seg–sex; feriados ignorados). O líquido estimado soma o
-   rendimento novo já descontado um IR estimado de 22,5% sobre ele.
+   pelo dono (líquido, bruto opcional + data da atualização), o painel
+   projeta uma ESTIMATIVA para hoje: bruto × (1 + CDI diário × % do CDI)
+   ^ dias úteis decorridos (seg–sex; feriados ignorados). O líquido
+   estimado soma o rendimento novo já descontado um IR estimado de
+   22,5% sobre ele. Sem bruto informado (só líquido), a base é o
+   próprio líquido: o rendimento novo estimado nasce dele e já entra
+   líquido do mesmo IR — estimatedGrossCents devolve o líquido
+   estimado (valor de referência interno) e quem exibe usa grossKnown
+   para nunca chamar esse número de bruto.
    Editar os valores recalibra a projeção (updated_at vira a nova base).
    A taxa diária do CDI vem da API oficial do Banco Central (SGS série
    12, em % ao dia); se a API falhar, usa 13,65% a.a. convertido para o
@@ -518,18 +527,36 @@ function projectCaixinha(r: CaixinhaRow, cdi: CdiInfo, todayKey: string) {
   const baseDate = saoPauloDateKey(r.updatedAt);
   const elapsed = businessDaysElapsed(baseDate, todayKey);
   const pct = r.cdiPercent;
+  // Só líquido: a base da estimativa é o líquido informado e o
+  // rendimento diário já é o líquido (IR estimado de 22,5% sobre o
+  // ganho novo). estimatedGrossCents = líquido estimado, só como
+  // referência numérica interna (patrimônio/meta/projeção).
+  const dailyGain = (baseCents: number) =>
+    pct !== null && pct > 0
+      ? Math.round(baseCents * cdi.dailyRate * (pct / 100)
+          * (r.grossUnknown ? 1 - 0.225 : 1))
+      : 0;
   if (pct === null || pct <= 0 || elapsed === 0) {
     return {
       baseDate, businessDaysElapsed: elapsed,
-      estimatedGrossCents: r.grossCents,
+      estimatedGrossCents: r.grossUnknown ? r.netCents : r.grossCents,
       estimatedNetCents: r.netCents,
-      estimatedDailyGainCents:
-        pct !== null && pct > 0
-          ? Math.round(r.grossCents * cdi.dailyRate * (pct / 100))
-          : 0,
+      estimatedDailyGainCents: dailyGain(
+        r.grossUnknown ? r.netCents : r.grossCents),
     };
   }
   const factor = Math.pow(1 + cdi.dailyRate * (pct / 100), elapsed);
+  if (r.grossUnknown) {
+    const newEarnings = Math.round(r.netCents * (factor - 1));
+    const estimatedNetCents =
+      r.netCents + Math.round(newEarnings * (1 - 0.225));
+    return {
+      baseDate, businessDaysElapsed: elapsed,
+      estimatedGrossCents: estimatedNetCents,
+      estimatedNetCents,
+      estimatedDailyGainCents: dailyGain(estimatedNetCents),
+    };
+  }
   const estimatedGrossCents = Math.round(r.grossCents * factor);
   const newEarnings = estimatedGrossCents - r.grossCents;
   return {
@@ -538,9 +565,7 @@ function projectCaixinha(r: CaixinhaRow, cdi: CdiInfo, todayKey: string) {
     // Líquido: o informado mais o rendimento novo já líquido de um IR
     // estimado de 22,5% (alíquota inicial da tabela regressiva).
     estimatedNetCents: r.netCents + Math.round(newEarnings * (1 - 0.225)),
-    estimatedDailyGainCents: Math.round(
-      estimatedGrossCents * cdi.dailyRate * (pct / 100),
-    ),
+    estimatedDailyGainCents: dailyGain(estimatedGrossCents),
   };
 }
 
@@ -1942,6 +1967,24 @@ async function planCaixinhaDeltas(
     const cx = await ownCaixinha(userId, caixinhaId);
     if (!cx) {
       if (strict) throw new Error("Caixinha não encontrada.");
+      continue;
+    }
+    if (cx.grossUnknown) {
+      // Só líquido informado: o saldo real é o líquido — saída maior
+      // que ele é recusada (strict) ou para no zero (exclusões), e o
+      // bruto interno continua igual ao líquido.
+      const netCents = cx.netCents + delta;
+      if (netCents < 0) {
+        if (strict) {
+          throw new Error(
+            `A saída é maior que o saldo da caixinha "${cx.name}". ` +
+            "Confira o valor ou atualize o saldo da caixinha antes.",
+          );
+        }
+        plan.push({ id: cx.id, grossCents: 0, netCents: 0 });
+        continue;
+      }
+      plan.push({ id: cx.id, grossCents: netCents, netCents });
       continue;
     }
     const grossCents = cx.grossCents + delta;
@@ -10490,7 +10533,8 @@ export const actions: Record<string, Handler> = {
   ),
 
   /* ---------- Caixinhas ----------
-     Valores lançados à mão (bruto e líquido, como aparecem no banco),
+     Valores lançados à mão (líquido sempre; bruto opcional, porque o
+     app do banco pode mostrar só o líquido — schema v33),
      com rendimento diário ESTIMADO pelo CDI desde a última atualização
      (ver projectCaixinha). Leitura segue a visualização pública: sem
      login, mostra as do painel público escolhido; criar, editar e excluir exigem
@@ -10545,10 +10589,14 @@ export const actions: Record<string, Handler> = {
         const p = projectCaixinha(r, cdi, today);
         const i = monthlyCdiRate(cdi, r.cdiPercent);
         // Projeção só com rendimento (sem aportes novos): 6/12/24 meses.
+        // Com bruto, projeta o bruto; só com líquido, projeta o líquido
+        // com a taxa já líquida do IR estimado (22,5% sobre o ganho).
+        const projBase = r.grossUnknown ? p.estimatedNetCents : p.estimatedGrossCents;
+        const projRate = r.grossUnknown ? i * (1 - 0.225) : i;
         const projection = {
-          months6Cents: Math.round(p.estimatedGrossCents * Math.pow(1 + i, 6)),
-          months12Cents: Math.round(p.estimatedGrossCents * Math.pow(1 + i, 12)),
-          months24Cents: Math.round(p.estimatedGrossCents * Math.pow(1 + i, 24)),
+          months6Cents: Math.round(projBase * Math.pow(1 + projRate, 6)),
+          months12Cents: Math.round(projBase * Math.pow(1 + projRate, 12)),
+          months24Cents: Math.round(projBase * Math.pow(1 + projRate, 24)),
         };
         // Plano da meta: aporte mensal para 12/24/36 meses contando o
         // rendimento, e data estimada mantendo o ritmo atual de aportes.
@@ -10580,7 +10628,10 @@ export const actions: Record<string, Handler> = {
         return {
           id: r.id, name: r.name, kind: r.kind, cdiPercent: r.cdiPercent,
           // Valores informados pelo dono (base da projeção e do formulário).
-          grossCents: r.grossCents, netCents: r.netCents,
+          // grossKnown=false: só o líquido foi informado; grossCents é
+          // só a base interna (= líquido) e não deve ser exibido.
+          grossCents: r.grossCents, grossKnown: !r.grossUnknown,
+          netCents: r.netCents,
           // Estimativa de hoje com o rendimento diário do CDI.
           estimatedGrossCents: p.estimatedGrossCents,
           estimatedNetCents: p.estimatedNetCents,
@@ -10652,7 +10703,12 @@ export const actions: Record<string, Handler> = {
           };
         })(),
         // Projeção do total só com rendimento (sem aportes novos).
+        // baseCents é a soma das bases projetadas (bruto estimado de
+        // quem tem bruto + líquido estimado de quem só tem líquido),
+        // para a tela mostrar o ganho projetado sem misturar bases.
         projectionTotals: {
+          baseCents: caixinhas.reduce((sum, c) => sum
+            + (c.grossKnown ? c.estimatedGrossCents : c.estimatedNetCents), 0),
           months6Cents: caixinhas.reduce((sum, c) => sum + c.projection.months6Cents, 0),
           months12Cents: caixinhas.reduce((sum, c) => sum + c.projection.months12Cents, 0),
           months24Cents: caixinhas.reduce((sum, c) => sum + c.projection.months24Cents, 0),
@@ -11011,7 +11067,8 @@ export const actions: Record<string, Handler> = {
       kind: caixinhaKindEnum,
       cdiPercent: z.number().min(0, "Percentual do CDI inválido.").max(1000)
         .nullable().optional(),
-      grossCents: z.number().int().min(0, "Informe o valor bruto (pode ser zero).").max(MAX_CENTS, "Valor alto demais. Confira o valor informado."),
+      // Bruto opcional: null/ausente = só o líquido foi informado.
+      grossCents: z.number().int().min(0, "Informe o valor bruto (pode ser zero) ou deixe vazio.").max(MAX_CENTS, "Valor alto demais. Confira o valor informado.").nullable().optional(),
       netCents: z.number().int().min(0, "Informe o valor líquido (pode ser zero).").max(MAX_CENTS, "Valor alto demais. Confira o valor informado."),
       goalCents: z.number({ error: "Informe um valor de objetivo válido, por exemplo 50.000,00." })
         .int("Informe um valor de objetivo válido, por exemplo 50.000,00.")
@@ -11022,9 +11079,9 @@ export const actions: Record<string, Handler> = {
     async (args) => {
       const user = await requireUser(args.token);
       await assertEntitlement(user, "caixinhas");
-      if (args.netCents > args.grossCents) {
+      if (args.grossCents != null && args.netCents > args.grossCents) {
         throw new Error(
-          "O valor líquido não pode ser maior que o bruto. Confira os valores da caixinha.",
+          "O valor líquido não pode ser maior que o bruto. Se o app só mostra o líquido, deixe o bruto vazio.",
         );
       }
       if (args.maturityDate && args.maturityDate.length === 10
@@ -11036,11 +11093,13 @@ export const actions: Record<string, Handler> = {
       const now = Date.now();
       const inserted = await queryOne(
         `INSERT INTO caixinhas
-           (user_id, name, kind, cdi_percent, gross_cents, net_cents,
-            goal_cents, maturity_month, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+           (user_id, name, kind, cdi_percent, gross_cents, gross_unknown,
+            net_cents, goal_cents, maturity_month, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
         [user.id, args.name.trim(), args.kind, args.cdiPercent ?? null,
-          args.grossCents, args.netCents, args.goalCents ?? null,
+          // Sem bruto: guarda o líquido como base interna + a marca.
+          args.grossCents ?? args.netCents, args.grossCents == null ? 1 : 0,
+          args.netCents, args.goalCents ?? null,
           args.maturityDate ?? null, now, now],
         (r) => num(r.id),
       );
@@ -11056,7 +11115,8 @@ export const actions: Record<string, Handler> = {
       kind: caixinhaKindEnum,
       cdiPercent: z.number().min(0, "Percentual do CDI inválido.").max(1000)
         .nullable().optional(),
-      grossCents: z.number().int().min(0, "Informe o valor bruto (pode ser zero).").max(MAX_CENTS, "Valor alto demais. Confira o valor informado."),
+      // Bruto opcional: null/ausente = só o líquido foi informado.
+      grossCents: z.number().int().min(0, "Informe o valor bruto (pode ser zero) ou deixe vazio.").max(MAX_CENTS, "Valor alto demais. Confira o valor informado.").nullable().optional(),
       netCents: z.number().int().min(0, "Informe o valor líquido (pode ser zero).").max(MAX_CENTS, "Valor alto demais. Confira o valor informado."),
       goalCents: z.number({ error: "Informe um valor de objetivo válido, por exemplo 50.000,00." })
         .int("Informe um valor de objetivo válido, por exemplo 50.000,00.")
@@ -11067,9 +11127,9 @@ export const actions: Record<string, Handler> = {
     async (args) => {
       const user = await requireUser(args.token);
       await assertEntitlement(user, "caixinhas");
-      if (args.netCents > args.grossCents) {
+      if (args.grossCents != null && args.netCents > args.grossCents) {
         throw new Error(
-          "O valor líquido não pode ser maior que o bruto. Confira os valores da caixinha.",
+          "O valor líquido não pode ser maior que o bruto. Se o app só mostra o líquido, deixe o bruto vazio.",
         );
       }
       const existingCaixinha = await queryOne(
@@ -11095,10 +11155,12 @@ export const actions: Record<string, Handler> = {
       const rows = await query(
         `UPDATE caixinhas
          SET name = ?, kind = ?, cdi_percent = ?, gross_cents = ?,
-             net_cents = ?, goal_cents = ?, maturity_month = ?, updated_at = ?
+             gross_unknown = ?, net_cents = ?, goal_cents = ?,
+             maturity_month = ?, updated_at = ?
          WHERE id = ? AND user_id = ? RETURNING id`,
         [args.name.trim(), args.kind, args.cdiPercent ?? null,
-          args.grossCents, args.netCents, args.goalCents ?? null,
+          args.grossCents ?? args.netCents, args.grossCents == null ? 1 : 0,
+          args.netCents, args.goalCents ?? null,
           args.maturityDate ?? null,
           Date.now(), args.id, user.id],
         (r) => num(r.id),
@@ -12312,7 +12374,7 @@ export const actions: Record<string, Handler> = {
         def("caixinhas_3", "Reservas separadas",
           "Tenha 3 caixinhas cadastradas.", caixinhaCount, 3),
         def("mil_em_caixinhas", "Primeiros R$ 1.000 guardados",
-          "Some R$ 1.000,00 brutos nas caixinhas.",
+          "Some R$ 1.000,00 guardados nas caixinhas.",
           Math.floor(caixinhaGross / 100), 1000),
         def("primeiro_orcamento", "Orçamento definido",
           "Defina orçamento para uma categoria.", budgetCount, 1),

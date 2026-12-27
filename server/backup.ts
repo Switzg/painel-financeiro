@@ -626,8 +626,10 @@ const BACKUP_TABLES: BackupTable[] = [
   spec("categories", `id:int user_id:int? type:text name:text color:text
     is_default:int sort:int created_at:int`),
   spec("budgets", "id:int category_id:int amount_cents:int created_at:int updated_at:int"),
+  // gross_unknown opcional (~): backup antigo restaura com 0 (bruto
+  // conhecido), como era antes do bruto opcional (schema v33).
   spec("caixinhas", `id:int user_id:int? name:text kind:text cdi_percent:real?
-    gross_cents:int net_cents:int goal_cents:int? maturity_month:text?
+    gross_cents:int gross_unknown:int~ net_cents:int goal_cents:int? maturity_month:text?
     created_at:int updated_at:int`),
   spec("cards", `id:int user_id:int name:text match_text:text? closing_day:int
     due_day:int limit_cents:int? pending_previous_cents:int
@@ -1013,6 +1015,7 @@ const payloadSchema = z.object({
     kind: z.string().min(1).max(80),
     cdi_percent: z.number().min(0).max(1000).nullable(),
     gross_cents: cents,
+    gross_unknown: z.number().int().min(0).max(1).optional(),
     net_cents: cents,
     goal_cents: cents.nullable(),
     maturity_month: z.string().max(10).nullable(),
@@ -1125,10 +1128,12 @@ async function restorePayloadV1(
     const caixinhaMap = new Map<number, number>();
     for (const c of p.caixinhas) {
       const res = await run(
-        `INSERT INTO caixinhas (user_id, name, kind, cdi_percent, gross_cents, net_cents,
+        `INSERT INTO caixinhas (user_id, name, kind, cdi_percent, gross_cents,
+                                gross_unknown, net_cents,
                                 goal_cents, maturity_month, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
-        [userId, c.name, c.kind, c.cdi_percent, c.gross_cents, c.net_cents,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        [userId, c.name, c.kind, c.cdi_percent, c.gross_cents,
+          c.gross_unknown ?? 0, c.net_cents,
           c.goal_cents, c.maturity_month, c.created_at, c.updated_at],
       );
       caixinhaMap.set(c.id, Number((res.rows[0] as unknown as Record<string, unknown>).id));

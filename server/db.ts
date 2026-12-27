@@ -202,8 +202,12 @@ const SCHEMA_STATEMENTS = [
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
-  // Caixinhas (ex.: Nubank): valores brutos/líquidos lançados à mão pelo
-  // dono da conta, para conferir com o saldo acumulado do painel.
+  // Caixinhas (ex.: Nubank): valores lançados à mão pelo dono da conta,
+  // para conferir com o saldo acumulado do painel. O líquido é o valor
+  // principal; o bruto é opcional (o Nubank passou a mostrar só o
+  // líquido) — gross_unknown = 1 marca "só líquido informado" e, nesse
+  // caso, gross_cents guarda o próprio líquido como base interna da
+  // estimativa (nunca exibido como bruto).
   `CREATE TABLE IF NOT EXISTS caixinhas (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER REFERENCES users(id),
@@ -211,6 +215,7 @@ const SCHEMA_STATEMENTS = [
     kind TEXT NOT NULL,
     cdi_percent REAL,
     gross_cents INTEGER NOT NULL DEFAULT 0,
+    gross_unknown INTEGER NOT NULL DEFAULT 0,
     net_cents INTEGER NOT NULL DEFAULT 0,
     goal_cents INTEGER,
     -- Nome antigo da coluna: guarda a data exata de vencimento
@@ -1019,6 +1024,9 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: "users", column: "suspended_reason", definition: "TEXT" },
   { table: "users", column: "suspended_at", definition: "INTEGER" },
   { table: "users", column: "suspended_until", definition: "INTEGER" },
+  // Bruto opcional da caixinha (schema v33): 1 = só o líquido foi
+  // informado (app do banco não mostra mais o bruto).
+  { table: "caixinhas", column: "gross_unknown", definition: "INTEGER NOT NULL DEFAULT 0" },
 ];
 
 async function addMissingColumns() {
@@ -1378,7 +1386,8 @@ async function finishSchemaSetup() {
 // users.suspended) em bancos antigos — sem subir o marcador, a
 // preparação completa não rodaria de novo em produção e o backup
 // continuaria falhando.
-const SCHEMA_MARKER = "schema_ready_v32";
+// v33: coluna caixinhas.gross_unknown (bruto opcional, só líquido).
+const SCHEMA_MARKER = "schema_ready_v33";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {
