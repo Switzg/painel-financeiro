@@ -112,6 +112,9 @@ export function CaixinhasPage({ showNotice, publicUserId = null }: {
   const openDelete = (c: CaixinhaOut) => { if (readOnly) { requireLogin(); return; } setDeleting(c); };
 
   const data = query.data;
+  // Alguma caixinha só com líquido: o total em destaque vira o líquido
+  // (não existe total bruto honesto para mostrar).
+  const anyGrossUnknown = (data?.caixinhas ?? []).some((c) => !c.grossKnown);
 
   return (
     <section aria-label="Caixinhas">
@@ -123,7 +126,7 @@ export function CaixinhasPage({ showNotice, publicUserId = null }: {
           <p className="text-sm text-[var(--dim)]">
             {readOnly
               ? `Dinheiro guardado nas caixinhas de ${data?.ownerName ?? "quem deixou os gastos públicos"}, com rendimento diário estimado pelo CDI · somente leitura`
-              : "Lance o bruto e o líquido de cada caixinha como aparecem no banco; o rendimento diário é estimado pelo CDI."}
+              : "Lance o líquido de cada caixinha como aparece no banco (o bruto é opcional); o rendimento diário é estimado pelo CDI."}
           </p>
         </div>
         <button type="button" onClick={openAdd}
@@ -144,14 +147,28 @@ export function CaixinhasPage({ showNotice, publicUserId = null }: {
             <div className="px-5 py-7 sm:px-9 sm:py-9">
               <div className="flex flex-wrap items-start gap-x-8 gap-y-4">
                 <div>
-                  <p className="eyebrow opacity-75">Total bruto nas caixinhas · estimativa de hoje</p>
-                  <p className="num mt-1 break-words text-4xl font-semibold leading-none min-[420px]:text-[2.6rem] sm:text-5xl">{fmt(data.totals.grossCents)}</p>
-                  <p className="mt-2 text-sm font-semibold opacity-90">
-                    líquido estimado {fmt(data.totals.netCents)}
-                    {data.totals.diffCents !== 0 && <> · diferença de {fmt(data.totals.diffCents)} (impostos ao resgatar)</>}
+                  <p className="eyebrow opacity-75">
+                    {anyGrossUnknown
+                      ? "Total líquido nas caixinhas · estimativa de hoje"
+                      : "Total bruto nas caixinhas · estimativa de hoje"}
                   </p>
+                  <p className="num mt-1 break-words text-4xl font-semibold leading-none min-[420px]:text-[2.6rem] sm:text-5xl">
+                    {fmt(anyGrossUnknown ? data.totals.netCents : data.totals.grossCents)}
+                  </p>
+                  {anyGrossUnknown ? (
+                    <p className="mt-2 text-sm font-semibold opacity-90">
+                      caixinha sem bruto informado aparece só pelo líquido
+                    </p>
+                  ) : (
+                    <p className="mt-2 text-sm font-semibold opacity-90">
+                      líquido estimado {fmt(data.totals.netCents)}
+                      {data.totals.diffCents !== 0 && <> · diferença de {fmt(data.totals.diffCents)} (impostos ao resgatar)</>}
+                    </p>
+                  )}
                   <p className="mt-1 text-xs font-semibold opacity-80">
-                    informado: {fmt(data.totalsInformed.grossCents)} bruto · {fmt(data.totalsInformed.netCents)} líquido
+                    {anyGrossUnknown
+                      ? <>informado: {fmt(data.totalsInformed.netCents)} líquido</>
+                      : <>informado: {fmt(data.totalsInformed.grossCents)} bruto · {fmt(data.totalsInformed.netCents)} líquido</>}
                   </p>
                 </div>
                 <div className="grid w-full grid-cols-1 gap-3 min-[420px]:grid-cols-2 lg:ml-auto lg:w-auto">
@@ -196,7 +213,7 @@ export function CaixinhasPage({ showNotice, publicUserId = null }: {
                     <p className="text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">{label}</p>
                     <p className="num mt-1 break-words text-base font-semibold sm:text-xl">{fmt(cents)}</p>
                     <p className="num text-[11px] font-semibold text-[var(--income)]">
-                      +{fmt(cents - data.totals.grossCents)}
+                      +{fmt(cents - data.projectionTotals.baseCents)}
                     </p>
                   </div>
                 ))}
@@ -263,7 +280,7 @@ export function CaixinhasPage({ showNotice, publicUserId = null }: {
               <p className="mx-auto mt-1 max-w-md text-sm text-[var(--dim)]">
                 {readOnly
                   ? "Quando o dono do painel cadastrar as caixinhas, elas aparecem aqui."
-                  : "Adicione suas caixinhas do Nubank com o valor bruto e o líquido. Depois, lançamentos de Investimentos vinculados a uma caixinha ajustam o saldo dela sozinhos: aporte soma, resgate subtrai."}
+                  : "Adicione suas caixinhas do Nubank com o valor líquido (o bruto é opcional, se o app mostrar). Depois, lançamentos de Investimentos vinculados a uma caixinha ajustam o saldo dela sozinhos: aporte soma, resgate subtrai."}
               </p>
               <button type="button" onClick={openAdd}
                 className="mt-4 inline-flex items-center gap-2 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-extrabold text-[var(--on-accent)]">
@@ -295,19 +312,25 @@ export function CaixinhasPage({ showNotice, publicUserId = null }: {
                       </button>
                     </div>
                   </div>
-                  <p className="num mt-4 break-words text-[1.7rem] font-semibold leading-tight sm:text-3xl">{fmt(c.estimatedGrossCents)}</p>
+                  <p className="num mt-4 break-words text-[1.7rem] font-semibold leading-tight sm:text-3xl">
+                    {fmt(c.grossKnown ? c.estimatedGrossCents : c.estimatedNetCents)}
+                  </p>
                   <p className="text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
-                    valor bruto estimado hoje
+                    {c.grossKnown ? "valor bruto estimado hoje" : "valor líquido estimado hoje"}
                   </p>
                   <dl className="mt-4 space-y-1.5 border-t border-[var(--border)] pt-3 text-sm">
-                    <div className="flex items-baseline justify-between gap-2">
-                      <dt className="font-semibold text-[var(--dim)]">Líquido estimado</dt>
-                      <dd className="num font-bold">{fmt(c.estimatedNetCents)}</dd>
-                    </div>
-                    <div className="flex items-baseline justify-between gap-2">
-                      <dt className="font-semibold text-[var(--dim)]">Diferença</dt>
-                      <dd className="num font-semibold">{fmt(c.estimatedGrossCents - c.estimatedNetCents)}</dd>
-                    </div>
+                    {c.grossKnown && (
+                      <>
+                        <div className="flex items-baseline justify-between gap-2">
+                          <dt className="font-semibold text-[var(--dim)]">Líquido estimado</dt>
+                          <dd className="num font-bold">{fmt(c.estimatedNetCents)}</dd>
+                        </div>
+                        <div className="flex items-baseline justify-between gap-2">
+                          <dt className="font-semibold text-[var(--dim)]">Diferença</dt>
+                          <dd className="num font-semibold">{fmt(c.estimatedGrossCents - c.estimatedNetCents)}</dd>
+                        </div>
+                      </>
+                    )}
                     {c.estimatedDailyGainCents > 0 && (
                       <div className="flex items-baseline justify-between gap-2">
                         <dt className="font-semibold text-[var(--dim)]">Rendimento</dt>
@@ -333,9 +356,9 @@ export function CaixinhasPage({ showNotice, publicUserId = null }: {
                         Informado em {dateKeyLabel(c.baseDate)}
                       </dt>
                       <dd className="num text-right font-semibold">
-                        {fmt(c.grossCents)}
+                        {c.grossKnown ? fmt(c.grossCents) : fmt(c.netCents)}
                         <span className="block text-[11px] font-semibold text-[var(--dim)]">
-                          líquido {fmt(c.netCents)}
+                          {c.grossKnown ? `líquido ${fmt(c.netCents)}` : "só líquido informado"}
                           {c.businessDaysElapsed > 0
                             ? ` · ${c.businessDaysElapsed} ${c.businessDaysElapsed === 1 ? "dia útil" : "dias úteis"} de rendimento estimado`
                             : " · sem dias úteis desde então"}
@@ -412,7 +435,9 @@ function CaixinhaForm({ editing, onClose, onSaved }: {
       ? String(editing.cdiPercent).replace(".", ",")
       : editing ? "" : "115",
   );
-  const [gross, setGross] = useState(editing ? centsToInput(editing.grossCents) : "");
+  // Bruto opcional: caixinha só com líquido abre o campo vazio.
+  const [gross, setGross] = useState(
+    editing && editing.grossKnown ? centsToInput(editing.grossCents) : "");
   const [net, setNet] = useState(editing ? centsToInput(editing.netCents) : "");
   const [goal, setGoal] = useState(
     editing?.goalCents !== null && editing?.goalCents !== undefined
@@ -427,7 +452,8 @@ function CaixinhaForm({ editing, onClose, onSaved }: {
   );
   const [error, setError] = useState("");
 
-  const grossCents = parseMoneyAllowZero(gross);
+  const grossFilled = gross.trim() !== "";
+  const grossCents = grossFilled ? parseMoneyAllowZero(gross) : null;
   const netCents = parseMoneyAllowZero(net);
   const isGoalKind = kind === "Caixinha de objetivo/meta";
   const goalCents = goal.trim() ? parseMoneyAllowZero(goal) : null;
@@ -436,10 +462,12 @@ function CaixinhaForm({ editing, onClose, onSaved }: {
     mutationFn: async () => {
       const cdiPercent = parsePercent(cdi);
       if (cdiPercent === undefined) throw new Error("Percentual do CDI inválido, por exemplo 115 ou 103,5.");
-      if (grossCents === null) throw new Error("Informe o valor bruto, por exemplo 4.012,56.");
+      if (grossFilled && grossCents === null) {
+        throw new Error("Valor bruto inválido, por exemplo 4.012,56 — ou deixe o campo vazio.");
+      }
       if (netCents === null) throw new Error("Informe o valor líquido, por exemplo 4.001,18.");
-      if (netCents > grossCents) {
-        throw new Error("O valor líquido não pode ser maior que o bruto. Confira os valores da caixinha.");
+      if (grossCents !== null && netCents > grossCents) {
+        throw new Error("O valor líquido não pode ser maior que o bruto. Se o app só mostra o líquido, apague o bruto e salve só com o líquido.");
       }
       if (maturity && maturity < todayKey()
         && maturity !== (editing?.maturityDate ?? "")) {
@@ -520,26 +548,32 @@ function CaixinhaForm({ editing, onClose, onSaved }: {
         </div>
         <div className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-2">
           <label className={labelCls}>
-            Valor bruto (R$)
-            <input aria-label="Valor bruto" value={gross} inputMode="decimal"
-              onChange={(e) => setGross(e.target.value)}
-              placeholder="Ex.: 4.012,56" className={`${inputCls} num`} />
-          </label>
-          <label className={labelCls}>
             Valor líquido (R$)
             <input aria-label="Valor líquido" value={net} inputMode="decimal"
               onChange={(e) => setNet(e.target.value)}
               placeholder="Ex.: 4.001,18" className={`${inputCls} num`} />
           </label>
+          <label className={labelCls}>
+            Valor bruto (R$) — opcional
+            <input aria-label="Valor bruto (opcional)" value={gross} inputMode="decimal"
+              onChange={(e) => setGross(e.target.value)}
+              placeholder="Deixe vazio se não souber" className={`${inputCls} num`} />
+          </label>
         </div>
         <p className="-mt-2 text-xs font-semibold text-[var(--dim)]">
-          Informe os valores como estão hoje no app: eles viram a base da
-          estimativa de rendimento diário pelo CDI.
+          Informe o líquido como está hoje no app: ele vira a base da
+          estimativa de rendimento diário pelo CDI. Se o app não mostra
+          o bruto, deixe o campo vazio — a caixinha aparece só pelo líquido.
         </p>
-        {grossCents !== null && netCents !== null && (
+        {grossCents !== null && netCents !== null ? (
           <p className="rounded-xl bg-[var(--surface-alt)] px-3.5 py-2.5 text-sm font-semibold" aria-live="polite">
             Diferença bruto − líquido: <span className="num font-extrabold">{fmt(grossCents - netCents)}</span>
-            {netCents > grossCents && " — o líquido não pode ser maior que o bruto; corrija para salvar."}
+            {netCents > grossCents && " — o líquido não pode ser maior que o bruto; corrija ou apague o bruto para salvar só com o líquido."}
+          </p>
+        ) : !grossFilled && netCents !== null && (
+          <p className="rounded-xl bg-[var(--surface-alt)] px-3.5 py-2.5 text-sm font-semibold" aria-live="polite">
+            Só líquido: a caixinha vai mostrar <span className="num font-extrabold">{fmt(netCents)}</span> e
+            render sobre esse valor, já descontando o IR estimado do ganho novo.
           </p>
         )}
         {isGoalKind && (
@@ -550,11 +584,11 @@ function CaixinhaForm({ editing, onClose, onSaved }: {
                 onChange={(e) => setGoal(e.target.value)}
                 placeholder="Ex.: 50.000,00" className={`${inputCls} num`} />
             </label>
-            {grossCents !== null && goalCents !== null && goalCents > 0 && (
+            {(grossCents ?? netCents) !== null && goalCents !== null && goalCents > 0 && (
               <p className="mt-2 rounded-xl bg-[var(--surface-alt)] px-3.5 py-2.5 text-sm font-semibold" aria-live="polite">
-                Você já tem <span className="num font-extrabold">{fmtGoalPercent(grossCents, goalCents)}</span> do objetivo
-                {goalCents > grossCents
-                  ? <> · faltam <span className="num font-extrabold">{fmt(goalCents - grossCents)}</span></>
+                Você já tem <span className="num font-extrabold">{fmtGoalPercent(grossCents ?? netCents ?? 0, goalCents)}</span> do objetivo
+                {goalCents > (grossCents ?? netCents ?? 0)
+                  ? <> · faltam <span className="num font-extrabold">{fmt(goalCents - (grossCents ?? netCents ?? 0))}</span></>
                   : " · meta atingida"}
               </p>
             )}
@@ -602,7 +636,9 @@ function CaixinhaDeleteConfirm({ caixinha, onClose, onDone }: {
   return (
     <Modal title="Excluir caixinha" onClose={onClose}>
       <p className="text-sm">
-        Excluir <strong>{caixinha.name}</strong> ({fmt(caixinha.grossCents)} bruto) do painel?
+        Excluir <strong>{caixinha.name}</strong> ({caixinha.grossKnown
+          ? `${fmt(caixinha.grossCents)} bruto`
+          : `${fmt(caixinha.netCents)} líquido`}) do painel?
         Isso não mexe no dinheiro no banco, só remove o registro daqui.
       </p>
       {error && <p role="alert" className="mt-3 rounded-xl bg-[var(--surface-alt)] px-3.5 py-2.5 text-sm font-semibold text-[var(--expense)]">{error}</p>}

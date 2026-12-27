@@ -172,18 +172,23 @@ export function ReportDialog({ month, publicUserId, onClose }: {
                       {caixinhas.data.caixinhas.map((c) => (
                         <tr key={c.id}>
                           <td>{c.name}</td><td>{c.kind}</td>
-                          <td className="print-right print-num">{fmt(c.estimatedGrossCents)}</td>
+                          <td className="print-right print-num">{c.grossKnown ? fmt(c.estimatedGrossCents) : "—"}</td>
                           <td className="print-right print-num">{fmt(c.estimatedNetCents)}</td>
                         </tr>
                       ))}
                       <tr>
                         <td><strong>Total</strong></td><td />
-                        <td className="print-right print-num"><strong>{fmt(caixinhas.data.totals.grossCents)}</strong></td>
+                        <td className="print-right print-num"><strong>{fmt(caixinhas.data.caixinhas
+                          .filter((c) => c.grossKnown)
+                          .reduce((sum, c) => sum + c.estimatedGrossCents, 0))}</strong></td>
                         <td className="print-right print-num"><strong>{fmt(caixinhas.data.totals.netCents)}</strong></td>
                       </tr>
                     </tbody>
                   </table>
                 )}
+              {caixinhas.data.caixinhas.some((c) => !c.grossKnown) && (
+                <p className="print-dim">— = caixinha só com o líquido informado (sem bruto); o total bruto soma só as que têm bruto.</p>
+              )}
             </div>
             <div className="print-block">
               <h4>Faturas dos cartões (valores aproximados)</h4>
