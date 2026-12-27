@@ -6153,7 +6153,7 @@ function AuthForm({ isFirstSetup, canRegister, onAuthed, intro }: {
                   className="font-extrabold text-[var(--brand)] underline underline-offset-2">
                   Política de Cookies
                 </a>
-                . O aceite fica registrado na minha conta.
+                .
               </span>
             </label>
           )}
