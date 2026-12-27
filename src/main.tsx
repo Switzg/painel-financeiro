@@ -5,6 +5,19 @@ import { App } from "./App";
 import { ErrorBoundary } from "./ErrorPage";
 import "./theme.css";
 
+/* Tema/acessibilidade escolhidos neste aparelho: aplicados antes da
+   primeira pintura para não piscar claro→escuro ao abrir. */
+try {
+  const prefs = JSON.parse(localStorage.getItem("pf-appearance") ?? "{}") as {
+    theme?: string; textScale?: string; contrast?: boolean; reduceMotion?: boolean;
+  };
+  const root = document.documentElement;
+  if (prefs.theme === "claro" || prefs.theme === "escuro") root.dataset.theme = prefs.theme;
+  if (prefs.textScale === "grande" || prefs.textScale === "extra") root.dataset.textScale = prefs.textScale;
+  if (prefs.contrast) root.dataset.contrast = "alto";
+  if (prefs.reduceMotion) root.dataset.motion = "reduzido";
+} catch { /* sem storage: vale o tema do aparelho */ }
+
 const queryClient = new QueryClient({
   defaultOptions: {
     // networkMode "always": no modo padrão ("online"), se o navegador/

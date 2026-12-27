@@ -1,7 +1,7 @@
 import { Suspense, createContext, lazy, useContext, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDownRight, ArrowUpRight, Bell, CalendarClock, CalendarRange, Check, ChevronDown, ChevronLeft, ChevronRight, Cloud, Copy, CreditCard, Download, Eye, EyeOff, FileText, Gauge, Landmark, Lock, LogOut, Pencil, PiggyBank, Fingerprint, KeyRound, Layers, MonitorSmartphone, Plus, Receipt, Repeat, Search, Sparkles, Trophy, Zap, LayoutGrid, ShieldCheck, Camera, Plane, SlidersHorizontal, Target, Trash2, TrendingDown, TrendingUp, Upload, UserPlus, Users, Wallet, X, ArrowLeft, BadgeCheck, BarChart3, Crown, ExternalLink, Flag, Image as ImageIcon, Megaphone, MoreHorizontal, Newspaper, Pause, Play, RefreshCw, Send, Star, Tag, Terminal, Ticket, Wrench, AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, Code2, Italic, Link2, List, ListOrdered, Quote, RemoveFormatting, Strikethrough, Underline, Undo2, Redo2, Highlighter, IndentDecrease, IndentIncrease, SeparatorHorizontal, Subscript, Superscript } from "lucide-react";
+import { ArrowDownRight, ArrowUpRight, Bell, CalendarClock, CalendarRange, Check, ChevronDown, ChevronLeft, ChevronRight, Cloud, Copy, CreditCard, Download, Eye, EyeOff, FileText, Gauge, Landmark, Lock, LogOut, Pencil, PiggyBank, Fingerprint, KeyRound, Layers, MonitorSmartphone, Plus, Receipt, Repeat, Search, Sparkles, Trophy, Zap, LayoutGrid, ShieldCheck, Camera, Plane, SlidersHorizontal, Target, Trash2, TrendingDown, TrendingUp, Upload, UserPlus, Users, Wallet, X, ArrowLeft, BadgeCheck, BarChart3, Crown, ExternalLink, Flag, Image as ImageIcon, Megaphone, MoreHorizontal, Newspaper, Pause, Play, RefreshCw, Send, Star, Tag, Terminal, Ticket, Wrench, AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, Code2, Italic, Link2, List, ListOrdered, Quote, RemoveFormatting, Strikethrough, Underline, Undo2, Redo2, Highlighter, IndentDecrease, IndentIncrease, SeparatorHorizontal, Subscript, Superscript, Accessibility, ArrowDown, ArrowUp, Bookmark, CalendarDays, Command, Contrast, Focus, GripVertical, Keyboard, Moon, RotateCcw, Sun } from "lucide-react";
 import { api, type ApiResponse, type EntitlementKey, type CaixinhaKind, type CardInvoiceOut, type PaymentMethod, type PublicProfileOut, type SubscriptionStatus, type SiteSettingsOut, type TicketOut, type TicketPriority } from "./api";
 import type { QuickEntryResult } from "./quickEntry";
 import { ErrorCard, ErrorScreen, isKnownPath } from "./ErrorPage";
@@ -11,6 +11,13 @@ import {
   COOKIES_POLICY_VERSION, PRIVACY_POLICY_VERSION,
 } from "../server/legal";
 import { richTextPlain, sanitizeRichHtml } from "../server/richText";
+import {
+  commandScore, groupTransactions, moveLayoutItem, normalizeLayout,
+  parseSavedFilters, readLocalJson, reorderLayoutItem, shiftDateKey,
+  weekDateKeys, writeLocalJson,
+  type DashboardLayout, type GroupMode, type SavedFilter,
+  type TextScale, type ThemeChoice,
+} from "./phase2";
 
 /* Code-splitting: telas e diálogos secundários ficam em src/lazy/ e só
    são baixados quando abertos pela primeira vez (o painel inicial não
@@ -695,6 +702,633 @@ function PublicProfilesStrip({ profiles, selectedId, onSelect }: {
   );
 }
 
+/* ---------------- Fase 2 das 45 melhorias ----------------
+   Busca global, ações rápidas, tour, primeiros passos, dashboard
+   personalizável, modo foco e tema/acessibilidade. Preferências
+   ficam só neste aparelho; nada aqui grava dado financeiro novo. */
+type PanelView = "painel" | "lancamentos" | "resumo" | "caixinhas" | "ano" | "admin";
+
+type AppearancePrefs = {
+  theme: ThemeChoice;
+  textScale: TextScale;
+  contrast: boolean;
+  reduceMotion: boolean;
+};
+const APPEARANCE_KEY = "pf-appearance";
+const DEFAULT_APPEARANCE: AppearancePrefs = {
+  theme: "auto", textScale: "normal", contrast: false, reduceMotion: false,
+};
+function loadAppearance(): AppearancePrefs {
+  const raw = readLocalJson<Partial<AppearancePrefs>>(APPEARANCE_KEY, {});
+  return {
+    theme: raw.theme === "claro" || raw.theme === "escuro" ? raw.theme : "auto",
+    textScale: raw.textScale === "grande" || raw.textScale === "extra"
+      ? raw.textScale : "normal",
+    contrast: raw.contrast === true,
+    reduceMotion: raw.reduceMotion === true,
+  };
+}
+function applyAppearance(prefs: AppearancePrefs) {
+  const root = document.documentElement;
+  if (prefs.theme === "auto") delete root.dataset.theme;
+  else root.dataset.theme = prefs.theme;
+  if (prefs.textScale === "normal") delete root.dataset.textScale;
+  else root.dataset.textScale = prefs.textScale;
+  if (prefs.contrast) root.dataset.contrast = "alto";
+  else delete root.dataset.contrast;
+  if (prefs.reduceMotion) root.dataset.motion = "reduzido";
+  else delete root.dataset.motion;
+  writeLocalJson(APPEARANCE_KEY, prefs);
+}
+
+function AppearanceButton({ className = "" }: { className?: string }) {
+  const [open, setOpen] = useState(false);
+  const [prefs, setPrefs] = useState<AppearancePrefs>(() => loadAppearance());
+  return (
+    <>
+      <button type="button" onClick={() => setOpen(true)} aria-haspopup="dialog"
+        className={className || "inline-flex min-h-11 items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-extrabold hover:border-[var(--brand)]"}>
+        <Accessibility size={16} aria-hidden /> Tema e acessibilidade
+      </button>
+      {open && (
+        <AppearanceModal prefs={prefs}
+          onChange={(next) => { setPrefs(next); applyAppearance(next); }}
+          onClose={() => setOpen(false)} />
+      )}
+    </>
+  );
+}
+
+function AppearanceModal({ prefs, onChange, onClose }: {
+  prefs: AppearancePrefs;
+  onChange: (prefs: AppearancePrefs) => void;
+  onClose: () => void;
+}) {
+  const option = (active: boolean) =>
+    `min-h-11 rounded-2xl border px-3 py-2 text-sm font-extrabold ${
+      active
+        ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)]"
+        : "border-[var(--border)] text-[var(--dim)] hover:border-[var(--brand)] hover:text-[var(--text)]"}`;
+  const toggle = (active: boolean, label: string, hint: string, run: () => void) => (
+    <button type="button" role="switch" aria-checked={active} onClick={run}
+      className="flex min-h-12 w-full items-center gap-3 rounded-2xl border border-[var(--border)] px-4 py-3 text-left hover:border-[var(--brand)]">
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm font-extrabold">{label}</span>
+        <span className="block text-xs font-semibold text-[var(--dim)]">{hint}</span>
+      </span>
+      <span aria-hidden className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${active ? "bg-[var(--accent)]" : "bg-[var(--surface-alt)]"}`}>
+        <span className={`absolute top-1 h-5 w-5 rounded-full bg-white shadow transition-all ${active ? "left-6" : "left-1"}`} />
+      </span>
+    </button>
+  );
+  return (
+    <Modal title="Tema e acessibilidade" onClose={onClose}>
+      <div className="space-y-5">
+        <fieldset>
+          <legend className="text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">Tema</legend>
+          <div className="mt-2 grid grid-cols-3 gap-2">
+            {([
+              ["auto", "Automático", MonitorSmartphone],
+              ["claro", "Claro", Sun],
+              ["escuro", "Escuro", Moon],
+            ] as const).map(([value, label, Icon]) => (
+              <button key={value} type="button" aria-pressed={prefs.theme === value}
+                onClick={() => onChange({ ...prefs, theme: value })} className={option(prefs.theme === value)}>
+                <Icon size={16} className="mx-auto mb-1" aria-hidden /> {label}
+              </button>
+            ))}
+          </div>
+          <p className="mt-1.5 text-xs font-semibold text-[var(--dim)]">
+            Automático acompanha o tema do aparelho.
+          </p>
+        </fieldset>
+        <fieldset>
+          <legend className="text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">Tamanho do texto</legend>
+          <div className="mt-2 grid grid-cols-3 gap-2">
+            {([
+              ["normal", "Normal"],
+              ["grande", "Grande"],
+              ["extra", "Extra grande"],
+            ] as const).map(([value, label]) => (
+              <button key={value} type="button" aria-pressed={prefs.textScale === value}
+                onClick={() => onChange({ ...prefs, textScale: value })} className={option(prefs.textScale === value)}>
+                {label}
+              </button>
+            ))}
+          </div>
+        </fieldset>
+        <div className="space-y-2">
+          {toggle(prefs.contrast, "Contraste alto",
+            "Bordas e textos secundários mais fortes, foco do teclado bem visível.",
+            () => onChange({ ...prefs, contrast: !prefs.contrast }))}
+          {toggle(prefs.reduceMotion, "Reduzir animações",
+            "Quase sem movimento ao trocar de tela, abrir menus ou carregar.",
+            () => onChange({ ...prefs, reduceMotion: !prefs.reduceMotion }))}
+        </div>
+        <section aria-label="Atalhos de teclado" className="rounded-2xl bg-[var(--surface-alt)] p-4">
+          <h3 className="inline-flex items-center gap-2 text-sm font-black">
+            <Keyboard size={16} className="text-[var(--brand)]" /> Teclado
+          </h3>
+          <ul className="mt-2 space-y-1.5 text-sm font-semibold text-[var(--dim)]">
+            <li><span className="kbd">Ctrl</span> + <span className="kbd">K</span> busca global</li>
+            <li><span className="kbd">Ctrl</span> + <span className="kbd">Shift</span> + <span className="kbd">A</span> ações rápidas</li>
+            <li><span className="kbd">Tab</span> percorre os controles · <span className="kbd">Esc</span> fecha</li>
+            <li><span className="kbd">↑</span> <span className="kbd">↓</span> e <span className="kbd">Enter</span> escolhem na busca</li>
+          </ul>
+        </section>
+        <p className="text-xs font-semibold text-[var(--dim)]">
+          Essas escolhas ficam guardadas só neste aparelho.
+        </p>
+      </div>
+    </Modal>
+  );
+}
+
+type CommandItem = {
+  id: string;
+  group: string;
+  title: string;
+  hint: string;
+  keywords: string;
+  run: () => void;
+};
+function CommandPalette({ items, onClose }: {
+  items: CommandItem[];
+  onClose: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [active, setActive] = useState(0);
+  const results = useMemo(() => items
+    .map((item) => ({ item, score: commandScore(query, item.title, item.hint, item.keywords, item.group) }))
+    .filter((r) => r.score > 0)
+    .sort((a, b) => b.score - a.score || a.item.title.localeCompare(b.item.title, "pt-BR"))
+    .slice(0, 40)
+    .map((r) => r.item), [items, query]);
+  useEffect(() => { setActive(0); }, [query]);
+  const choose = (item: CommandItem | undefined) => {
+    if (!item) return;
+    onClose();
+    item.run();
+  };
+  return (
+    <Modal title="Buscar no Meryw" onClose={onClose} widthClass="sm:max-w-2xl">
+      <label className="flex items-center gap-2 rounded-2xl border border-[var(--border)] bg-[var(--bg)] px-3.5">
+        <Search size={18} className="shrink-0 text-[var(--dim)]" aria-hidden />
+        <input autoFocus value={query} onChange={(e) => setQuery(e.target.value)}
+          aria-label="Buscar lançamento, caixinha, cartão, tela ou ação"
+          aria-controls="command-results"
+          aria-activedescendant={results[active] ? `command-${results[active].id}` : undefined}
+          placeholder="Lançamento, caixinha, cartão, tela ou ação…"
+          onKeyDown={(e) => {
+            if (e.key === "ArrowDown") { e.preventDefault(); setActive((a) => Math.min(results.length - 1, a + 1)); }
+            else if (e.key === "ArrowUp") { e.preventDefault(); setActive((a) => Math.max(0, a - 1)); }
+            else if (e.key === "Enter") { e.preventDefault(); choose(results[active]); }
+          }}
+          className="w-full bg-transparent py-3 text-base font-semibold outline-none" />
+        <span className="kbd shrink-0">Esc</span>
+      </label>
+      <p className="mt-2 text-xs font-semibold text-[var(--dim)]" aria-live="polite">
+        {results.length === 0
+          ? "Nada encontrado com esse texto."
+          : `${results.length} resultado${results.length === 1 ? "" : "s"} — setas e Enter escolhem.`}
+      </p>
+      <div id="command-results" role="listbox" aria-label="Resultados da busca"
+        className="history-scroll mt-2 max-h-[55dvh] overflow-y-auto overscroll-contain pr-1">
+        {results.map((item, index) => (
+          <button key={item.id} id={`command-${item.id}`} type="button" role="option"
+            aria-selected={index === active}
+            onMouseEnter={() => setActive(index)}
+            onClick={() => choose(item)}
+            className={`flex min-h-12 w-full items-center gap-3 rounded-2xl px-3.5 py-2.5 text-left ${
+              index === active ? "bg-[var(--brand-soft)]" : "hover:bg-[var(--surface-alt)]"}`}>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm font-extrabold">{item.title}</span>
+              <span className="block truncate text-xs font-semibold text-[var(--dim)]">{item.hint}</span>
+            </span>
+            <span className="shrink-0 rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-[var(--dim)]">
+              {item.group}
+            </span>
+          </button>
+        ))}
+      </div>
+    </Modal>
+  );
+}
+
+type QuickAction = {
+  id: string;
+  title: string;
+  hint: string;
+  Icon: typeof Zap;
+  run: () => void;
+};
+function QuickActionsModal({ actions, onClose }: {
+  actions: QuickAction[];
+  onClose: () => void;
+}) {
+  return (
+    <Modal title="Ações rápidas" onClose={onClose} widthClass="sm:max-w-2xl">
+      <p className="text-sm font-semibold text-[var(--dim)]">
+        O que você mais usa, num toque só. No teclado: <span className="kbd">Ctrl</span> + <span className="kbd">Shift</span> + <span className="kbd">A</span>.
+      </p>
+      <div className="mt-3 grid gap-2 sm:grid-cols-2">
+        {actions.map(({ id, title, hint, Icon, run }) => (
+          <button key={id} type="button"
+            onClick={() => { onClose(); run(); }}
+            className="flex min-h-14 items-center gap-3 rounded-2xl border border-[var(--border)] px-4 py-3 text-left hover:border-[var(--brand)]">
+            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[var(--amber-soft)] text-[var(--amber)]">
+              <Icon size={18} aria-hidden />
+            </span>
+            <span className="min-w-0">
+              <span className="block text-sm font-extrabold">{title}</span>
+              <span className="block text-xs font-semibold text-[var(--dim)]">{hint}</span>
+            </span>
+          </button>
+        ))}
+      </div>
+    </Modal>
+  );
+}
+
+type TourStep = {
+  title: string;
+  body: string;
+  view: PanelView;
+  target: string;
+};
+const TOUR_STEPS: TourStep[] = [
+  { title: "Seu mês num olhar", view: "painel", target: "hero",
+    body: "Saldo do mês, saldo total, projeção e o que ainda entra ou sai ficam aqui no topo." },
+  { title: "Buscar qualquer coisa", view: "painel", target: "busca-global",
+    body: "A lupa — ou Ctrl+K — acha lançamento, caixinha, cartão, tela e ação sem caçar em menus." },
+  { title: "Calendário do dinheiro", view: "painel", target: "calendario",
+    body: "Veja entradas, saídas, fechamento e vencimento por dia. Dá para ver a semana e arrastar um lançamento para remarcar." },
+  { title: "Extrato que trabalha por você", view: "lancamentos", target: "extrato",
+    body: "Filtre, salve o filtro, agrupe por categoria ou forma de pagamento e selecione vários para agir em massa." },
+  { title: "Resumo completo", view: "resumo", target: "resumo",
+    body: "Patrimônio contado uma vez, faturas, parcelamentos, gráficos e categorias — na ordem que você escolher." },
+  { title: "Caixinhas que rendem", view: "caixinhas", target: "abas",
+    body: "Suas reservas com rendimento estimado, metas e vencimento, separadas do dinheiro do dia a dia." },
+  { title: "Do seu jeito", view: "painel", target: "acoes-rapidas",
+    body: "Nas ações rápidas você personaliza o painel, liga o modo foco e ajusta tema, texto e contraste." },
+];
+function TourModal({ step, onStep, onClose, onFinish }: {
+  step: number;
+  onStep: (step: number) => void;
+  onClose: () => void;
+  onFinish: () => void;
+}) {
+  const current = TOUR_STEPS[step] ?? TOUR_STEPS[0]!;
+  const last = step >= TOUR_STEPS.length - 1;
+  return (
+    <div className="fixed inset-x-0 bottom-0 z-50 p-3 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] sm:left-auto sm:right-5 sm:max-w-md sm:p-0 sm:pb-5"
+      role="dialog" aria-modal="false" aria-label={`Tour do Meryw, passo ${step + 1} de ${TOUR_STEPS.length}`}>
+      <section className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-2xl shadow-black/30">
+        <div className="flex items-start gap-3">
+          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-[var(--amber-soft)] text-[var(--amber)]">
+            <Sparkles size={18} aria-hidden />
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">
+              Tour · {step + 1} de {TOUR_STEPS.length}
+            </p>
+            <h2 className="text-lg font-black tracking-tight">{current.title}</h2>
+          </div>
+          <button type="button" aria-label="Fechar o tour" onClick={onClose}
+            className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[var(--surface-alt)]">
+            <X size={16} />
+          </button>
+        </div>
+        <p className="mt-2 text-sm font-semibold leading-relaxed text-[var(--dim)]">{current.body}</p>
+        <div className="mt-4 flex items-center gap-1.5" aria-hidden>
+          {TOUR_STEPS.map((s, i) => (
+            <span key={s.title} className={`h-1.5 flex-1 rounded-full ${i <= step ? "bg-[var(--amber)]" : "bg-[var(--surface-alt)]"}`} />
+          ))}
+        </div>
+        <div className="mt-4 flex flex-wrap gap-2">
+          <button type="button" onClick={onClose}
+            className="min-h-11 rounded-full px-3 py-2 text-sm font-extrabold text-[var(--dim)]">
+            Pular tour
+          </button>
+          {step > 0 && (
+            <button type="button" onClick={() => onStep(step - 1)}
+              className="min-h-11 rounded-full border border-[var(--border)] px-4 py-2 text-sm font-extrabold">
+              Voltar
+            </button>
+          )}
+          <button type="button" autoFocus
+            onClick={() => (last ? onFinish() : onStep(step + 1))}
+            className="ml-auto min-h-11 rounded-full bg-[var(--accent)] px-5 py-2 text-sm font-extrabold text-[var(--on-accent)]">
+            {last ? "Terminar" : "Próximo"}
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+type OnboardingStep = {
+  id: string;
+  title: string;
+  hint: string;
+  done: boolean;
+  run: () => void;
+};
+function OnboardingCard({ steps, onDismiss }: {
+  steps: OnboardingStep[];
+  onDismiss: () => void;
+}) {
+  const doneCount = steps.filter((s) => s.done).length;
+  const pct = steps.length ? Math.round((doneCount / steps.length) * 100) : 100;
+  return (
+    <section aria-label="Primeiros passos no Meryw" className="card mt-4 p-4 sm:p-5">
+      <div className="flex flex-wrap items-start gap-3">
+        <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-[var(--amber-soft)] text-[var(--amber)]">
+          <Sparkles size={19} aria-hidden />
+        </span>
+        <div className="min-w-0 flex-1">
+          <h2 className="text-base font-black tracking-tight">Primeiros passos</h2>
+          <p className="text-sm font-semibold text-[var(--dim)]">
+            {doneCount} de {steps.length} prontos — o painel fica completo conforme você usa.
+          </p>
+        </div>
+        <button type="button" onClick={onDismiss}
+          className="min-h-11 rounded-full px-3 py-2 text-xs font-extrabold text-[var(--dim)] hover:text-[var(--text)]">
+          Esconder
+        </button>
+      </div>
+      <div className="mt-3 h-2 overflow-hidden rounded-full bg-[var(--surface-alt)]" role="img"
+        aria-label={`Primeiros passos: ${pct}% concluído`}>
+        <div className="bar-fill h-full rounded-full bg-[var(--amber)]" style={{ width: `${pct}%` }} />
+      </div>
+      <ul className="mt-3 grid gap-2 sm:grid-cols-2">
+        {steps.map((step) => (
+          <li key={step.id}>
+            <button type="button" disabled={step.done} onClick={step.run}
+              aria-label={step.done ? `${step.title}: pronto` : step.title}
+              className={`flex min-h-14 w-full items-center gap-3 rounded-2xl border px-3.5 py-2.5 text-left ${
+                step.done
+                  ? "border-[var(--border)] bg-[var(--surface-alt)] opacity-75"
+                  : "border-[var(--border)] hover:border-[var(--brand)]"}`}>
+              <span aria-hidden className={`grid h-8 w-8 shrink-0 place-items-center rounded-full ${
+                step.done ? "bg-[var(--income)] text-[var(--on-income)]" : "border-2 border-[var(--amber)] text-[var(--warn)]"}`}>
+                {step.done ? <Check size={15} strokeWidth={3} /> : <ChevronRight size={15} />}
+              </span>
+              <span className="min-w-0">
+                <span className={`block text-sm font-extrabold ${step.done ? "line-through" : ""}`}>{step.title}</span>
+                <span className="block text-xs font-semibold text-[var(--dim)]">{step.hint}</span>
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+type DashboardBlockDef = { key: string; label: string; node: ReactNode };
+function DashboardBlocks({ blocks, layout, editing, onLayout }: {
+  blocks: DashboardBlockDef[];
+  layout: DashboardLayout;
+  editing: boolean;
+  onLayout: (layout: DashboardLayout) => void;
+}) {
+  const [dragged, setDragged] = useState<string | null>(null);
+  const [target, setTarget] = useState<string | null>(null);
+  const byKey = new Map(blocks.map((b) => [b.key, b]));
+  const ordered = layout.order
+    .map((key) => byKey.get(key))
+    .filter((b): b is DashboardBlockDef => Boolean(b));
+  const visible = editing ? ordered : ordered.filter((b) => !layout.hidden.includes(b.key));
+  return (
+    <div className="space-y-4 sm:space-y-6">
+      {visible.map((block) => {
+        const hidden = layout.hidden.includes(block.key);
+        const index = layout.order.indexOf(block.key);
+        return (
+          <div key={block.key} className="dashboard-block"
+            data-dragging={dragged === block.key || undefined}
+            data-drop-target={target === block.key && dragged !== block.key || undefined}
+            onDragOver={editing ? (e) => { e.preventDefault(); setTarget(block.key); } : undefined}
+            onDragLeave={editing ? () => setTarget((t) => (t === block.key ? null : t)) : undefined}
+            onDrop={editing ? (e) => {
+              e.preventDefault();
+              const key = e.dataTransfer.getData("text/plain") || dragged;
+              if (key) onLayout(reorderLayoutItem(layout, key, block.key));
+              setDragged(null); setTarget(null);
+            } : undefined}>
+            {editing && (
+              <div className="mb-2 flex flex-wrap items-center gap-1.5 rounded-2xl border border-dashed border-[var(--amber)] bg-[var(--amber-soft)] px-3 py-2">
+                <span draggable
+                  onDragStart={(e) => {
+                    setDragged(block.key);
+                    e.dataTransfer.setData("text/plain", block.key);
+                    e.dataTransfer.effectAllowed = "move";
+                  }}
+                  onDragEnd={() => { setDragged(null); setTarget(null); }}
+                  className="inline-flex min-h-11 cursor-grab items-center gap-1.5 rounded-full bg-[var(--surface)] px-3 py-2 text-xs font-extrabold active:cursor-grabbing"
+                  aria-label={`Arrastar ${block.label} para reorganizar`}>
+                  <GripVertical size={14} aria-hidden /> {block.label}
+                </span>
+                {hidden && (
+                  <span className="rounded-full bg-[var(--surface)] px-2 py-1 text-[11px] font-extrabold text-[var(--dim)]">
+                    escondido
+                  </span>
+                )}
+                <span className="ml-auto flex gap-1">
+                  <button type="button" disabled={index <= 0}
+                    aria-label={`Mover ${block.label} para cima`}
+                    onClick={() => onLayout(moveLayoutItem(layout, block.key, -1))}
+                    className="grid h-11 w-11 place-items-center rounded-full bg-[var(--surface)] disabled:opacity-40">
+                    <ArrowUp size={15} />
+                  </button>
+                  <button type="button" disabled={index >= layout.order.length - 1}
+                    aria-label={`Mover ${block.label} para baixo`}
+                    onClick={() => onLayout(moveLayoutItem(layout, block.key, 1))}
+                    className="grid h-11 w-11 place-items-center rounded-full bg-[var(--surface)] disabled:opacity-40">
+                    <ArrowDown size={15} />
+                  </button>
+                  <button type="button"
+                    aria-label={hidden ? `Mostrar ${block.label}` : `Esconder ${block.label}`}
+                    aria-pressed={!hidden}
+                    onClick={() => onLayout({
+                      ...layout,
+                      hidden: hidden
+                        ? layout.hidden.filter((k) => k !== block.key)
+                        : [...layout.hidden, block.key],
+                    })}
+                    className="grid h-11 w-11 place-items-center rounded-full bg-[var(--surface)]">
+                    {hidden ? <EyeOff size={15} /> : <Eye size={15} />}
+                  </button>
+                </span>
+              </div>
+            )}
+            <div className={editing && hidden ? "opacity-45 saturate-50" : undefined}
+              aria-hidden={editing && hidden || undefined}>
+              {block.node}
+            </div>
+          </div>
+        );
+      })}
+      {visible.length === 0 && (
+        <p className="rounded-[var(--radius)] border border-dashed border-[var(--border)] p-6 text-center text-sm font-semibold text-[var(--dim)]">
+          Todos os blocos estão escondidos. Toque em “Personalizar” para mostrar de novo.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function FocusMode({ data, caixinhas, month, onExit, onAdd, onOpenCalendar }: {
+  data: Dashboard;
+  caixinhas: { id: number; name: string; netCents: number; goalCents: number | null }[];
+  month: string;
+  onExit: () => void;
+  onAdd: () => void;
+  onOpenCalendar: () => void;
+}) {
+  const today = todayStr();
+  const nextTx = [...data.upcoming]
+    .sort((a, b) => a.date.localeCompare(b.date))[0] ?? null;
+  const nextCard = [...data.cardInvoices]
+    .filter((c) => c.approxPayableCents > 0)
+    .sort((a, b) => a.payableDueDate.localeCompare(b.payableDueDate))[0] ?? null;
+  const goals = caixinhas
+    .filter((c) => c.goalCents !== null && c.goalCents > 0)
+    .map((c) => ({ ...c, pct: Math.min(100, Math.round((c.netCents / (c.goalCents ?? 1)) * 100)) }))
+    .sort((a, b) => b.pct - a.pct);
+  const mainGoal = goals[0] ?? null;
+  return (
+    <section aria-label="Modo foco financeiro" className="space-y-4">
+      <div className="hero-panel overflow-hidden rounded-[calc(var(--radius)+10px)] px-5 py-8 text-center sm:px-9 sm:py-12">
+        <p className="eyebrow inline-flex items-center gap-2 opacity-80">
+          <Focus size={14} aria-hidden /> Modo foco · {monthLabel(month)}
+        </p>
+        <p className="num mt-3 break-words text-[clamp(2.4rem,12vw,4.5rem)] font-semibold leading-none tracking-tight">
+          {fmt(data.totalBalance.saldo)}
+        </p>
+        <p className="mt-2 text-sm font-semibold opacity-85">
+          saldo total · {fmt(data.summary.saldo)} neste mês ·{" "}
+          {fmt(data.pending.aPagar)} a pagar · {fmt(data.pending.aReceber)} a receber
+        </p>
+        <div className="mt-6 flex flex-wrap justify-center gap-2">
+          <button type="button" onClick={onAdd}
+            className="inline-flex min-h-11 items-center gap-2 rounded-full bg-[#f2a81d] px-5 py-2.5 text-sm font-extrabold text-[#1d1304]">
+            <Plus size={16} /> Novo lançamento
+          </button>
+          <button type="button" onClick={onExit}
+            className="inline-flex min-h-11 items-center gap-2 rounded-full border border-white/35 px-5 py-2.5 text-sm font-extrabold text-white">
+            Sair do foco
+          </button>
+        </div>
+      </div>
+      <div className="grid gap-4 md:grid-cols-2">
+        <section aria-label="Próximos vencimentos" className="card p-5">
+          <h2 className="inline-flex items-center gap-2 text-base font-black tracking-tight">
+            <CalendarClock size={17} className="text-[var(--brand)]" /> Próximo vencimento
+          </h2>
+          {nextTx || nextCard ? (
+            <ul className="mt-3 space-y-3 text-sm">
+              {nextCard && (
+                <li className="flex items-baseline justify-between gap-3">
+                  <span className="min-w-0">
+                    <strong className="block truncate">Fatura {nextCard.name}</strong>
+                    <span className="text-xs font-semibold text-[var(--dim)]">
+                      {dateLabel(nextCard.payableDueDate)} · {dueLabel(nextCard.payableDueDate)}
+                    </span>
+                  </span>
+                  <span className="num shrink-0 font-semibold text-[var(--expense)]">
+                    {fmt(nextCard.approxPayableCents)}
+                  </span>
+                </li>
+              )}
+              {nextTx && (
+                <li className="flex items-baseline justify-between gap-3">
+                  <span className="min-w-0">
+                    <strong className="block truncate">{nextTx.description || nextTx.categoryName}</strong>
+                    <span className={`text-xs font-semibold ${nextTx.date < today ? "text-[var(--expense)]" : "text-[var(--dim)]"}`}>
+                      {dateLabel(nextTx.date)} · {dueLabel(nextTx.date)}
+                    </span>
+                  </span>
+                  <span className={`num shrink-0 font-semibold ${nextTx.type === "receita" ? "text-[var(--income)]" : "text-[var(--expense)]"}`}>
+                    {fmtSigned(nextTx)}
+                  </span>
+                </li>
+              )}
+            </ul>
+          ) : (
+            <p className="mt-2 text-sm font-semibold text-[var(--dim)]">
+              Nada vencendo por agora. Respira.
+            </p>
+          )}
+          <button type="button" onClick={onOpenCalendar}
+            className="mt-4 min-h-11 rounded-full border border-[var(--border)] px-4 py-2 text-sm font-extrabold hover:border-[var(--brand)]">
+            Ver no calendário
+          </button>
+        </section>
+        <section aria-label="Meta principal" className="card p-5">
+          <h2 className="inline-flex items-center gap-2 text-base font-black tracking-tight">
+            <Target size={17} className="text-[var(--brand)]" /> Meta principal
+          </h2>
+          {mainGoal ? (
+            <>
+              <p className="mt-3 truncate text-sm font-extrabold">{mainGoal.name}</p>
+              <p className="num mt-1 text-2xl font-semibold">
+                {fmt(mainGoal.netCents)}
+                <span className="text-sm font-semibold text-[var(--dim)]"> de {fmt(mainGoal.goalCents ?? 0)} · {mainGoal.pct}%</span>
+              </p>
+              <div className="mt-3 h-2.5 overflow-hidden rounded-full bg-[var(--surface-alt)]" role="img"
+                aria-label={`Meta ${mainGoal.name}: ${mainGoal.pct}% alcançado`}>
+                <div className="bar-fill h-full rounded-full bg-[var(--amber)]" style={{ width: `${mainGoal.pct}%` }} />
+              </div>
+              <p className="mt-2 text-xs font-semibold text-[var(--dim)]">
+                Faltam {fmt(Math.max(0, (mainGoal.goalCents ?? 0) - mainGoal.netCents))}.
+              </p>
+            </>
+          ) : (
+            <p className="mt-2 text-sm font-semibold text-[var(--dim)]">
+              Nenhuma caixinha com meta ainda. Defina uma meta e ela aparece aqui, sem distração.
+            </p>
+          )}
+        </section>
+      </div>
+    </section>
+  );
+}
+
+function DashboardToolbar({ editing, onToggle, onReset, focusMode, onFocus }: {
+  editing: boolean;
+  onToggle: () => void;
+  onReset: () => void;
+  focusMode?: boolean;
+  onFocus?: () => void;
+}) {
+  const btn = "inline-flex min-h-11 items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-xs font-extrabold hover:border-[var(--brand)]";
+  return (
+    <div className="mb-4 flex flex-wrap items-center gap-2">
+      <p className="min-w-0 flex-1 text-xs font-semibold text-[var(--dim)]">
+        {editing
+          ? "Arraste pela alça ou use as setas. O olho esconde o bloco; tudo fica salvo neste aparelho."
+          : "Painel do seu jeito: ordem e blocos visíveis ficam salvos neste aparelho."}
+      </p>
+      {onFocus && (
+        <button type="button" onClick={onFocus} aria-pressed={focusMode} className={btn}>
+          <Focus size={14} aria-hidden /> {focusMode ? "Sair do foco" : "Modo foco"}
+        </button>
+      )}
+      {editing && (
+        <button type="button" onClick={onReset} className={btn}>
+          <RotateCcw size={14} aria-hidden /> Restaurar padrão
+        </button>
+      )}
+      <button type="button" onClick={onToggle} aria-pressed={editing}
+        className={`${btn} ${editing ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)]" : ""}`}>
+        <LayoutGrid size={14} aria-hidden /> {editing ? "Concluir" : "Personalizar"}
+      </button>
+    </div>
+  );
+}
+
 function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean }) {
   const { token, user, canRegister, logout, requireLogin, site } = useAuth();
   usePrivacy(); // re-renderiza a árvore quando o olho alterna (fmt lê a flag)
@@ -746,6 +1380,72 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
   const [historyPage, setHistoryPage] = useState(0);
   const [historyVisible, setHistoryVisible] = useState(HISTORY_STEP);
   const historyScrollRef = useRef<HTMLDivElement>(null);
+  /* Fase 2: busca global, ações rápidas, tour/onboarding, layout,
+     foco, aparência e extrato avançado. Escolhas da conta ficam no
+     aparelho, separadas por id; visitante usa a chave pública. */
+  const accountKey = user ? `u${user.id}` : "publico";
+  const phase2Key = (name: string) => `pf-phase2-${accountKey}-${name}`;
+  const PANEL_BLOCKS = ["hero", "alertas", "calendario"] as const;
+  const RESUMO_BLOCKS = ["indicadores", "cartoes-resumo", "parcelamentos", "graficos", "pagamentos", "categorias"] as const;
+  const [commandOpen, setCommandOpen] = useState(false);
+  const [quickActionsOpen, setQuickActionsOpen] = useState(false);
+  const [appearanceOpen, setAppearanceOpen] = useState(false);
+  const [appearance, setAppearance] = useState<AppearancePrefs>(() => loadAppearance());
+  const [tourStep, setTourStep] = useState<number | null>(null);
+  const [focusMode, setFocusMode] = useState(false);
+  const [customizing, setCustomizing] = useState(false);
+  const [panelLayout, setPanelLayout] = useState<DashboardLayout>(() =>
+    normalizeLayout(null, PANEL_BLOCKS));
+  const [resumoLayout, setResumoLayout] = useState<DashboardLayout>(() =>
+    normalizeLayout(null, RESUMO_BLOCKS));
+  const [onboardingHidden, setOnboardingHidden] = useState(false);
+  const [groupMode, setGroupMode] = useState<GroupMode>("data");
+  const [savedFilters, setSavedFilters] = useState<SavedFilter[]>([]);
+  const [filterName, setFilterName] = useState("");
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [bulkCategoryId, setBulkCategoryId] = useState(0);
+  const [bulkConfirmDelete, setBulkConfirmDelete] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const phase2LoadedFor = useRef("");
+  useEffect(() => { applyAppearance(appearance); }, [appearance]);
+  useEffect(() => {
+    if (phase2LoadedFor.current === accountKey) return;
+    phase2LoadedFor.current = accountKey;
+    setPanelLayout(normalizeLayout(
+      readLocalJson(phase2Key("layout-painel"), null), PANEL_BLOCKS));
+    setResumoLayout(normalizeLayout(
+      readLocalJson(phase2Key("layout-resumo"), null), RESUMO_BLOCKS));
+    setSavedFilters(parseSavedFilters(readLocalJson(phase2Key("filtros"), [])));
+    setOnboardingHidden(readLocalJson<boolean>(phase2Key("onboarding-escondido"), false) === true);
+    setFocusMode(readLocalJson<boolean>(phase2Key("foco"), false) === true);
+    setSelectedIds([]);
+    setCustomizing(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accountKey]);
+  const savePanelLayout = (layout: DashboardLayout) => {
+    setPanelLayout(layout);
+    writeLocalJson(phase2Key("layout-painel"), layout);
+  };
+  const saveResumoLayout = (layout: DashboardLayout) => {
+    setResumoLayout(layout);
+    writeLocalJson(phase2Key("layout-resumo"), layout);
+  };
+  const saveFocusMode = (value: boolean) => {
+    setFocusMode(value);
+    writeLocalJson(phase2Key("foco"), value);
+    if (value) setView("painel");
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === "k") { e.preventDefault(); setCommandOpen(true); }
+      else if (key === "a" && e.shiftKey) { e.preventDefault(); setQuickActionsOpen(true); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   /* Botão voltar do Android/celular: cada tela/modal aberto empilha um
      estado no histórico do navegador; voltar fecha o modal ou retorna à
@@ -755,6 +1455,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
     view, adminSection, adminSubs, formOpen, deleting, exportOpen, importOpen,
     statementOpen, bulkDeleteOpen, quickOpen, reportOpen, actionsOpen,
     ticketsOpen, planOpen, profileOpen, accountOpen, newsOpen, achievementsOpen, featureOpen,
+    commandOpen, quickActionsOpen, appearanceOpen, tourStep, focusMode, customizing,
   };
   type NavSnapshot = typeof navSnapshot;
   const navStackRef = useRef<NavSnapshot[]>([]);
@@ -805,6 +1506,12 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
       setPlanOpen(target.planOpen); setProfileOpen(target.profileOpen);
       setAccountOpen(target.accountOpen); setNewsOpen(target.newsOpen);
       setAchievementsOpen(target.achievementsOpen); setFeatureOpen(target.featureOpen ?? null);
+      setCommandOpen(target.commandOpen ?? false);
+      setQuickActionsOpen(target.quickActionsOpen ?? false);
+      setAppearanceOpen(target.appearanceOpen ?? false);
+      setTourStep(target.tourStep ?? null);
+      setFocusMode(target.focusMode ?? false);
+      setCustomizing(target.customizing ?? false);
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
@@ -909,6 +1616,19 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
   });
 
   const data = dash.data;
+  /* Caixinhas para busca global, modo foco e primeiros passos: mesma
+     consulta da aba Caixinhas (cache compartilhado), sem pedido novo
+     quando ela já foi aberta. */
+  const phase2Caixinhas = useQuery({
+    queryKey: ["caixinhas", user ? "auth" : `publico-${publicUserId ?? "nenhum"}`],
+    queryFn: () => api.listCaixinhas(user
+      ? { token }
+      : { publicUserId: publicUserId ?? undefined }),
+    enabled: view !== "admin" && (Boolean(user) || publicUserId !== null),
+  });
+  const caixinhaSummaries = (phase2Caixinhas.data?.caixinhas ?? []).map((c) => ({
+    id: c.id, name: c.name, netCents: c.estimatedNetCents, goalCents: c.goalCents,
+  }));
   // Máscara pública sincronizada em efeito (nunca durante o render):
   // o servidor já manda valores zerados/omitidos, então o primeiro
   // quadro não vaza nada; o efeito liga o ••• e força re-render.
@@ -942,15 +1662,9 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
   const historyPageItems = filteredTx.slice(historyStart, historyStart + HISTORY_MAX);
   const visibleTx = historyPageItems.slice(0, historyVisible);
 
-  const grouped = useMemo(() => {
-    const map = new Map<string, Tx[]>();
-    for (const t of visibleTx) {
-      const arr = map.get(t.date) ?? [];
-      arr.push(t);
-      map.set(t.date, arr);
-    }
-    return [...map.entries()];
-  }, [visibleTx]);
+  const grouped = useMemo(
+    () => groupTransactions(visibleTx, groupMode),
+    [visibleTx, groupMode]);
 
   const resetHistory = () => { setHistoryPage(0); setHistoryVisible(HISTORY_STEP); };
   const changeMonth = (m: string) => { setMonth(m); resetHistory(); };
@@ -962,7 +1676,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
   };
 
   const hasFilters = search.trim() !== "" || typeFilter !== "todos" || statusFilter !== "todos" || categoryFilter !== 0;
-  const clearFilters = () => { setSearch(""); setTypeFilter("todos"); setStatusFilter("todos"); setCategoryFilter(0); resetHistory(); };
+  const clearFilters = () => { setSearch(""); setTypeFilter("todos"); setStatusFilter("todos"); setCategoryFilter(0); setGroupMode("data"); setSelectedIds([]); resetHistory(); };
 
   // Escrita exige login: visitante que tenta lançar/editar/excluir/
   // baixar/exportar cai na tela de entrada, sem perder o painel de vista.
@@ -976,9 +1690,281 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
   const openBulkDelete = () => { if (readOnly) { requireLogin(); return; } setBulkDeleteOpen(true); };
   const toggleTx = (tx: Tx) => { if (readOnly) { requireLogin(); return; } toggleStatus.mutate(tx); };
 
+  /* ---- Fase 2: ações, busca, tour, onboarding e massa ---- */
+  const openPix = () => {
+    if (readOnly) { requireLogin(); return; }
+    setEditing(null);
+    setFormInitial({
+      type: "despesa", amountCents: null, description: "", categoryId: null,
+      paymentMethod: "Pix", cardLabel: null, caixinhaId: null, date: null,
+      status: "pago", installments: null, detected: ["Pix"],
+    });
+    setFormOpen(true);
+  };
+  const goView = (next: PanelView) => {
+    if (next === "caixinhas") preloadLazy.caixinhas();
+    if (next === "ano") preloadLazy.ano();
+    setView(next);
+    window.scrollTo({ top: 0, behavior: appearance.reduceMotion ? "auto" : "smooth" });
+  };
+  const startTour = () => {
+    setFocusMode(false);
+    setTourStep(0);
+    goView(TOUR_STEPS[0]!.view);
+  };
+  const closeTour = (finished = false) => {
+    writeLocalJson(phase2Key("tour-visto"), true);
+    setTourStep(null);
+    if (finished) showNotice("Tour concluído. Você pode rever nas ações rápidas.");
+  };
+  const goTourStep = (step: number) => {
+    const target = TOUR_STEPS[step];
+    if (!target) return;
+    setTourStep(step);
+    goView(target.view);
+  };
+  useEffect(() => {
+    document.querySelectorAll("[data-tour-active]").forEach((el) =>
+      el.removeAttribute("data-tour-active"));
+    if (tourStep === null) return;
+    const targetName = TOUR_STEPS[tourStep]?.target;
+    const timer = window.setTimeout(() => {
+      const el = document.querySelector(`[data-tour="${targetName}"]`);
+      if (el instanceof HTMLElement) {
+        el.dataset.tourActive = "true";
+        el.scrollIntoView({
+          block: "center",
+          behavior: appearance.reduceMotion ? "auto" : "smooth",
+        });
+      }
+    }, 180);
+    return () => {
+      window.clearTimeout(timer);
+      document.querySelectorAll("[data-tour-active]").forEach((el) =>
+        el.removeAttribute("data-tour-active"));
+    };
+  }, [tourStep, view, data, appearance.reduceMotion]);
+  useEffect(() => {
+    if (!user || !data || isAdminView) return;
+    if (readLocalJson<boolean>(phase2Key("tour-visto"), false) === true) return;
+    const timer = window.setTimeout(() => {
+      if (!formOpen && !actionsOpen && !commandOpen) startTour();
+    }, 900);
+    return () => window.clearTimeout(timer);
+    // Só na primeira entrada depois da fase 2; fechar grava "visto".
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id, Boolean(data)]);
+
+  const rescheduleTx = async (tx: Tx, date: string) => {
+    if (readOnly) { requireLogin(); return; }
+    if (!date || date === tx.date) return;
+    try {
+      await api.updateTransaction({
+        token, id: tx.id, type: tx.type, amountCents: tx.amountCents, date,
+        categoryId: tx.categoryId, description: tx.description,
+        recurring: tx.recurring, status: tx.status,
+        paymentMethod: tx.paymentMethod, cardLabel: tx.cardLabel,
+        caixinhaId: tx.caixinhaId, sourceCaixinhaId: tx.sourceCaixinhaId,
+        sourceCaixinhaCents: tx.sourceCaixinhaCents, tripId: tx.tripId,
+      });
+      invalidate();
+      queryClient.invalidateQueries({ queryKey: ["caixinhas"] });
+      const targetMonth = date.slice(0, 7);
+      if (targetMonth !== month) changeMonth(targetMonth);
+      showNotice(`“${tx.description || tx.categoryName}” remarcado para ${dateLabel(date)}.`);
+    } catch (e) {
+      showNotice(e instanceof Error ? e.message : "Não foi possível remarcar.");
+    }
+  };
+
+  const selectedTx = filteredTx.filter((tx) => selectedIds.includes(tx.id));
+  const toggleSelected = (id: number) => setSelectedIds((ids) =>
+    ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]);
+  const bulkCategories = data && selectedTx.length > 0
+    && selectedTx.every((tx) => tx.type === selectedTx[0]!.type)
+    ? data.categories.filter((c) => c.type === selectedTx[0]!.type)
+    : [];
+  const runBulk = async (kind: "pago" | "pendente" | "categoria" | "excluir") => {
+    if (readOnly) { requireLogin(); return; }
+    if (selectedTx.length === 0 || bulkBusy) return;
+    if (kind === "categoria" && bulkCategoryId === 0) {
+      showNotice("Escolha a nova categoria dos selecionados.");
+      return;
+    }
+    setBulkBusy(true);
+    try {
+      if (kind === "excluir") {
+        const r = await api.deleteTransactionsBulk({
+          token, ids: selectedTx.map((tx) => tx.id),
+        });
+        showNotice(`${r.deleted} lançamento${r.deleted === 1 ? "" : "s"} excluído${r.deleted === 1 ? "" : "s"}.`);
+      } else if (kind === "categoria") {
+        for (const tx of selectedTx) {
+          await api.updateTransaction({
+            token, id: tx.id, type: tx.type, amountCents: tx.amountCents,
+            date: tx.date, categoryId: bulkCategoryId,
+            description: tx.description, recurring: tx.recurring,
+            status: tx.status, paymentMethod: tx.paymentMethod,
+            cardLabel: tx.cardLabel, caixinhaId: tx.caixinhaId,
+            sourceCaixinhaId: tx.sourceCaixinhaId,
+            sourceCaixinhaCents: tx.sourceCaixinhaCents, tripId: tx.tripId,
+          });
+        }
+        showNotice(`Categoria de ${selectedTx.length} lançamento${selectedTx.length === 1 ? "" : "s"} atualizada.`);
+      } else {
+        for (const tx of selectedTx) {
+          if (tx.status !== kind) {
+            await api.setTransactionStatus({ token, id: tx.id, status: kind });
+          }
+        }
+        showNotice(kind === "pago"
+          ? `${selectedTx.length} lançamento${selectedTx.length === 1 ? "" : "s"} baixado${selectedTx.length === 1 ? "" : "s"}.`
+          : `${selectedTx.length} lançamento${selectedTx.length === 1 ? "" : "s"} voltou para pendente.`);
+      }
+      setSelectedIds([]);
+      setBulkCategoryId(0);
+      setBulkConfirmDelete(false);
+      invalidate();
+      queryClient.invalidateQueries({ queryKey: ["caixinhas"] });
+    } catch (e) {
+      showNotice(e instanceof Error ? e.message : "Não foi possível concluir a ação em massa.");
+      invalidate();
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+  const applySavedFilter = (filter: SavedFilter) => {
+    setSearch(filter.search);
+    setTypeFilter(filter.type);
+    setStatusFilter(filter.status);
+    setCategoryFilter(filter.categoryId);
+    setSort(filter.sort);
+    setGroupMode(filter.group);
+    setSelectedIds([]);
+    resetHistory();
+    goView("lancamentos");
+    showNotice(`Filtro “${filter.name}” aplicado.`);
+  };
+  const saveCurrentFilter = () => {
+    const name = filterName.trim().slice(0, 48);
+    if (!name) { showNotice("Dê um nome ao filtro antes de salvar."); return; }
+    const filter: SavedFilter = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      name, search, type: typeFilter, status: statusFilter,
+      categoryId: categoryFilter, sort, group: groupMode,
+    };
+    const next = [filter, ...savedFilters.filter((f) =>
+      normalizeSearch(f.name) !== normalizeSearch(name))].slice(0, 24);
+    setSavedFilters(next);
+    writeLocalJson(phase2Key("filtros"), next);
+    setFilterName("");
+    showNotice(`Filtro “${name}” salvo neste aparelho.`);
+  };
+  const removeSavedFilter = (id: string) => {
+    const next = savedFilters.filter((f) => f.id !== id);
+    setSavedFilters(next);
+    writeLocalJson(phase2Key("filtros"), next);
+  };
+
+  const quickActions: QuickAction[] = [
+    { id: "novo", title: "Novo lançamento", hint: "Despesa ou receita completa", Icon: Plus, run: openAdd },
+    { id: "pix", title: "Pix", hint: "Já abre com Pix e pergunta a caixinha", Icon: Zap, run: openPix },
+    { id: "rapido", title: "Lançamento por texto", hint: "“mercado 230 pix” e o painel preenche", Icon: Sparkles, run: openQuick },
+    { id: "fatura", title: "Pagar fatura", hint: "Vai ao resumo, onde ficam os cartões", Icon: CreditCard,
+      run: () => { goView("resumo"); showNotice("Escolha o cartão e toque em Pagar fatura."); } },
+    { id: "dividir", title: "Dividir conta", hint: "Com outra pessoa pelo @", Icon: Users,
+      run: () => { if (!user) requireLogin(); else setFeatureOpen("split"); } },
+    { id: "importar", title: "Importar", hint: "Foto, extrato, planilha ou arquivo", Icon: Upload,
+      run: () => { if (!user) requireLogin(); else setFeatureOpen("genericImport"); } },
+    { id: "simular", title: "Simular economia", hint: "Guardar por mês, com juros", Icon: TrendingUp,
+      run: () => { if (!user) requireLogin(); else setFeatureOpen("simulator"); } },
+    { id: "extrato", title: "Extrato", hint: "Filtros salvos, grupos e ações em massa", Icon: Receipt, run: () => goView("lancamentos") },
+    { id: "foco", title: focusMode ? "Sair do modo foco" : "Modo foco", hint: "Saldo, vencimento e meta principal", Icon: Focus,
+      run: () => saveFocusMode(!focusMode) },
+    { id: "personalizar", title: "Personalizar painel", hint: "Arrastar, esconder e reordenar blocos", Icon: LayoutGrid,
+      run: () => { setFocusMode(false); setCustomizing(true); if (view !== "painel" && view !== "resumo") goView("painel"); } },
+    { id: "tour", title: "Ver o tour", hint: "Passeio guiado pelas telas principais", Icon: Play, run: startTour },
+    { id: "aparencia", title: "Tema e acessibilidade", hint: "Claro, escuro, texto, contraste e movimento", Icon: Accessibility,
+      run: () => setAppearanceOpen(true) },
+  ];
+
+  const commandItems: CommandItem[] = [
+    ...quickActions.map((action) => ({
+      id: `acao-${action.id}`, group: "Ação", title: action.title,
+      hint: action.hint, keywords: action.id, run: action.run,
+    })),
+    { id: "tela-painel", group: "Tela", title: "Painel do mês", hint: "Saldo, alertas e calendário", keywords: "inicio home", run: () => goView("painel") },
+    { id: "tela-lancamentos", group: "Tela", title: "Lançamentos / extrato", hint: "Buscar, filtrar, agrupar e selecionar", keywords: "extrato historico", run: () => goView("lancamentos") },
+    { id: "tela-resumo", group: "Tela", title: "Resumo", hint: "Patrimônio, faturas e gráficos", keywords: "graficos fatura cartao", run: () => goView("resumo") },
+    { id: "tela-caixinhas", group: "Tela", title: "Caixinhas", hint: "Reservas, rendimento e metas", keywords: "guardado investimento reserva", run: () => goView("caixinhas") },
+    { id: "tela-ano", group: "Tela", title: "Ano em revista", hint: "Fechamento do ano mês a mês", keywords: "anual retrospectiva", run: () => goView("ano") },
+    { id: "tela-conta", group: "Tela", title: "Configurações da conta", hint: "Senha, 2FA, sessões, passkey e perfil", keywords: "seguranca senha perfil", run: () => { if (!user) requireLogin(); else setAccountOpen(true); } },
+    { id: "tela-plano", group: "Tela", title: "Meu plano", hint: "Planos, cupom e licença", keywords: "assinatura cupom licenca", run: () => { if (!user) requireLogin(); else setPlanOpen(true); } },
+    ...(data?.transactions ?? []).map((tx) => ({
+      id: `tx-${tx.id}`, group: "Lançamento",
+      title: tx.description || tx.categoryName,
+      hint: `${dateLabel(tx.date)} · ${tx.categoryName} · ${fmtSigned(tx)}${tx.paymentMethod ? ` · ${paymentLabel(tx)}` : ""}`,
+      keywords: `${tx.categoryName} ${paymentLabel(tx)} ${tx.status}`,
+      run: () => openEdit(tx),
+    })),
+    ...(data?.upcoming ?? []).filter((tx) =>
+      !(data?.transactions ?? []).some((t) => t.id === tx.id)).map((tx) => ({
+      id: `tx-${tx.id}`, group: "A vencer",
+      title: tx.description || tx.categoryName,
+      hint: `${dateLabel(tx.date)} · ${dueLabel(tx.date)} · ${fmtSigned(tx)}`,
+      keywords: `${tx.categoryName} ${paymentLabel(tx)} pendente`,
+      run: () => openEdit(tx),
+    })),
+    ...(data?.categories ?? []).map((cat) => ({
+      id: `cat-${cat.id}`, group: "Categoria", title: cat.name,
+      hint: cat.type === "receita" ? "Receitas desta categoria" : "Despesas desta categoria",
+      keywords: cat.type,
+      run: () => { setCategoryFilter(cat.id); resetHistory(); goView("lancamentos"); },
+    })),
+    ...(data?.cardInvoices ?? []).map((card) => ({
+      id: `card-${card.id}`, group: "Cartão", title: `Fatura ${card.name}`,
+      hint: `${fmt(card.approxPayableCents)} a pagar · vence ${dateLabel(card.payableDueDate)}`,
+      keywords: "cartao credito fatura pagar",
+      run: () => goView("resumo"),
+    })),
+    ...caixinhaSummaries.map((box) => ({
+      id: `box-${box.id}`, group: "Caixinha", title: box.name,
+      hint: `${fmt(box.netCents)} guardados${box.goalCents ? ` · meta ${fmt(box.goalCents)}` : ""}`,
+      keywords: "caixinha reserva guardado meta",
+      run: () => goView("caixinhas"),
+    })),
+    ...savedFilters.map((filter) => ({
+      id: `filter-${filter.id}`, group: "Filtro salvo", title: filter.name,
+      hint: "Aplicar no extrato", keywords: filter.search,
+      run: () => applySavedFilter(filter),
+    })),
+  ];
+
+  const onboardingSteps: OnboardingStep[] = data ? [
+    { id: "primeiro", title: "Lançar a primeira movimentação",
+      hint: "Salário, mercado, Pix — leva segundos",
+      done: data.totalCount > 0, run: openAdd },
+    { id: "cartao", title: "Cadastrar um cartão",
+      hint: "Fechamento, vencimento e fatura acompanhados",
+      done: data.cardInvoices.length > 0, run: () => goView("resumo") },
+    { id: "caixinha", title: "Criar uma caixinha",
+      hint: "Reserva separada, com rendimento e meta",
+      done: caixinhaSummaries.length > 0, run: () => goView("caixinhas") },
+    { id: "orcamento", title: "Definir um orçamento",
+      hint: "Meta mensal numa categoria de despesa",
+      done: data.categories.some((c) => c.budgetCents !== null),
+      run: () => goView("lancamentos") },
+    { id: "tour", title: "Fazer o tour guiado",
+      hint: "Conhecer busca, calendário, extrato e foco",
+      done: readLocalJson<boolean>(phase2Key("tour-visto"), false) === true,
+      run: startTour },
+  ] : [];
+  const showOnboarding = Boolean(user && data && phase2Caixinhas.isSuccess && !onboardingHidden
+    && onboardingSteps.some((s) => !s.done));
+
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
-      
+      <a href="#conteudo-principal" className="skip-link">Pular para o conteúdo</a>
       {isAdminView ? (
         <AdminHeader section={adminSection} sub={adminSub} onSection={goAdmin}
           onExit={() => setView("painel")} userName={user?.name}
@@ -1017,7 +2003,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
               </button>
             )}
           </div>
-          <div className="flex w-full items-center gap-2 sm:ml-auto sm:w-auto">
+          <div className="flex w-full flex-wrap items-center gap-2 sm:ml-auto sm:w-auto">
             {!user && (
               <button type="button" onClick={requireLogin}
                 className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-full border border-[var(--brand)] bg-[var(--brand-soft)] px-4 py-2 text-sm font-extrabold sm:flex-none">
@@ -1037,6 +2023,18 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
                 <span className="min-[480px]:hidden">Admin</span>
               </button>
             )}
+            <button type="button" data-tour="busca-global"
+              onClick={() => setCommandOpen(true)} aria-haspopup="dialog"
+              aria-label="Buscar no Meryw (Ctrl+K)" title="Buscar no Meryw (Ctrl+K)"
+              className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--brand)]">
+              <Search size={17} aria-hidden />
+            </button>
+            <button type="button" data-tour="acoes-rapidas"
+              onClick={() => setQuickActionsOpen(true)} aria-haspopup="dialog"
+              aria-label="Ações rápidas" title="Ações rápidas (Ctrl+Shift+A)"
+              className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--brand)]">
+              <Zap size={17} aria-hidden />
+            </button>
             <PrivacyEyeButton />
             <button type="button" onClick={() => setActionsOpen(true)} aria-haspopup="dialog"
               className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-bold hover:border-[var(--brand)] sm:flex-none">
@@ -1051,7 +2049,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
       </header>
       )}
 
-      <main className={`mx-auto w-full max-w-[88rem] px-3 pt-5 sm:px-6 sm:pb-12 ${isAdminView ? "pb-[calc(env(safe-area-inset-bottom)+2rem)]" : "pb-[calc(env(safe-area-inset-bottom)+7.5rem)]"}`}>
+      <main id="conteudo-principal" tabIndex={-1} className={`mx-auto w-full max-w-[88rem] px-3 pt-5 sm:px-6 sm:pb-12 ${isAdminView ? "pb-[calc(env(safe-area-inset-bottom)+2rem)]" : "pb-[calc(env(safe-area-inset-bottom)+7.5rem)]"}`}>
         {/* Página pública profissional para quem chega sem login.
             Os gastos públicos opt-in continuam logo abaixo, no
             painel somente leitura de sempre — nada muda para quem
@@ -1087,7 +2085,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
         )}
         {/* Abas principais: painel do mês e caixinhas guardadas no banco. */}
         {!isAdminView && (
-        <nav aria-label="Seções do painel" className="mb-5 hidden w-max max-w-full gap-0 overflow-x-auto rounded-full border border-[var(--border)] bg-[var(--surface)] p-1 text-sm font-bold sm:flex">
+        <nav data-tour="abas" aria-label="Seções do painel" className="mb-5 hidden w-max max-w-full gap-0 overflow-x-auto rounded-full border border-[var(--border)] bg-[var(--surface)] p-1 text-sm font-bold sm:flex">
           {([
             ["painel", Wallet, "Painel"],
             ["lancamentos", Receipt, "Lançamentos"],
@@ -1129,31 +2127,73 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
 
         {(view === "painel" || view === "lancamentos" || view === "resumo") && data && (
           <>
-            {view === "painel" && (
+            {view === "painel" && (focusMode ? (
+              <FocusMode data={data} caixinhas={caixinhaSummaries} month={month}
+                onExit={() => saveFocusMode(false)} onAdd={openAdd}
+                onOpenCalendar={() => saveFocusMode(false)} />
+            ) : (
               <>
-                <SummaryHero data={data} month={month} onAdd={openAdd} readOnly={readOnly} />
-                <AlertsStrip data={data} />
-                <FinancialCalendar data={data} month={month}
-                  onEdit={openEdit} onDelete={openDelete} onToggle={toggleTx} />
+                {showOnboarding && (
+                  <div className="mb-4">
+                    <OnboardingCard steps={onboardingSteps}
+                      onDismiss={() => {
+                        setOnboardingHidden(true);
+                        writeLocalJson(phase2Key("onboarding-escondido"), true);
+                      }} />
+                  </div>
+                )}
+                <DashboardToolbar editing={customizing}
+                  onToggle={() => setCustomizing((v) => !v)}
+                  onReset={() => savePanelLayout(normalizeLayout(null, PANEL_BLOCKS))}
+                  focusMode={focusMode} onFocus={() => saveFocusMode(true)} />
+                <DashboardBlocks editing={customizing} layout={panelLayout}
+                  onLayout={savePanelLayout}
+                  blocks={[
+                    { key: "hero", label: "Resumo do mês", node: (
+                      <div data-tour="hero">
+                        <SummaryHero data={data} month={month} onAdd={openAdd} readOnly={readOnly} />
+                      </div>) },
+                    { key: "alertas", label: "Alertas", node: <AlertsStrip data={data} /> },
+                    { key: "calendario", label: "Calendário", node: (
+                      <FinancialCalendar data={data} month={month}
+                        onEdit={openEdit} onDelete={openDelete} onToggle={toggleTx}
+                        onReschedule={rescheduleTx}
+                        onMonthChange={changeMonth} readOnly={readOnly} />) },
+                  ]} />
               </>
-            )}
+            ))}
             {view === "resumo" && (
-              <>
-                <InsightsStrip data={data} month={month} />
-                <div className="mt-4 grid min-w-0 items-stretch gap-4 sm:gap-6 md:grid-cols-2 xl:grid-cols-3">
-                  <MonthSummaryCard data={data} month={month} />
-                  <PatrimonyCard data={data} />
-                  <CardsCard data={data} onChanged={invalidate} showNotice={showNotice} />
-                </div>
-                <div className="mt-4 sm:mt-6">
-                  <OpenInstallmentsCard data={data} />
-                </div>
-              </>
+              <div data-tour="resumo">
+                <DashboardToolbar editing={customizing}
+                  onToggle={() => setCustomizing((v) => !v)}
+                  onReset={() => saveResumoLayout(normalizeLayout(null, RESUMO_BLOCKS))} />
+                <DashboardBlocks editing={customizing} layout={resumoLayout}
+                  onLayout={saveResumoLayout}
+                  blocks={[
+                    { key: "indicadores", label: "Indicadores", node: <InsightsStrip data={data} month={month} /> },
+                    { key: "cartoes-resumo", label: "Resumo, patrimônio e faturas", node: (
+                      <div className="grid min-w-0 items-stretch gap-4 sm:gap-6 md:grid-cols-2 xl:grid-cols-3">
+                        <MonthSummaryCard data={data} month={month} />
+                        <PatrimonyCard data={data} />
+                        <CardsCard data={data} onChanged={invalidate} showNotice={showNotice} />
+                      </div>) },
+                    { key: "parcelamentos", label: "Parcelamentos abertos", node: <OpenInstallmentsCard data={data} /> },
+                    { key: "graficos", label: "Gráficos do resumo", node: (
+                      <div className="grid min-w-0 items-stretch gap-4 sm:gap-6 md:grid-cols-2 lg:grid-cols-3">
+                        <CategoryChart data={data} onPickCategory={(id) => { setCategoryFilter(id); resetHistory(); setView("lancamentos"); }} />
+                        <EvolutionChart data={data} month={month} onPickMonth={changeMonth} />
+                        <YearView data={data} month={month} onPickMonth={changeMonth} />
+                      </div>) },
+                    { key: "pagamentos", label: "Formas de pagamento", node: <PaymentMethodCard data={data} month={month} /> },
+                    { key: "categorias", label: "Categorias", node: (
+                      <CategoriesPanel categories={data.categories} onChanged={invalidate} showNotice={showNotice} />) },
+                  ]} />
+              </div>
             )}
 
             {view === "lancamentos" && (
             <div className="grid min-w-0 items-start gap-4 sm:gap-6 lg:grid-cols-12">
-              <section className="card-list min-w-0 p-3.5 sm:p-5 lg:col-span-7" aria-label="Lançamentos do mês">
+              <section data-tour="extrato" className="card-list min-w-0 p-3.5 sm:p-5 lg:col-span-7" aria-label="Lançamentos do mês">
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="text-lg font-black tracking-tight">Lançamentos</h2>
                   <span className="num text-xs text-[var(--dim)]">
@@ -1211,6 +2251,150 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
                   )}
                 </div>
 
+
+                <div className="mt-3 rounded-2xl border border-[var(--border)] bg-[var(--bg)] p-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[var(--dim)]">
+                      <Bookmark size={13} aria-hidden /> Agrupar e filtros salvos
+                    </span>
+                    <Dropdown ariaLabel="Agrupar lançamentos" value={groupMode}
+                      onChange={(v) => setGroupMode(v as GroupMode)}
+                      wrapperClassName="flex-1 min-[480px]:flex-none"
+                      className="min-h-11 w-full rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-bold text-[var(--text)] outline-none"
+                      options={[
+                        { value: "data", label: "Agrupar por data" },
+                        { value: "categoria", label: "Agrupar por categoria" },
+                        { value: "pagamento", label: "Agrupar por forma de pagamento" },
+                        { value: "tipo", label: "Agrupar por receita/despesa" },
+                        { value: "situacao", label: "Agrupar por pago/pendente" },
+                      ]} />
+                  </div>
+                  {savedFilters.length > 0 && (
+                    <ul className="mt-2 flex flex-wrap gap-1.5" aria-label="Filtros salvos">
+                      {savedFilters.map((filter) => (
+                        <li key={filter.id} className="inline-flex overflow-hidden rounded-full border border-[var(--border)] bg-[var(--surface)]">
+                          <button type="button" onClick={() => applySavedFilter(filter)}
+                            className="min-h-11 px-3 py-2 text-xs font-extrabold hover:text-[var(--brand)]">
+                            {filter.name}
+                          </button>
+                          <button type="button" onClick={() => removeSavedFilter(filter.id)}
+                            aria-label={`Apagar filtro salvo ${filter.name}`}
+                            className="grid min-h-11 w-9 place-items-center text-[var(--dim)] hover:text-[var(--expense)]">
+                            <X size={13} />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <form className="mt-2 flex flex-wrap gap-2"
+                    onSubmit={(e) => { e.preventDefault(); saveCurrentFilter(); }}>
+                    <label className="min-w-[12rem] flex-1">
+                      <span className="sr-only">Nome do filtro atual</span>
+                      <input value={filterName} maxLength={48}
+                        onChange={(e) => setFilterName(e.target.value)}
+                        placeholder="Nome para salvar este filtro — ex.: Mercado no Pix"
+                        className="min-h-11 w-full rounded-full border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-sm font-semibold outline-none focus:border-[var(--brand)]" />
+                    </label>
+                    <button type="submit"
+                      className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-[var(--brand)] px-4 py-2 text-xs font-extrabold text-[var(--brand)]">
+                      <Bookmark size={13} aria-hidden /> Salvar filtro
+                    </button>
+                  </form>
+                  <p className="mt-1.5 text-[11px] font-semibold text-[var(--dim)]">
+                    Filtros salvos ficam só neste aparelho, separados por conta.
+                  </p>
+                </div>
+
+                {!readOnly && filteredTx.length > 0 && (
+                  <div className="mt-3 rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] p-3"
+                    aria-label="Ações em massa">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-xs font-extrabold" aria-live="polite">
+                        {selectedTx.length === 0
+                          ? "Selecione lançamentos para agir em massa"
+                          : `${selectedTx.length} selecionado${selectedTx.length === 1 ? "" : "s"} · ${fmt(selectedTx.reduce((sum, tx) => sum + (tx.type === "receita" ? tx.amountCents : -tx.amountCents), 0))} líquido`}
+                      </p>
+                      <span className="ml-auto flex flex-wrap gap-1.5">
+                        <button type="button"
+                          onClick={() => setSelectedIds(visibleTx.map((tx) => tx.id))}
+                          className="min-h-11 rounded-full bg-[var(--surface)] px-3 py-2 text-xs font-extrabold">
+                          Selecionar visíveis
+                        </button>
+                        {selectedIds.length > 0 && (
+                          <button type="button" onClick={() => { setSelectedIds([]); setBulkConfirmDelete(false); }}
+                            className="min-h-11 rounded-full bg-[var(--surface)] px-3 py-2 text-xs font-extrabold">
+                            Limpar seleção
+                          </button>
+                        )}
+                      </span>
+                    </div>
+                    {selectedTx.length > 0 && (
+                      <>
+                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                          <button type="button" disabled={bulkBusy}
+                            onClick={() => void runBulk("pago")}
+                            className="min-h-11 rounded-full bg-[var(--income)] px-4 py-2 text-xs font-extrabold text-[var(--on-income)] disabled:opacity-50">
+                            Marcar baixados
+                          </button>
+                          <button type="button" disabled={bulkBusy}
+                            onClick={() => void runBulk("pendente")}
+                            className="min-h-11 rounded-full bg-[var(--amber)] px-4 py-2 text-xs font-extrabold text-[var(--on-amber)] disabled:opacity-50">
+                            Voltar a pendente
+                          </button>
+                          {bulkCategories.length > 0 ? (
+                            <>
+                              <Dropdown ariaLabel="Nova categoria dos selecionados"
+                                value={bulkCategoryId}
+                                onChange={(v) => setBulkCategoryId(Number(v))}
+                                wrapperClassName="flex-1 min-[480px]:flex-none"
+                                className="min-h-11 w-full rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-bold text-[var(--text)] outline-none"
+                                options={[{ value: "0", label: "Nova categoria…" },
+                                  ...bulkCategories.map((c) => ({ value: String(c.id), label: c.name }))]} />
+                              <button type="button" disabled={bulkBusy || bulkCategoryId === 0}
+                                onClick={() => void runBulk("categoria")}
+                                className="min-h-11 rounded-full border border-[var(--brand)] px-4 py-2 text-xs font-extrabold text-[var(--brand)] disabled:opacity-50">
+                                Trocar categoria
+                              </button>
+                            </>
+                          ) : (
+                            <span className="text-xs font-semibold text-[var(--dim)]">
+                              Para trocar categoria, selecione só receitas ou só despesas.
+                            </span>
+                          )}
+                          {!bulkConfirmDelete ? (
+                            <button type="button" disabled={bulkBusy}
+                              onClick={() => setBulkConfirmDelete(true)}
+                              className="min-h-11 rounded-full border border-[var(--expense)] px-4 py-2 text-xs font-extrabold text-[var(--expense)] disabled:opacity-50">
+                              Excluir selecionados
+                            </button>
+                          ) : (
+                            <span className="inline-flex flex-wrap items-center gap-2 rounded-full bg-[var(--surface)] px-3 py-1.5">
+                              <span className="text-xs font-extrabold text-[var(--expense)]">
+                                Excluir {selectedTx.length} sem volta?
+                              </span>
+                              <button type="button" disabled={bulkBusy}
+                                onClick={() => void runBulk("excluir")}
+                                className="min-h-11 rounded-full bg-[var(--expense)] px-3 py-2 text-xs font-extrabold text-[var(--on-expense)] disabled:opacity-50">
+                                {bulkBusy ? "Excluindo…" : "Excluir"}
+                              </button>
+                              <button type="button" disabled={bulkBusy}
+                                onClick={() => setBulkConfirmDelete(false)}
+                                className="min-h-11 rounded-full px-3 py-2 text-xs font-extrabold">
+                                Cancelar
+                              </button>
+                            </span>
+                          )}
+                        </div>
+                        {bulkBusy && (
+                          <p role="status" className="mt-2 text-xs font-bold text-[var(--dim)]">
+                            Aplicando nos selecionados…
+                          </p>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+
                 {data.transactions.length === 0 ? (
                   <EmptyMonth month={month} totalCount={data.totalCount} onAdd={openAdd} readOnly={readOnly} />
                 ) : filteredTx.length === 0 ? (
@@ -1224,22 +2408,24 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
                     <div ref={historyScrollRef} tabIndex={0}
                       aria-label={`Histórico de lançamentos, mostrando ${visibleTx.length} de ${filteredTx.length}`}
                       className="history-scroll mt-4 max-h-[30rem] overflow-y-auto overscroll-contain pr-1 sm:max-h-[34rem] lg:max-h-[37rem]">
-                      {sort !== "data" ? (
-                        <TxList flat items={visibleTx} showDate onEdit={openEdit} onDelete={openDelete}
-                          onToggle={toggleTx} />
-                      ) : (
-                        <div className="space-y-4 pb-1">
-                          {grouped.map(([date, items]) => (
-                            <div key={date}>
-                              <p className="num sticky top-0 z-10 bg-[var(--surface)] py-1.5 text-xs font-semibold uppercase tracking-wide text-[var(--dim)]">
-                                {dateLabel(date)}
-                              </p>
-                              <TxList flat items={items} onEdit={openEdit} onDelete={openDelete}
-                                onToggle={toggleTx} />
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                      <div className="space-y-4 pb-1">
+                        {grouped.map((group) => (
+                          <div key={group.key}>
+                            <p className="sticky top-0 z-10 flex flex-wrap items-baseline gap-x-2 bg-[var(--surface)] py-1.5 text-xs font-semibold uppercase tracking-wide text-[var(--dim)]">
+                              <span className="num">{groupMode === "data" ? dateLabel(group.key) : group.key}</span>
+                              <span className="num normal-case tracking-normal">
+                                {group.items.length} lançamento{group.items.length === 1 ? "" : "s"}
+                                {group.incomeCents > 0 && <> · entrou {fmt(group.incomeCents)}</>}
+                                {group.expenseCents > 0 && <> · saiu {fmt(group.expenseCents)}</>}
+                              </span>
+                            </p>
+                            <TxList flat items={group.items} showDate={groupMode !== "data"}
+                              onEdit={openEdit} onDelete={openDelete} onToggle={toggleTx}
+                              selectedIds={readOnly ? undefined : selectedIds}
+                              onSelect={readOnly ? undefined : toggleSelected} />
+                          </div>
+                        ))}
+                      </div>
                     </div>
 
                     <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[var(--border)] pt-3">
@@ -1292,21 +2478,6 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
             </div>
             )}
 
-            {view === "resumo" && (
-              <>
-                <div className="mt-6 grid min-w-0 items-stretch gap-4 sm:gap-6 md:grid-cols-2 lg:grid-cols-3">
-                  <CategoryChart data={data} onPickCategory={(id) => { setCategoryFilter(id); resetHistory(); setView("lancamentos"); }} />
-                  <EvolutionChart data={data} month={month} onPickMonth={changeMonth} />
-                  <YearView data={data} month={month} onPickMonth={changeMonth} />
-                </div>
-                <div className="mt-6">
-                  <PaymentMethodCard data={data} month={month} />
-                </div>
-                <div className="mt-6">
-                  <CategoriesPanel categories={data.categories} onChanged={invalidate} showNotice={showNotice} />
-                </div>
-              </>
-            )}
           </>
         )}
         </div>
@@ -1352,6 +2523,21 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
         <p role="status" className={`fixed ${isAdminView ? "bottom-[calc(env(safe-area-inset-bottom)+1.5rem)]" : "bottom-[calc(env(safe-area-inset-bottom)+6.5rem)]"} left-1/2 z-50 w-max max-w-[92vw] -translate-x-1/2 rounded-2xl bg-[var(--text)] px-4 py-2.5 text-center text-sm font-semibold text-[var(--bg)] shadow-lg sm:bottom-6`}>
           {notice}
         </p>
+      )}
+
+      {commandOpen && (
+        <CommandPalette items={commandItems} onClose={() => setCommandOpen(false)} />
+      )}
+      {quickActionsOpen && (
+        <QuickActionsModal actions={quickActions} onClose={() => setQuickActionsOpen(false)} />
+      )}
+      {appearanceOpen && (
+        <AppearanceModal prefs={appearance} onChange={setAppearance}
+          onClose={() => setAppearanceOpen(false)} />
+      )}
+      {tourStep !== null && (
+        <TourModal step={tourStep} onStep={goTourStep}
+          onClose={() => closeTour(false)} onFinish={() => closeTour(true)} />
       )}
 
       {formOpen && data && (
@@ -1405,6 +2591,13 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
           onAccount={() => { setActionsOpen(false); setAccountOpen(true); }}
           onLogout={() => { setActionsOpen(false); logout(); }}
           onFeature={(f) => { setActionsOpen(false); if (!user) { requireLogin(); return; } setFeatureOpen(f); }}
+          onCommand={() => { setActionsOpen(false); setCommandOpen(true); }}
+          onQuickActions={() => { setActionsOpen(false); setQuickActionsOpen(true); }}
+          onTour={() => { setActionsOpen(false); startTour(); }}
+          onAppearance={() => { setActionsOpen(false); setAppearanceOpen(true); }}
+          onFocus={() => { setActionsOpen(false); saveFocusMode(!focusMode); }}
+          focusMode={focusMode}
+          onCustomize={() => { setActionsOpen(false); setFocusMode(false); setCustomizing(true); if (view !== "painel" && view !== "resumo") goView("painel"); }}
         />
       )}
       {quickOpen && data && (
@@ -1670,11 +2863,26 @@ function PatrimonyCard({ data }: { data: Dashboard }) {
 /* Calendário financeiro do mês: grade com entrou (verde-azulado),
    saiu (laranja), fechamento de fatura (roxo) e vencimento (âmbar).
    Clicar num dia lista os lançamentos dele abaixo da grade. */
-function FinancialCalendar({ data, month, onEdit, onDelete, onToggle }: {
+function FinancialCalendar({ data, month, onEdit, onDelete, onToggle, onReschedule, onMonthChange, readOnly = false }: {
   data: Dashboard; month: string;
   onEdit: (tx: Tx) => void; onDelete: (tx: Tx) => void; onToggle: (tx: Tx) => void;
+  onReschedule: (tx: Tx, date: string) => void | Promise<void>;
+  onMonthChange: (month: string) => void;
+  readOnly?: boolean;
 }) {
   const [selected, setSelected] = useState<string | null>(null);
+  const [mode, setMode] = useState<"mes" | "semana">("mes");
+  const [anchor, setAnchor] = useState(() =>
+    currentMonth() === month ? todayStr() : `${month}-01`);
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const [rescheduleId, setRescheduleId] = useState(0);
+  const [rescheduleDate, setRescheduleDate] = useState("");
+  useEffect(() => {
+    if (anchor.slice(0, 7) !== month) {
+      setAnchor(month === currentMonth() ? todayStr() : `${month}-01`);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [month]);
   const cal = data.calendar;
   const [y = 1970, m = 1] = month.split("-").map(Number);
   const firstWeekday = new Date(y, m - 1, 1).getDay();
@@ -1693,10 +2901,32 @@ function FinancialCalendar({ data, month, onEdit, onDelete, onToggle }: {
   const selectedTx = selected
     ? data.transactions.filter((t) => t.date === selected) : [];
   const selectedEvents = selected ? (eventsByDate.get(selected) ?? []) : [];
+  const visibleDays = mode === "mes" ? cal.days : weekDateKeys(anchor).map((date) =>
+    cal.days.find((d) => d.date === date) ?? {
+      date, incomeCents: 0, expenseCents: 0,
+      pendingIncomeCents: 0, pendingExpenseCents: 0, count: 0,
+    });
+  const moveWeek = (days: number) => {
+    const next = shiftDateKey(anchor, days);
+    setAnchor(next);
+    setSelected(next);
+    if (next.slice(0, 7) !== month) onMonthChange(next.slice(0, 7));
+  };
+  const pickDay = (date: string) => {
+    setAnchor(date);
+    setSelected(selected === date ? null : date);
+    if (date.slice(0, 7) !== month) onMonthChange(date.slice(0, 7));
+  };
+  const dropTx = (date: string, rawId: string) => {
+    const tx = data.transactions.find((t) => t.id === Number(rawId))
+      ?? data.upcoming.find((t) => t.id === Number(rawId));
+    setDropTarget(null);
+    if (tx && !readOnly) void onReschedule(tx, date);
+  };
   const tag = "block truncate rounded-md px-1 py-0.5 text-[9px] font-extrabold leading-tight sm:text-[10px]";
   return (
-    <section aria-label={`Calendário financeiro de ${monthLabel(month)}`}
-      className="card mt-4 min-w-0 p-3.5 sm:p-5">
+    <section data-tour="calendario" aria-label={`Calendário financeiro de ${monthLabel(month)}`}
+      className="card min-w-0 p-3.5 sm:p-5">
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="inline-flex min-w-0 items-center gap-2 text-base font-black tracking-tight">
           <CalendarRange size={17} className="text-[var(--brand)]" />
@@ -1710,15 +2940,51 @@ function FinancialCalendar({ data, month, onEdit, onDelete, onToggle }: {
           <li><span aria-hidden className="mr-1 text-[var(--amber)]">●</span>vencimento</li>
         </ul>
       </div>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <div className="seg flex rounded-full border border-[var(--border)] bg-[var(--surface)] p-0.5 text-xs font-bold" role="group" aria-label="Visão do calendário">
+          {([["mes", "Mês"], ["semana", "Semana"]] as const).map(([value, label]) => (
+            <button key={value} type="button" aria-pressed={mode === value}
+              onClick={() => setMode(value)}
+              className={`inline-flex min-h-11 items-center gap-1.5 rounded-full px-3.5 py-2 ${mode === value ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--dim)]"}`}>
+              <CalendarDays size={14} aria-hidden /> {label}
+            </button>
+          ))}
+        </div>
+        {mode === "semana" && (
+          <>
+            <button type="button" onClick={() => moveWeek(-7)} aria-label="Semana anterior"
+              className="grid h-11 w-11 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface)]">
+              <ChevronLeft size={17} />
+            </button>
+            <p className="num text-xs font-extrabold text-[var(--dim)]" aria-live="polite">
+              {dateLabel(weekDateKeys(anchor)[0]!)} — {dateLabel(weekDateKeys(anchor)[6]!)}
+            </p>
+            <button type="button" onClick={() => moveWeek(7)} aria-label="Próxima semana"
+              className="grid h-11 w-11 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface)]">
+              <ChevronRight size={17} />
+            </button>
+            <button type="button"
+              onClick={() => { const t = todayStr(); setAnchor(t); setSelected(t); if (t.slice(0, 7) !== month) onMonthChange(t.slice(0, 7)); }}
+              className="min-h-11 rounded-full border border-[var(--brand)] px-3.5 py-2 text-xs font-extrabold text-[var(--brand)]">
+              Hoje
+            </button>
+          </>
+        )}
+        {!readOnly && (
+          <p className="ml-auto text-[11px] font-semibold text-[var(--dim)]">
+            Arraste um lançamento para outro dia para remarcar.
+          </p>
+        )}
+      </div>
       <div className="mt-3 grid grid-cols-7 gap-1 sm:gap-1.5" role="grid"
-        aria-label="Dias do mês">
+        aria-label={mode === "mes" ? "Dias do mês" : "Dias da semana"}>
         {["dom", "seg", "ter", "qua", "qui", "sex", "sáb"].map((d) => (
           <p key={d} className="pb-1 text-center text-[11px] font-extrabold text-[var(--dim)]">{d}</p>
         ))}
-        {Array.from({ length: firstWeekday }, (_, i) => (
+        {mode === "mes" && Array.from({ length: firstWeekday }, (_, i) => (
           <span key={`vazio-${i}`} aria-hidden />
         ))}
-        {cal.days.map((day) => {
+        {visibleDays.map((day) => {
           const dayNum = Number(day.date.slice(8, 10));
           const events = eventsByDate.get(day.date) ?? [];
           const isToday = day.date === today;
@@ -1738,14 +3004,22 @@ function FinancialCalendar({ data, month, onEdit, onDelete, onToggle }: {
           const heatColor = day.incomeCents >= day.expenseCents ? "var(--income)" : "var(--expense)";
           return (
             <button key={day.date} type="button"
-              onClick={() => setSelected(isSelected ? null : day.date)}
+              onClick={() => pickDay(day.date)}
+              onDragOver={!readOnly ? (e) => { e.preventDefault(); setDropTarget(day.date); } : undefined}
+              onDragLeave={!readOnly ? () => setDropTarget((t) => (t === day.date ? null : t)) : undefined}
+              onDrop={!readOnly ? (e) => {
+                e.preventDefault();
+                dropTx(day.date, e.dataTransfer.getData("application/x-meryw-tx")
+                  || e.dataTransfer.getData("text/plain"));
+              } : undefined}
+              data-drop-target={dropTarget === day.date || undefined}
               aria-pressed={isSelected} aria-label={labelParts}
               style={isSelected ? undefined : {
                 background: heat > 0
                   ? `color-mix(in srgb, ${heatColor} ${heat}%, var(--surface-alt))`
                   : "var(--surface-alt)",
               }}
-              className={`min-h-[3.6rem] min-w-0 rounded-xl border p-1 text-left align-top transition-colors sm:min-h-[4.6rem] sm:p-1.5 ${
+              className={`calendar-drop min-h-[3.6rem] min-w-0 rounded-xl border p-1 text-left align-top transition-colors ${mode === "semana" ? "sm:min-h-[8rem]" : "sm:min-h-[4.6rem]"} sm:p-1.5 ${day.date.slice(0, 7) !== month ? "opacity-55" : ""} ${
                 isSelected
                   ? "border-[var(--brand)] bg-[var(--brand-soft)]"
                   : "border-[var(--border)] hover:border-[var(--brand)]"
@@ -1778,6 +3052,21 @@ function FinancialCalendar({ data, month, onEdit, onDelete, onToggle }: {
                     {e.amountCents > 0 ? ` ≈ ${fmtShort(e.amountCents)}` : ""}
                   </span>
                 ))}
+                {mode === "semana" && data.transactions
+                  .filter((tx) => tx.date === day.date).slice(0, 4).map((tx) => (
+                    <span key={tx.id}
+                      draggable={!readOnly || undefined}
+                      onDragStart={!readOnly ? (e) => {
+                        e.stopPropagation();
+                        e.dataTransfer.setData("application/x-meryw-tx", String(tx.id));
+                        e.dataTransfer.setData("text/plain", String(tx.id));
+                        e.dataTransfer.effectAllowed = "move";
+                      } : undefined}
+                      title={!readOnly ? "Arraste para outro dia para remarcar" : undefined}
+                      className={`${tag} bg-[var(--surface)] text-[var(--text)] ${!readOnly ? "cursor-grab active:cursor-grabbing" : ""}`}>
+                      {tx.type === "receita" ? "+" : "−"} {tx.description || tx.categoryName}
+                    </span>
+                  ))}
               </span>
             </button>
           );
@@ -1797,7 +3086,41 @@ function FinancialCalendar({ data, month, onEdit, onDelete, onToggle }: {
             ))}
           </p>
           {selectedTx.length > 0 ? (
-            <TxList flat items={selectedTx} onEdit={onEdit} onDelete={onDelete} onToggle={onToggle} />
+            <>
+              <TxList flat items={selectedTx} onEdit={onEdit} onDelete={onDelete}
+                onToggle={onToggle} draggable={!readOnly} />
+              {!readOnly && (
+                <form className="mt-3 flex flex-wrap items-end gap-2 rounded-2xl bg-[var(--surface-alt)] p-3"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const tx = selectedTx.find((t) => t.id === rescheduleId) ?? selectedTx[0];
+                    if (tx && rescheduleDate) void onReschedule(tx, rescheduleDate);
+                  }}>
+                  <label className="min-w-[12rem] flex-1 text-xs font-extrabold text-[var(--dim)]">
+                    Remarcar lançamento
+                    <Dropdown ariaLabel="Lançamento para remarcar"
+                      value={rescheduleId || selectedTx[0]!.id}
+                      onChange={(v) => setRescheduleId(Number(v))}
+                      className="mt-1 min-h-11 w-full rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm font-bold text-[var(--text)] outline-none"
+                      options={selectedTx.map((tx) => ({
+                        value: String(tx.id),
+                        label: `${tx.description || tx.categoryName} · ${fmtSigned(tx)}`,
+                      }))} />
+                  </label>
+                  <label className="text-xs font-extrabold text-[var(--dim)]">
+                    Nova data
+                    <input type="date" required value={rescheduleDate}
+                      onChange={(e) => setRescheduleDate(e.target.value)}
+                      aria-label="Nova data do lançamento"
+                      className="num mt-1 block min-h-11 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-sm font-bold text-[var(--text)] outline-none focus:border-[var(--brand)]" />
+                  </label>
+                  <button type="submit"
+                    className="min-h-11 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-extrabold text-[var(--on-accent)]">
+                    Remarcar
+                  </button>
+                </form>
+              )}
+            </>
           ) : (
             <p className="mt-2 text-sm text-[var(--dim)]">Nenhum lançamento neste dia.</p>
           )}
@@ -1805,7 +3128,7 @@ function FinancialCalendar({ data, month, onEdit, onDelete, onToggle }: {
       )}
       {!selected && (
         <p className="mt-3 text-[11px] font-semibold text-[var(--dim)]">
-          Toque num dia para ver os lançamentos dele.
+          Toque num dia para ver os lançamentos dele. Na semana, arraste um lançamento para remarcar.
         </p>
       )}
     </section>
@@ -2556,16 +3879,26 @@ function TxBadges({ tx }: { tx: Tx }) {
   );
 }
 
-function TxList({ items, showDate = false, flat = false, onEdit, onDelete, onToggle }: {
+function TxList({ items, showDate = false, flat = false, onEdit, onDelete, onToggle, selectedIds, onSelect, draggable = false }: {
   items: Tx[]; showDate?: boolean; flat?: boolean;
   onEdit: (tx: Tx) => void; onDelete: (tx: Tx) => void; onToggle: (tx: Tx) => void;
+  selectedIds?: number[]; onSelect?: (id: number) => void;
+  draggable?: boolean;
 }) {
   return (
     <ul className={`${flat
       ? "rounded-[var(--radius)] border border-[var(--border)]"
       : "card mt-4"} divide-y divide-[var(--border)] overflow-hidden`}>
       {items.map((tx) => (
-        <li key={tx.id} className={`grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2.5 gap-y-1 px-3 py-3 min-[560px]:grid-cols-[auto_minmax(0,1fr)_auto] sm:grid-cols-[auto_auto_minmax(0,1fr)_auto] sm:gap-x-3 sm:px-4 ${tx.status === "pendente" ? "opacity-90" : ""}`}>
+        <li key={tx.id}
+          draggable={draggable || undefined}
+          onDragStart={draggable ? (e) => {
+            e.dataTransfer.setData("application/x-meryw-tx", String(tx.id));
+            e.dataTransfer.setData("text/plain", String(tx.id));
+            e.dataTransfer.effectAllowed = "move";
+          } : undefined}
+          title={draggable ? "Arraste para outro dia para remarcar" : undefined}
+          className={`grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2.5 gap-y-1 px-3 py-3 min-[560px]:grid-cols-[auto_minmax(0,1fr)_auto] sm:grid-cols-[auto_auto_minmax(0,1fr)_auto] sm:gap-x-3 sm:px-4 ${tx.status === "pendente" ? "opacity-90" : ""} ${selectedIds?.includes(tx.id) ? "bg-[var(--brand-soft)]" : ""} ${draggable ? "cursor-grab active:cursor-grabbing" : ""}`}>
           <button type="button" onClick={() => onToggle(tx)}
             aria-label={tx.status === "pago"
               ? `Marcar ${tx.description || tx.categoryName} como pendente`
@@ -2581,6 +3914,15 @@ function TxList({ items, showDate = false, flat = false, onEdit, onDelete, onTog
           <span className="hidden h-2.5 w-2.5 shrink-0 rounded-full sm:block" style={{ background: tx.categoryColor }} aria-hidden />
           <div className="min-w-0 flex-1">
             <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-bold leading-snug">
+              {onSelect && (
+                <label className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-[11px] font-extrabold text-[var(--dim)]">
+                  <input type="checkbox" checked={selectedIds?.includes(tx.id) ?? false}
+                    onChange={() => onSelect(tx.id)}
+                    aria-label={`Selecionar ${tx.description || tx.categoryName}`}
+                    className="h-4 w-4 accent-[var(--accent)]" />
+                  selecionar
+                </label>
+              )}
               <span className="break-words">{tx.description || tx.categoryName}</span>
               <TxBadges tx={tx} />
             </p>
@@ -3547,7 +4889,7 @@ function AppUpdateItem({ itemClass, hintClass }: { itemClass: string; hintClass:
   );
 }
 
-function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onImport, onStatement, onBulkDelete, onExport, onAdmin, onTickets, onPlan, onProfile, onAccount, onNews, onAchievements, onLogout, onFeature }: {
+function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onImport, onStatement, onBulkDelete, onExport, onAdmin, onTickets, onPlan, onProfile, onAccount, onNews, onAchievements, onLogout, onFeature, onCommand, onQuickActions, onTour, onAppearance, onFocus, focusMode, onCustomize }: {
   user: AuthUser; view: string; onClose: () => void;
   onNavigate: (v: "resumo" | "ano") => void;
   onQuick: () => void; onReport: () => void;
@@ -3556,6 +4898,9 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
   onProfile: () => void; onAccount: () => void;
   onNews: () => void; onAchievements: () => void; onLogout: () => void;
   onFeature: (f: "split" | "subscriptions" | "simulator" | "trips" | "genericImport" | "insights") => void;
+  onCommand: () => void; onQuickActions: () => void; onTour: () => void;
+  onAppearance: () => void; onFocus: () => void; focusMode: boolean;
+  onCustomize: () => void;
 }) {
   const item = "flex h-full min-h-12 w-full items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-left text-sm font-extrabold hover:border-[var(--brand)]";
   const hint = "block text-xs font-semibold text-[var(--dim)]";
@@ -3623,6 +4968,34 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
           <button type="button" onClick={onBulkDelete} className={`${item} hover:border-[var(--expense)] hover:text-[var(--expense)]`}>
             <Trash2 size={18} className="shrink-0 text-[var(--expense)]" />
             <span>Excluir em massa<span className={hint}>Filtrar e apagar vários lançamentos de uma vez, com prévia</span></span>
+          </button>
+        </div>
+
+        <div className="grid gap-2 sm:grid-cols-2">
+          <p className={`${group} sm:col-span-2`}>Seu painel, do seu jeito</p>
+          <button type="button" onClick={onCommand} className={item}>
+            <Command size={18} className="shrink-0 text-[var(--brand)]" />
+            <span>Buscar no Meryw<span className={hint}>Lançamento, caixinha, cartão, tela ou ação · Ctrl+K</span></span>
+          </button>
+          <button type="button" onClick={onQuickActions} className={item}>
+            <Zap size={18} className="shrink-0 text-[var(--brand)]" />
+            <span>Ações rápidas<span className={hint}>Pix, fatura, dividir, importar e simular num toque</span></span>
+          </button>
+          <button type="button" onClick={onCustomize} className={item}>
+            <LayoutGrid size={18} className="shrink-0 text-[var(--brand)]" />
+            <span>Personalizar painel<span className={hint}>Arrastar, esconder e reordenar os blocos</span></span>
+          </button>
+          <button type="button" onClick={onFocus} className={item} aria-pressed={focusMode}>
+            <Focus size={18} className="shrink-0 text-[var(--brand)]" />
+            <span>{focusMode ? "Sair do modo foco" : "Modo foco"}<span className={hint}>Só saldo, próximo vencimento e meta principal</span></span>
+          </button>
+          <button type="button" onClick={onAppearance} className={item}>
+            <Accessibility size={18} className="shrink-0 text-[var(--brand)]" />
+            <span>Tema e acessibilidade<span className={hint}>Claro, escuro, texto maior, contraste e menos animação</span></span>
+          </button>
+          <button type="button" onClick={onTour} className={item}>
+            <Play size={18} className="shrink-0 text-[var(--brand)]" />
+            <span>Ver o tour<span className={hint}>Passeio guiado pelas telas principais, pulável</span></span>
           </button>
         </div>
 
@@ -4786,6 +6159,9 @@ function AuthScreen({ isFirstSetup, canRegister, onAuthed, maintenance = false, 
         <section className="card mt-4 p-5">
           <AuthForm isFirstSetup={isFirstSetup} canRegister={canRegister} onAuthed={onAuthed} />
         </section>
+        <div className="mt-4 text-center">
+          <AppearanceButton />
+        </div>
         <LegalFooter className="mt-6" />
       </main>
     </div>
@@ -4803,6 +6179,9 @@ function LoginModal({ canRegister, onAuthed, onClose }: {
         onAuthed={onAuthed}
         intro="Entre para ver e lançar. Sem login, ninguém vê seus dados — gastos públicos só aparecem se a pessoa optar por isso na conta dela."
       />
+      <div className="mt-4 border-t border-[var(--border)] pt-4 text-center">
+        <AppearanceButton />
+      </div>
     </Modal>
   );
 }
