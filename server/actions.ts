@@ -4264,7 +4264,7 @@ async function deleteUserCascade(target: UserRow) {
     stmt(`DELETE FROM duo_challenge_entries WHERE user_id = ?
           OR challenge_id IN (SELECT id FROM duo_challenges
                               WHERE creator_id = ? OR partner_id = ?)`, [id, id, id]),
-    stmt("DELETE FROM duo_challenges WHERE creator_id = ? OR partner_id = ?", [id]),
+    stmt("DELETE FROM duo_challenges WHERE creator_id = ? OR partner_id = ?", [id, id]),
     stmt("UPDATE subscription_payments SET recorded_by = NULL WHERE recorded_by = ?"),
     stmt("DELETE FROM follows WHERE follower_id = ? OR followed_id = ?", [id, id]),
     stmt("DELETE FROM reports WHERE reporter_id = ? OR reported_user_id = ?", [id, id]),
@@ -4317,7 +4317,7 @@ async function deleteUserCascade(target: UserRow) {
     stmt(`DELETE FROM shared_goal_contributions WHERE user_id = ?
             OR goal_id IN (SELECT id FROM shared_goals
                            WHERE creator_id = ? OR partner_id = ?)`, [id, id, id]),
-    stmt("DELETE FROM shared_goals WHERE creator_id = ? OR partner_id = ?", [id]),
+    stmt("DELETE FROM shared_goals WHERE creator_id = ? OR partner_id = ?", [id, id]),
     stmt("DELETE FROM oauth_states WHERE admin_user_id = ?"),
     stmt("DELETE FROM users WHERE id = ?"),
   ];
