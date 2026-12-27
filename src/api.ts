@@ -31,7 +31,7 @@ export type EntitlementKey =
   | "desafio_dois" | "capsula_tempo" | "modo_salario" | "dia_perfeito"
   | "horas_vida" | "arvore_patrimonio"
   | "orcamentos" | "metas" | "calendario" | "parcelamentos" | "perfil_publico"
-  | "central_financeira";
+  | "central_financeira" | "organizacao";
 
 /** Item do catálogo de recursos (rótulo/descrição vindos do servidor). */
 export type EntitlementCatalogItem = {
@@ -219,6 +219,86 @@ export type TripOut = {
   txCount: number;
 };
 
+
+
+/** Organização avançada (fase 4). */
+export type Phase4Category = { id: number; name: string; type: TxType; color: string };
+export type Phase4Out = {
+  locked: boolean; today: string;
+  categories: Phase4Category[];
+  trash: { id: number; label: string; amountCents: number;
+    deletedAt: string; expiresAt: string; daysLeft: number }[];
+  templates: { id: number; name: string; type: TxType;
+    amountCents: number | null; categoryId: number; categoryName: string;
+    description: string; paymentMethod: string | null;
+    cardLabel: string | null; status: string }[];
+  rules: { id: number; pattern: string; categoryId: number;
+    categoryName: string; type: string; priority: number; active: boolean }[];
+  attachments: { id: number; transactionId: number | null; filename: string;
+    contentType: string; byteSize: number; createdAt: string;
+    txDescription: string | null; txDate: string | null }[];
+  attachmentBytes: number;
+  reminders: { id: number; title: string; dueDate: string; kind: string;
+    note: string | null; repeatKind: string; done: boolean; daysLeft: number }[];
+  smartReminders: { id: string; title: string; detail: string;
+    dueDate: string; daysLeft: number }[];
+  family: {
+    id: number; ownerId: number; name: string; kind: string;
+    myRole: string; myStatus: string;
+    members: { id: number; userId: number; role: string; status: string;
+      name: string; username: string | null; isMe: boolean }[];
+    entries: { id: number; createdBy: number; authorName: string;
+      type: string; amountCents: number; description: string;
+      categoryName: string | null; date: string; isMine: boolean }[];
+    totals: { incomeCents: number; expenseCents: number; balanceCents: number };
+  }[];
+  groups: {
+    id: number; ownerId: number; name: string; isOwner: boolean;
+    members: { id: number; userId: number | null; name: string;
+      balanceCents: number }[];
+    expenses: { id: number; paidByMemberId: number; paidByName: string;
+      description: string; amountCents: number; date: string }[];
+    settlements: { id: number; fromMemberId: number; toMemberId: number;
+      fromName: string; toName: string; amountCents: number; date: string }[];
+    suggestions: { fromMemberId: number; toMemberId: number;
+      fromName: string; toName: string; amountCents: number }[];
+    totalCents: number;
+  }[];
+  sharedGoals: {
+    id: number; creatorId: number; partnerId: number; title: string;
+    targetCents: number; deadline: string | null; status: string;
+    otherName: string; otherUsername: string | null; role: string;
+    contributions: { id: number; userId: number; authorName: string;
+      amountCents: number; note: string | null; date: string;
+      isMine: boolean }[];
+    myCents: number; otherCents: number; totalCents: number;
+    progressPercent: number; done: boolean;
+  }[];
+  activity: { action: string; label: string; detail: string | null;
+    createdAt: string }[];
+  passkeyCount: number;
+  recentTx: { id: number; label: string }[];
+  updates: readonly { date: string; title: string;
+    items: readonly string[] }[];
+  help: readonly { id: string; screen: string; title: string; body: string }[];
+};
+export type PublicStatusOut = {
+  ok: boolean; checkedAt: string; latencyMs: number; maintenance: boolean;
+  services: { id: string; label: string; status: string }[];
+};
+export type Phase4ExportOut = {
+  period: string; month: string; year: number; ownerName: string;
+  generatedAt: string;
+  summary: { incomeCents: number; expenseCents: number; netCents: number;
+    count: number; pendingCents: number };
+  categories: { name: string; totalCents: number }[];
+  months: { month: string; incomeCents: number; expenseCents: number;
+    netCents: number }[];
+  rows: { date: string; type: TxType; categoryName: string;
+    description: string; amountCents: number; status: string;
+    paymentMethod: string | null; cardLabel: string | null;
+    installmentCurrent: number | null; installmentTotal: number | null }[];
+};
 
 /** Central financeira (fase 3): resumos, previsão, comparador, mapa,
     orçamento sugerido, metas com marcos e alertas proativos. Tudo é
@@ -1805,6 +1885,97 @@ export interface Actions {
     };
     result: { ok: boolean; id: number; planExpiresAt: string | null };
   };
+
+  publicStatus: { args: Record<string, never>; result: PublicStatusOut };
+  phase4Overview: { args: { token: string }; result: Phase4Out };
+  trashRestore: { args: { token: string; id: number };
+    result: { ok: boolean; id: number } };
+  trashDeleteForever: { args: { token: string; id?: number | null };
+    result: { ok: boolean } };
+  templateSave: { args: { token: string; id?: number | null; name: string;
+      type: TxType; amountCents?: number | null; categoryId: number;
+      description: string; paymentMethod?: PaymentMethod | null;
+      cardLabel?: string | null; status: TxStatus };
+    result: { ok: boolean; id: number } };
+  templateDelete: { args: { token: string; id: number };
+    result: { ok: boolean } };
+  templateApply: { args: { token: string; id: number;
+      amountCents?: number | null; date?: string;
+      sourceCaixinhaId?: number | null;
+      sourceCaixinhaCents?: number | null; sourceAnswered: boolean };
+    result: { ok: boolean; id: number } };
+  ruleSave: { args: { token: string; id?: number | null; pattern: string;
+      categoryId: number; priority: number; active: boolean };
+    result: { ok: boolean; id: number } };
+  ruleDelete: { args: { token: string; id: number };
+    result: { ok: boolean } };
+  ruleApplyExisting: { args: { token: string; id: number };
+    result: { ok: boolean; updated: number; totalMatched: number } };
+  attachmentUpload: { args: { token: string; filename: string;
+      base64: string; transactionId?: number | null };
+    result: { ok: boolean; id: number } };
+  attachmentDownload: { args: { token: string; id: number };
+    result: { filename: string; contentType: string; base64: string } };
+  attachmentDelete: { args: { token: string; id: number };
+    result: { ok: boolean } };
+  reminderSave: { args: { token: string; id?: number | null; title: string;
+      dueDate: string; kind: string; note?: string | null;
+      repeatKind: string };
+    result: { ok: boolean; id: number } };
+  reminderComplete: { args: { token: string; id: number };
+    result: { ok: boolean; nextDueDate: string | null } };
+  reminderDelete: { args: { token: string; id: number };
+    result: { ok: boolean } };
+  familyCreate: { args: { token: string; name: string; kind: string };
+    result: { ok: boolean; id: number } };
+  familyInvite: { args: { token: string; spaceId: number;
+      username: string; role: string }; result: { ok: boolean } };
+  familyRespond: { args: { token: string; spaceId: number; accept: boolean };
+    result: { ok: boolean; status: string } };
+  familySetRole: { args: { token: string; spaceId: number;
+      memberId: number; role: string }; result: { ok: boolean } };
+  familyRemoveMember: { args: { token: string; spaceId: number;
+      memberId: number }; result: { ok: boolean } };
+  familyDelete: { args: { token: string; spaceId: number };
+    result: { ok: boolean } };
+  familyEntryCreate: { args: { token: string; spaceId: number;
+      type: TxType; amountCents: number; description: string;
+      categoryName?: string | null; date?: string };
+    result: { ok: boolean; id: number } };
+  familyEntryDelete: { args: { token: string; spaceId: number;
+      entryId: number }; result: { ok: boolean } };
+  splitGroupCreate: { args: { token: string; name: string;
+      members: string[] }; result: { ok: boolean; id: number } };
+  splitGroupAddMember: { args: { token: string; groupId: number;
+      name: string }; result: { ok: boolean; id: number } };
+  splitGroupExpenseCreate: { args: { token: string; groupId: number;
+      paidByMemberId: number; description: string; amountCents: number;
+      date?: string; memberIds?: number[] };
+    result: { ok: boolean; id: number } };
+  splitGroupSettle: { args: { token: string; groupId: number;
+      fromMemberId: number; toMemberId: number; amountCents: number;
+      date?: string }; result: { ok: boolean; id: number } };
+  splitGroupDeleteExpense: { args: { token: string; groupId: number;
+      expenseId: number }; result: { ok: boolean } };
+  splitGroupDelete: { args: { token: string; groupId: number };
+    result: { ok: boolean } };
+  sharedGoalCreate: { args: { token: string; username: string;
+      title: string; targetCents: number; deadline?: string | null };
+    result: { ok: boolean; id: number; status: string } };
+  sharedGoalRespond: { args: { token: string; id: number; accept: boolean };
+    result: { ok: boolean; status: string } };
+  sharedGoalContribute: { args: { token: string; id: number;
+      amountCents: number; note?: string | null; date?: string };
+    result: { ok: boolean; id: number; totalCents: number; done: boolean } };
+  sharedGoalDeleteContribution: { args: { token: string;
+      contributionId: number }; result: { ok: boolean } };
+  sharedGoalCancel: { args: { token: string; id: number };
+    result: { ok: boolean } };
+  phase4Ask: { args: { token: string; question: string };
+    result: { answer: string;
+      facts: { label: string; value: string }[] } };
+  phase4Export: { args: { token: string; period: string; month?: string;
+      year?: number }; result: Phase4ExportOut };
   adminPaymentsList: {
     args: { token: string; userId?: number | null };
     result: { payments: SubscriptionPaymentOut[] };

@@ -135,6 +135,14 @@ const FEATURES = [
     text: "Orçamento da viagem separado do mês, metas com marcos de 25% a 100%, simuladores avançados e desafios a dois para guardar junto.",
   },
   {
+    icon: Users, title: "Família, grupos e objetivos a dois",
+    text: "Espaço de casal/família com permissões, grupo de divisão com acerto calculado e meta comum com contribuições separadas — sem misturar painéis pessoais.",
+  },
+  {
+    icon: Receipt, title: "Organização que perdoa erro",
+    text: "Lixeira de 30 dias, modelos de um toque, regras automáticas de categoria, comprovantes privados, lembretes e assistente que responde com os seus dados.",
+  },
+  {
     icon: EyeOff, title: "Privado por padrão",
     text: "Ninguém vê suas finanças sem login. Gastos públicos são uma escolha sua, conta por conta — e dá para mascarar os valores.",
   },
@@ -327,6 +335,70 @@ function PlansSection({ canRegister, onLogin }: {
   );
 }
 
+function StatusSection() {
+  const status = useQuery({
+    queryKey: ["public-status"],
+    queryFn: () => api.publicStatus({}),
+    staleTime: 30_000,
+  });
+  return (
+    <section id="status" aria-label="Status e novidades"
+      className="scroll-mt-28 py-10 sm:py-14">
+      <SectionHead eyebrow="Status e novidades"
+        title="Tudo funcionando, sem letra miúda"
+        text="O estado do serviço conferido na hora e as melhorias mais recentes do Meryw." />
+      <div className="mx-auto mt-10 grid max-w-4xl gap-4 md:grid-cols-2">
+        <article className="card p-5">
+          <h3 className="font-black">Status agora</h3>
+          {status.isPending && (
+            <p className="mt-2 text-sm font-semibold text-[var(--dim)]">
+              Conferindo…
+            </p>
+          )}
+          {status.isError && (
+            <p className="mt-2 text-sm font-semibold text-[var(--dim)]">
+              Não foi possível conferir agora.
+            </p>
+          )}
+          {status.data && (
+            <>
+              <ul className="mt-3 space-y-2 text-sm font-bold">
+                {status.data.services.map((service) => (
+                  <li key={service.id}
+                    className="flex items-center justify-between gap-2">
+                    <span>{service.label}</span>
+                    <span className={service.status === "operacional"
+                      ? "text-[var(--income)]" : "text-[var(--amber)]"}>
+                      {service.status === "operacional" ? "Operacional"
+                        : service.status === "manutencao"
+                          ? "Em manutenção" : "Indisponível"}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-3 text-xs font-semibold text-[var(--dim)]">
+                Checado em {new Date(status.data.checkedAt)
+                  .toLocaleString("pt-BR")}.
+              </p>
+            </>
+          )}
+        </article>
+        <article className="card p-5">
+          <h3 className="font-black">Novidades recentes</h3>
+          <ul className="mt-3 list-disc space-y-1.5 pl-5 text-sm font-semibold">
+            <li>Organização avançada: lixeira, modelos, regras,
+              comprovantes privados e lembretes.</li>
+            <li>Família/casal com permissões, grupos com acerto e
+              objetivos a dois.</li>
+            <li>Central financeira com previsão, comparador e alertas.</li>
+            <li>Ajuda dentro do painel e exportação premium.</li>
+          </ul>
+        </article>
+      </div>
+    </section>
+  );
+}
+
 export function PublicSite({
   siteName, siteDescription, canRegister, onLogin, embedded = false,
 }: PublicSiteProps) {
@@ -334,6 +406,7 @@ export function PublicSite({
     ["#recursos", "Recursos"],
     ["#planos", "Planos"],
     ["#seguranca", "Segurança"],
+    ["#status", "Status"],
     ["#perguntas", "Perguntas"],
     ...(embedded ? [["#gastos-publicos", "Gastos públicos"] as const] : []),
   ] as const;
@@ -485,6 +558,8 @@ export function PublicSite({
           .
         </p>
       </section>
+
+      <StatusSection />
 
       {/* Perguntas frequentes */}
       <section id="perguntas" aria-label="Perguntas frequentes" className="scroll-mt-28 py-10 sm:py-14">
