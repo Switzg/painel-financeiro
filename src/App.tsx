@@ -42,6 +42,7 @@ const TripsDialog = lazy(() => import("./Features").then((m) => ({ default: m.Tr
 const GenericImportDialog = lazy(() => import("./Features").then((m) => ({ default: m.ImportDialog })));
 const InsightsDialog = lazy(() => import("./Features").then((m) => ({ default: m.InsightsDialog })));
 const Phase3Dialog = lazy(() => import("./lazy/Phase3Dialog").then((m) => ({ default: m.Phase3Dialog })));
+const Phase4Dialog = lazy(() => import("./lazy/Phase4Dialog").then((m) => ({ default: m.Phase4Dialog })));
 const PublicSite = lazy(() => import("./PublicSite").then((m) => ({ default: m.PublicSite })));
 const preloadLazy = {
   caixinhas: () => { void import("./lazy/CaixinhasPage"); },
@@ -51,6 +52,7 @@ const preloadLazy = {
     void import("./lazy/DataDialogs");
     void import("./lazy/QuickEntryDialog");
     void import("./lazy/ReportDialog");
+    void import("./lazy/Phase4Dialog");
   },
 };
 
@@ -1370,7 +1372,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
   const [newsOpen, setNewsOpen] = useState(false);
   const [newsInitialId, setNewsInitialId] = useState<number | null>(null);
   const [achievementsOpen, setAchievementsOpen] = useState(false);
-  const [featureOpen, setFeatureOpen] = useState<null | "split" | "subscriptions" | "simulator" | "trips" | "genericImport" | "insights" | "central">(null);
+  const [featureOpen, setFeatureOpen] = useState<null | "split" | "subscriptions" | "simulator" | "trips" | "genericImport" | "insights" | "central" | "organizacao">(null);
   const [ticketsInitialId, setTicketsInitialId] = useState<number | null>(null);
   const [adminTicketId, setAdminTicketId] = useState<number | null>(null);
   const [notice, setNotice] = useState("");
@@ -1880,6 +1882,8 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
       run: () => { if (!user) requireLogin(); else setFeatureOpen("genericImport"); } },
     { id: "central", title: "Central financeira", hint: "Resumo, previsão, comparador, mapa, orçamento, metas e radar", Icon: Gauge,
       run: () => { if (!user) requireLogin(); else setFeatureOpen("central"); } },
+    { id: "organizacao", title: "Organização avançada", hint: "Lixeira, modelos, regras, comprovantes, lembretes, família, grupos e objetivos", Icon: Layers,
+      run: () => { if (!user) requireLogin(); else setFeatureOpen("organizacao"); } },
     { id: "simular", title: "Simuladores avançados", hint: "Guardar, compra parcelada, objetivo, dívida e impacto", Icon: TrendingUp,
       run: () => { if (!user) requireLogin(); else setFeatureOpen("simulator"); } },
     { id: "extrato", title: "Extrato", hint: "Filtros salvos, grupos e ações em massa", Icon: Receipt, run: () => goView("lancamentos") },
@@ -1901,6 +1905,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
     { id: "tela-lancamentos", group: "Tela", title: "Lançamentos / extrato", hint: "Buscar, filtrar, agrupar e selecionar", keywords: "extrato historico", run: () => goView("lancamentos") },
     { id: "tela-resumo", group: "Tela", title: "Resumo", hint: "Patrimônio, faturas e gráficos", keywords: "graficos fatura cartao", run: () => goView("resumo") },
     { id: "tela-central", group: "Tela", title: "Central financeira", hint: "Previsão, comparador, mapa, orçamento inteligente, metas, radar e alertas", keywords: "resumo semanal previsao saldo comparador mapa dinheiro orcamento inteligente metas marcos radar assinaturas alertas", run: () => { if (!user) requireLogin(); else setFeatureOpen("central"); } },
+    { id: "tela-organizacao", group: "Tela", title: "Organização avançada", hint: "Lixeira, modelos, regras, comprovantes, lembretes, família, grupos, objetivos, histórico, ajuda e status", keywords: "lixeira modelo regra comprovante lembrete familia casal grupo acerto objetivo historico assistente ajuda status novidades exportar", run: () => { if (!user) requireLogin(); else setFeatureOpen("organizacao"); } },
     { id: "tela-caixinhas", group: "Tela", title: "Caixinhas", hint: "Reservas, rendimento e metas", keywords: "guardado investimento reserva", run: () => goView("caixinhas") },
     { id: "tela-ano", group: "Tela", title: "Ano em revista", hint: "Fechamento do ano mês a mês", keywords: "anual retrospectiva", run: () => goView("ano") },
     { id: "tela-conta", group: "Tela", title: "Configurações da conta", hint: "Senha, 2FA, sessões, passkey e perfil", keywords: "seguranca senha perfil", run: () => { if (!user) requireLogin(); else setAccountOpen(true); } },
@@ -2655,6 +2660,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
           {featureOpen === "trips" && <TripsDialog token={token} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} />}
           {featureOpen === "insights" && <InsightsDialog token={token} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} />}
           {featureOpen === "central" && <Phase3Dialog token={token} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} onOpenSimulator={() => setFeatureOpen("simulator")} />}
+          {featureOpen === "organizacao" && <Phase4Dialog token={token} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} onOpenAccount={() => { setFeatureOpen(null); setAccountOpen(true); }} onOpenTickets={() => { setFeatureOpen(null); setTicketsOpen(true); }} />}
           {featureOpen === "genericImport" && <GenericImportDialog token={token} categories={data?.categories} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onImported={() => invalidate()} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} />}
         </Suspense>
       )}
@@ -4982,7 +4988,7 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
   onAdmin: () => void; onTickets: () => void; onPlan: () => void;
   onProfile: () => void; onAccount: () => void;
   onNews: () => void; onAchievements: () => void; onLogout: () => void;
-  onFeature: (f: "split" | "subscriptions" | "simulator" | "trips" | "genericImport" | "insights" | "central") => void;
+  onFeature: (f: "split" | "subscriptions" | "simulator" | "trips" | "genericImport" | "insights" | "central" | "organizacao") => void;
   onCommand: () => void; onQuickActions: () => void; onTour: () => void;
   onAppearance: () => void; onFocus: () => void; focusMode: boolean;
   onCustomize: () => void;
@@ -5033,6 +5039,10 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
           <button type="button" onClick={() => onFeature("central")} className={item}>
             <Gauge size={18} className="shrink-0 text-[var(--brand)]" />
             <span>Central financeira<span className={hint}>Resumo semanal/mensal, previsão de saldo, comparador, mapa do dinheiro, orçamento inteligente, metas com marcos, radar e alertas</span></span>
+          </button>
+          <button type="button" onClick={() => onFeature("organizacao")} className={item}>
+            <Layers size={18} className="shrink-0 text-[var(--brand)]" />
+            <span>Organização avançada<span className={hint}>Lixeira de 30 dias, modelos, regras automáticas, comprovantes privados, lembretes, família/casal, grupos com acerto, objetivos a dois, histórico, assistente, ajuda, status e exportação premium</span></span>
           </button>
           <button type="button" onClick={() => onFeature("subscriptions")} className={item}>
             <Repeat size={18} className="shrink-0 text-[var(--brand)]" />
@@ -6180,12 +6190,19 @@ function AuthForm({ isFirstSetup, canRegister, onAuthed, intro }: {
         {!challengeToken && mode === "login" && !isFirstSetup && (
           <div className="mt-4 space-y-3">
             {passkeySupported() && (
+              <>
               <button type="button" disabled={passkey.isPending}
                 onClick={() => { setError(""); passkey.mutate(); }}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-full border border-[var(--brand)] bg-[var(--brand-soft)] py-3.5 text-sm font-black text-[var(--brand)] disabled:opacity-60">
-                <Fingerprint size={16} />
+                className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-[var(--brand)] py-3.5 text-sm font-black text-white shadow-[0_14px_28px_-14px_rgb(11_35_64/0.8)] disabled:opacity-60">
+                <Fingerprint size={18} />
                 {passkey.isPending ? "Aguardando o aparelho…" : "Entrar com passkey (biometria)"}
               </button>
+              <p className="-mt-1 text-center text-xs font-semibold text-[var(--dim)]">
+                Jeito mais rápido e seguro: biometria ou PIN do
+                aparelho, sem digitar senha. Ainda não tem? Registre
+                em Configurações da conta depois de entrar.
+              </p>
+              </>
             )}
             <button type="button"
               onClick={() => { setMode("recover"); setError(""); setRecovered(false); }}
@@ -7884,6 +7901,7 @@ const ENTITLEMENT_LABELS: { key: EntitlementKey; label: string }[] = [
   { key: "parcelamentos", label: "Parcelamentos abertos" },
   { key: "perfil_publico", label: "Perfil público de membro" },
   { key: "central_financeira", label: "Central financeira" },
+  { key: "organizacao", label: "Organização avançada" },
 ];
 const emptyEntitlements = (): Record<EntitlementKey, boolean> =>
   Object.fromEntries(ENTITLEMENT_LABELS.map((e) => [e.key, false])) as Record<EntitlementKey, boolean>;
@@ -7894,7 +7912,7 @@ const defaultEntitlements = (priceCents: number): Record<EntitlementKey, boolean
     for (const k of ["dividir_conta", "simulador", "importar_extrato", "termometro",
       "cofre_quase", "vazamentos", "capsula_tempo", "modo_salario", "dia_perfeito",
       "horas_vida", "arvore_patrimonio", "orcamentos", "metas", "calendario",
-      "parcelamentos", "perfil_publico", "central_financeira"] as EntitlementKey[]) out[k] = true;
+      "parcelamentos", "perfil_publico", "central_financeira", "organizacao"] as EntitlementKey[]) out[k] = true;
     return out;
   }
   for (const e of ENTITLEMENT_LABELS) out[e.key] = true;
