@@ -14,6 +14,13 @@ import {
   restoreLatestFromOneDrive, runBackup, setBackupPassword,
   startOneDriveConnect,
 } from "./backup.js";
+import {
+  budgetSuggestions, forecastBalances, goalMilestones, moneyMap,
+  monthComparisonSide, phase3AddMonths, phase3ShiftDate, phase3ShiftMonth,
+  proactiveAlerts, summarizePeriod,
+  type Phase3Category, type Phase3GoalInput, type Phase3InvoiceInput,
+  type Phase3Tx,
+} from "./phase3.js";
 
 // Ações do Meryw (antes Painel Financeiro) (mesma semântica da versão original):
 // - primeira conta registrada vira admin e assume lançamentos sem dono;
@@ -2819,6 +2826,8 @@ const ENTITLEMENT_KEYS = [
   "horas_vida", "arvore_patrimonio",
   // Recursos reais que faltavam no catálogo.
   "orcamentos", "metas", "calendario", "parcelamentos", "perfil_publico",
+  // Fase 3 das 45 melhorias: central financeira.
+  "central_financeira",
 ] as const;
 type EntitlementKey = (typeof ENTITLEMENT_KEYS)[number];
 type Entitlements = Record<EntitlementKey, boolean>;
@@ -2829,8 +2838,8 @@ const ENTITLEMENT_CATALOG: { key: EntitlementKey; label: string; description: st
   { key: "faturas", label: "Faturas de cartão", description: "Cadastrar cartões e acompanhar fechamento e vencimento da fatura." },
   { key: "gastos_publicos", label: "Gastos públicos", description: "Deixar seu painel público na página inicial, por sua escolha." },
   { key: "dividir_conta", label: "Dividir conta", description: "Dividir uma conta com outra pessoa pelo @, com aceite dela." },
-  { key: "assinaturas", label: "Assinaturas detectadas", description: "Detectar cobranças recorrentes e somar quanto elas custam por mês." },
-  { key: "simulador", label: "Simulador (trava de tela)", description: "Simular compras, parcelas e investimentos antes de decidir. O cálculo acontece no aparelho: é uma trava de tela do aplicativo, não uma trava no servidor." },
+  { key: "assinaturas", label: "Radar de assinaturas", description: "Recorrências, aumento de preço, próximas cobranças, total anual e ajuda para cancelar ou lembrar." },
+  { key: "simulador", label: "Simuladores avançados (trava de tela)", description: "Guardar/investir, compra parcelada, objetivo, quitar dívida e impacto no orçamento antes de decidir. O cálculo acontece no aparelho: é uma trava de tela do aplicativo, não uma trava no servidor." },
   { key: "viagem", label: "Modo viagem", description: "Orçamento da viagem com os gastos vinculados e o que resta." },
   { key: "importar_foto", label: "Importar por foto (trava de tela)", description: "Fotografar um comprovante/extrato e revisar os lançamentos lidos no aparelho. A leitura (OCR) acontece no aparelho e a foto não é enviada: é uma trava de tela do aplicativo, não uma trava no servidor." },
   { key: "importar_extrato", label: "Importar extrato", description: "Importar fatura/extrato em arquivo com conciliação dos lançamentos." },
@@ -2849,6 +2858,7 @@ const ENTITLEMENT_CATALOG: { key: EntitlementKey; label: string; description: st
   { key: "calendario", label: "Calendário financeiro", description: "Vencimentos e lançamentos organizados no calendário do mês." },
   { key: "parcelamentos", label: "Parcelamentos abertos", description: "Compras parceladas em andamento, restante e próxima parcela." },
   { key: "perfil_publico", label: "Perfil público de membro", description: "Aparecer na busca de membros com nome, @ e bio (sem finanças)." },
+  { key: "central_financeira", label: "Central financeira", description: "Resumo semanal/mensal, previsão de saldo 30/60/90, comparador de meses, mapa do dinheiro, orçamento inteligente, metas com marcos e alertas proativos." },
 ];
 const entitlementLabel = (key: EntitlementKey): string =>
   ENTITLEMENT_CATALOG.find((c) => c.key === key)?.label ?? key;
@@ -2864,6 +2874,7 @@ function defaultEntitlementsForPrice(priceCents: number): Entitlements {
     out.horas_vida = true; out.arvore_patrimonio = true;
     out.orcamentos = true; out.metas = true; out.calendario = true;
     out.parcelamentos = true; out.perfil_publico = true;
+    out.central_financeira = true;
     return out;
   }
   for (const k of ENTITLEMENT_KEYS) out[k] = true;
@@ -3490,6 +3501,133 @@ const medianOf = (values: number[]): number => {
     ? (sorted[mid] ?? 0)
     : Math.round(((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2);
 };
+
+/** Radar de assinaturas: mesma detecção da tela própria e da central.
+    Analisa despesas pagas dos últimos 13 meses, agrupa pela descrição
+    normalizada e enriquece com última cobrança, valor anterior,
+    variação de preço, total anual e próximas datas estimadas. */
+async function detectSubscriptions(userId: number, today: string) {
+  const since = addMonthsToDate(today, -13);
+  const [rows, dismissed] = await Promise.all([
+    query(
+      `SELECT t.date, t.amount_cents, t.description,
+              c.name AS category_name
+       FROM transactions t
+       JOIN categories c ON c.id = t.category_id
+       WHERE t.user_id = ? AND t.type = 'despesa' AND t.status = 'pago'
+         AND t.date >= ? AND t.date <= ?
+         AND (t.installment_total IS NULL OR t.installment_total <= 1)
+       ORDER BY t.date ASC, t.id ASC`,
+      [userId, since, today],
+      (r) => ({
+        date: String(r.date), amountCents: num(r.amount_cents),
+        description: String(r.description ?? ""),
+        categoryName: String(r.category_name ?? "Outros"),
+      }),
+      LARGE_QUERY_TIMEOUT_MS,
+    ),
+    query(
+      "SELECT merchant_key FROM subscription_dismissals WHERE user_id = ?",
+      [userId], (r) => String(r.merchant_key),
+    ),
+  ]);
+  const dismissedSet = new Set(dismissed);
+  type Group = {
+    key: string;
+    entries: { date: string; amountCents: number }[];
+    names: Map<string, number>;
+    categories: Map<string, number>;
+    subscriptionMonths: Set<string>;
+  };
+  const groups = new Map<string, Group>();
+  for (const r of rows) {
+    const key = merchantKey(r.description);
+    if (!key || dismissedSet.has(key)) continue;
+    const g: Group = groups.get(key) ?? {
+      key, entries: [], names: new Map(),
+      categories: new Map(), subscriptionMonths: new Set(),
+    };
+    g.entries.push({ date: r.date, amountCents: r.amountCents });
+    const name = r.description.trim();
+    if (name) g.names.set(name, (g.names.get(name) ?? 0) + 1);
+    g.categories.set(r.categoryName, (g.categories.get(r.categoryName) ?? 0) + 1);
+    if (normalizeText(r.categoryName) === "assinaturas") {
+      g.subscriptionMonths.add(r.date.slice(0, 7));
+    }
+    groups.set(key, g);
+  }
+  const mostCommon = (m: Map<string, number>): string =>
+    [...m.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
+  const subscriptions = [];
+  for (const g of groups.values()) {
+    const dates = g.entries.map((e) => e.date);
+    const amounts = g.entries.map((e) => e.amountCents);
+    const months = new Set(dates.map((d) => d.slice(0, 7)));
+    const uniqueDates = [...new Set(dates)].sort();
+    const intervals: number[] = [];
+    for (let i = 1; i < uniqueDates.length; i++) {
+      intervals.push(diffDaysKey(uniqueDates[i - 1] ?? "", uniqueDates[i] ?? ""));
+    }
+    const medianInterval = intervals.length ? medianOf(intervals) : 0;
+    const monthly = dates.length >= 3 && months.size >= 3
+      && medianInterval >= 25 && medianInterval <= 35;
+    const byCategory = g.subscriptionMonths.size >= 2;
+    if (!monthly && !byCategory) continue;
+    const amountCents = medianOf(amounts);
+    const minAmountCents = Math.min(...amounts);
+    const maxAmountCents = Math.max(...amounts);
+    const lastDate = uniqueDates[uniqueDates.length - 1] ?? today;
+    const latestAmountCents = [...g.entries]
+      .filter((e) => e.date === lastDate)
+      .reduce((sum, e) => sum + e.amountCents, 0);
+    const previousEntries = g.entries.filter((e) => e.date < lastDate);
+    const previousDate = previousEntries.map((e) => e.date).sort().at(-1);
+    const previousAmountCents = previousDate
+      ? previousEntries.filter((e) => e.date === previousDate)
+          .reduce((sum, e) => sum + e.amountCents, 0)
+      : null;
+    const changeCents = previousAmountCents === null
+      ? null : latestAmountCents - previousAmountCents;
+    const changePct = previousAmountCents && previousAmountCents > 0
+      && changeCents !== null
+      ? Math.round((changeCents / previousAmountCents) * 1000) / 10 : null;
+    const nextExpectedDate = addMonthsToDate(lastDate, 1);
+    subscriptions.push({
+      key: g.key,
+      name: mostCommon(g.names) || g.key,
+      categoryName: mostCommon(g.categories) || "Outros",
+      amountCents,
+      minAmountCents, maxAmountCents,
+      amountVariationPct: amountCents > 0
+        ? Math.round(((maxAmountCents - minAmountCents) / amountCents) * 1000) / 10
+        : 0,
+      latestAmountCents,
+      previousAmountCents,
+      changeCents,
+      changePct,
+      // Aumento relevante: pelo menos 3% e R$ 1,00, para não alertar
+      // por arredondamento de centavos.
+      priceIncreased: changeCents !== null && changeCents >= 100
+        && (changePct ?? 0) >= 3,
+      annualCents: amountCents * 12,
+      occurrences: dates.length,
+      months: months.size,
+      lastDate,
+      nextExpectedDate,
+      nextExpectedDates: [1, 2, 3].map((n) => addMonthsToDate(lastDate, n)),
+      confidence: (months.size >= 6 ? "alta"
+        : months.size >= 3 ? "media" : "baixa") as "baixa" | "media" | "alta",
+      totalMonthlyCents: amountCents,
+    });
+  }
+  subscriptions.sort((a, b) => b.amountCents - a.amountCents);
+  const top = subscriptions.slice(0, 50);
+  return {
+    subscriptions: top,
+    totalMonthlyCents: top.reduce((sum, x) => sum + x.totalMonthlyCents, 0),
+    totalAnnualCents: top.reduce((sum, x) => sum + x.annualCents, 0),
+  };
+}
 
 /* ---- Modo viagem ---- */
 
@@ -6457,98 +6595,7 @@ export const actions: Record<string, Handler> = {
     async (args) => {
       const user = await requireUser(args.token);
       await assertEntitlement(user, "assinaturas");
-      const today = saoPauloDateKey(Date.now());
-      const since = addMonthsToDate(today, -13);
-      const [rows, dismissed] = await Promise.all([
-        query(
-          `SELECT t.date, t.amount_cents, t.description,
-                  c.name AS category_name
-           FROM transactions t
-           JOIN categories c ON c.id = t.category_id
-           WHERE t.user_id = ? AND t.type = 'despesa' AND t.status = 'pago'
-             AND t.date >= ? AND t.date <= ?
-             AND (t.installment_total IS NULL OR t.installment_total <= 1)
-           ORDER BY t.date ASC, t.id ASC`,
-          [user.id, since, today],
-          (r) => ({
-            date: String(r.date), amountCents: num(r.amount_cents),
-            description: String(r.description ?? ""),
-            categoryName: String(r.category_name ?? "Outros"),
-          }),
-          LARGE_QUERY_TIMEOUT_MS,
-        ),
-        query(
-          "SELECT merchant_key FROM subscription_dismissals WHERE user_id = ?",
-          [user.id], (r) => String(r.merchant_key),
-        ),
-      ]);
-      const dismissedSet = new Set(dismissed);
-      type Group = {
-        key: string; dates: string[]; amounts: number[];
-        names: Map<string, number>; categories: Map<string, number>;
-        subscriptionMonths: Set<string>;
-      };
-      const groups = new Map<string, Group>();
-      for (const r of rows) {
-        const key = merchantKey(r.description);
-        if (!key || dismissedSet.has(key)) continue;
-        const g: Group = groups.get(key) ?? {
-          key, dates: [], amounts: [], names: new Map(),
-          categories: new Map(), subscriptionMonths: new Set(),
-        };
-        g.dates.push(r.date);
-        g.amounts.push(r.amountCents);
-        const name = r.description.trim();
-        if (name) g.names.set(name, (g.names.get(name) ?? 0) + 1);
-        g.categories.set(
-          r.categoryName, (g.categories.get(r.categoryName) ?? 0) + 1,
-        );
-        if (normalizeText(r.categoryName) === "assinaturas") {
-          g.subscriptionMonths.add(r.date.slice(0, 7));
-        }
-        groups.set(key, g);
-      }
-      const mostCommon = (m: Map<string, number>): string =>
-        [...m.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
-      const subscriptions = [];
-      for (const g of groups.values()) {
-        const months = new Set(g.dates.map((d) => d.slice(0, 7)));
-        const uniqueDates = [...new Set(g.dates)].sort();
-        const intervals: number[] = [];
-        for (let i = 1; i < uniqueDates.length; i++) {
-          intervals.push(diffDaysKey(uniqueDates[i - 1] ?? "", uniqueDates[i] ?? ""));
-        }
-        const medianInterval = intervals.length ? medianOf(intervals) : 0;
-        const monthly = g.dates.length >= 3 && months.size >= 3
-          && medianInterval >= 25 && medianInterval <= 35;
-        const byCategory = g.subscriptionMonths.size >= 2;
-        if (!monthly && !byCategory) continue;
-        const amountCents = medianOf(g.amounts);
-        const minAmountCents = Math.min(...g.amounts);
-        const maxAmountCents = Math.max(...g.amounts);
-        const lastDate = uniqueDates[uniqueDates.length - 1] ?? today;
-        subscriptions.push({
-          key: g.key,
-          name: mostCommon(g.names) || g.key,
-          categoryName: mostCommon(g.categories) || "Outros",
-          amountCents,
-          minAmountCents, maxAmountCents,
-          amountVariationPct: amountCents > 0
-            ? Math.round(((maxAmountCents - minAmountCents) / amountCents) * 1000) / 10
-            : 0,
-          occurrences: g.dates.length,
-          months: months.size,
-          lastDate,
-          nextExpectedDate: addMonthsToDate(lastDate, 1),
-          totalMonthlyCents: amountCents,
-        });
-      }
-      subscriptions.sort((a, b) => b.amountCents - a.amountCents);
-      const top = subscriptions.slice(0, 50);
-      return {
-        subscriptions: top,
-        totalMonthlyCents: top.reduce((s, x) => s + x.totalMonthlyCents, 0),
-      };
+      return detectSubscriptions(user.id, saoPauloDateKey(Date.now()));
     },
   ),
 
@@ -6992,6 +7039,224 @@ export const actions: Record<string, Handler> = {
 
       return { termometro, vazamentos, previsaoFatura, modoSalario,
                horasVida, arvore, balanceCents };
+    },
+  ),
+
+  /* ---------- Central financeira (fase 3 das 45) ----------
+     Resumo semanal/mensal, previsão 30/60/90, comparador, mapa do
+     dinheiro, orçamento inteligente, metas com marcos, radar e
+     alertas proativos. Só cálculo sobre dados existentes; seções
+     com trava própria (assinaturas/orçamentos/metas) vêm null sem
+     o recurso, sem sequestrar leitura do resto da central. */
+  phase3Overview: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      await assertEntitlement(user, "central_financeira");
+      const { entitlements } = await effectiveEntitlements(user);
+      const today = saoPauloDateKey(Date.now());
+      const currentMonth = today.slice(0, 7);
+      await renewRecurringSeries(user.id);
+      const rangeStart = `${phase3ShiftMonth(currentMonth, -13)}-01`;
+      const rangeEnd = phase3AddMonths(today, 4);
+      const [
+        cats, budgetRows, rangeRows, pendingRows, balanceRow,
+        goalRows, caixinhaRows, cardRows, cardPaymentRows, creditRows,
+        subscriptions, cdi,
+      ] = await Promise.all([
+        query(
+          "SELECT * FROM categories WHERE user_id = ? ORDER BY sort ASC, id ASC",
+          [user.id], toCatRow,
+        ),
+        query(
+          `SELECT b.category_id, b.amount_cents FROM budgets b
+           JOIN categories c ON c.id = b.category_id WHERE c.user_id = ?`,
+          [user.id],
+          (r) => ({ categoryId: num(r.category_id), amountCents: num(r.amount_cents) }),
+        ),
+        query(
+          `SELECT * FROM transactions
+           WHERE user_id = ? AND date >= ? AND date <= ?
+           ORDER BY date ASC, id ASC`,
+          [user.id, rangeStart, rangeEnd], toTxRow, LARGE_QUERY_TIMEOUT_MS,
+        ),
+        query(
+          `SELECT * FROM transactions
+           WHERE user_id = ? AND status = 'pendente'
+           ORDER BY date ASC, id ASC LIMIT 2000`,
+          [user.id], toTxRow, LARGE_QUERY_TIMEOUT_MS,
+        ),
+        queryOne(
+          `SELECT COALESCE(SUM(CASE WHEN type = 'receita' THEN amount_cents
+                                    ELSE -amount_cents END), 0) AS balance
+           FROM transactions WHERE user_id = ? AND status = 'pago'`,
+          [user.id], (r) => num(r.balance),
+        ),
+        query(
+          "SELECT * FROM user_goals WHERE user_id = ? ORDER BY id ASC LIMIT 100",
+          [user.id], goalOut,
+        ),
+        query(
+          "SELECT * FROM caixinhas WHERE user_id = ? ORDER BY id ASC",
+          [user.id], toCaixinhaRow,
+        ),
+        ownCards(user.id),
+        ownCardPayments(user.id),
+        query(
+          `SELECT date, amount_cents, card_label FROM transactions
+           WHERE user_id = ? AND type = 'despesa'
+             AND payment_method = 'Cartão de Crédito'
+             AND date >= ? AND date <= ?`,
+          [user.id, addDaysKey(today, -100), addDaysKey(today, 100)],
+          (r) => ({
+            date: String(r.date), amountCents: num(r.amount_cents),
+            cardLabel: r.card_label ? String(r.card_label) : null,
+          }),
+          LARGE_QUERY_TIMEOUT_MS,
+        ),
+        entitlements.assinaturas
+          ? detectSubscriptions(user.id, today)
+          : Promise.resolve(null),
+        fetchCdi(),
+      ]);
+      const budgetByCat = new Map(budgetRows.map((b) => [b.categoryId, b.amountCents]));
+      const catById = new Map(cats.map((c) => [c.id, c]));
+      const categories: Phase3Category[] = cats.map((c) => ({
+        id: c.id, type: c.type, name: c.name, color: c.color,
+        budgetCents: budgetByCat.get(c.id) ?? null,
+      }));
+      const txById = new Map<number, TxRow>();
+      for (const row of [...rangeRows, ...pendingRows]) txById.set(row.id, row);
+      const rows: Phase3Tx[] = [...txById.values()].map((r) => ({
+        id: r.id, type: r.type, status: r.status,
+        amountCents: r.amountCents, date: r.date,
+        categoryId: r.categoryId,
+        categoryName: catById.get(r.categoryId)?.name ?? "Sem categoria",
+        categoryColor: catById.get(r.categoryId)?.color ?? "#64748B",
+        description: r.description, recurring: r.recurring,
+        installmentTotal: r.installmentTotal,
+        paymentMethod: r.paymentMethod,
+      }));
+
+      // Faturas que vencem no horizonte, sem descontar de novo do
+      // saldo: as compras já entraram como despesa na data da compra.
+      const invoices: Phase3InvoiceInput[] = [];
+      for (const card of cardRows) {
+        const cycle = cardCycle(
+          card.closingDay, card.dueDay, today, card.closingDayNextInvoice,
+        );
+        const totalOf = (start: string, end: string): [number, number] => {
+          let total = 0, count = 0;
+          for (const r of creditRows) {
+            if (attributeCardId(cardRows, r.cardLabel) !== card.id) continue;
+            if (r.date >= start && r.date <= end) {
+              total += r.amountCents; count += 1;
+            }
+          }
+          return [total, count];
+        };
+        const cycles = invoiceCycles(card, cycle, {
+          prev: totalOf(cycle.prevCycleStart, cycle.prevCycleEnd),
+          current: totalOf(cycle.cycleStart, cycle.cycleEnd),
+          next: totalOf(cycle.nextCycleStart, cycle.nextCycleEnd),
+        }, cardPaymentRows);
+        for (const item of [cycles.prev, cycles.current, cycles.next]) {
+          const remainingCents = item.remainingCents
+            + (item.key === cycles.payable.key ? card.pendingPreviousCents : 0);
+          if (remainingCents <= 0) continue;
+          invoices.push({
+            cardId: card.id, cardName: card.name,
+            dueDate: item.dueDate, remainingCents,
+            closingDate: item.cycleEnd,
+            cycleRemainingCents: item.remainingCents,
+          });
+        }
+      }
+
+      const balanceCents = balanceRow ?? 0;
+      const { dailyRhythmCents, horizons } = forecastBalances({
+        today, balanceCents, rows, invoices,
+      });
+      const weekly = summarizePeriod(
+        rows, phase3ShiftDate(today, -6), today,
+        phase3ShiftDate(today, -13), phase3ShiftDate(today, -7),
+      );
+      const previousMonth = phase3ShiftMonth(currentMonth, -1);
+      const previousMonthEnd = phase3AddMonths(today, -1);
+      const monthly = summarizePeriod(
+        rows, `${currentMonth}-01`, today,
+        `${previousMonth}-01`, previousMonthEnd,
+      );
+      const months = Array.from({ length: 13 }, (_, i) =>
+        monthComparisonSide(rows, phase3ShiftMonth(currentMonth, i - 12)));
+      const completeMonths = months.slice(9, 12);
+      const medianOfMonths = (pick: (m: typeof months[number]) => number) => {
+        const values = completeMonths.map(pick).filter((v) => v > 0)
+          .sort((a, b) => a - b);
+        if (values.length === 0) return 0;
+        const mid = Math.floor(values.length / 2);
+        return values.length % 2
+          ? (values[mid] ?? 0)
+          : Math.round(((values[mid - 1] ?? 0) + (values[mid] ?? 0)) / 2);
+      };
+      const monthlyIncomeCents = medianOfMonths((m) => m.incomeCents)
+        || monthly.incomeCents;
+      const monthlyExpenseCents = medianOfMonths((m) => m.expenseCents)
+        || monthly.expenseCents;
+
+      const goalInputs: Phase3GoalInput[] = [
+        ...(entitlements.metas ? goalRows.map((g) => ({
+          id: g.id, kind: "meta" as const, title: g.title,
+          targetCents: g.targetCents, currentCents: g.currentCents,
+          deadline: g.deadline, createdAt: g.createdAt,
+        })) : []),
+        ...(entitlements.caixinhas ? caixinhaRows
+          .filter((c) => c.goalCents !== null && c.goalCents > 0)
+          .map((c) => ({
+            id: c.id, kind: "caixinha" as const, title: c.name,
+            targetCents: c.goalCents ?? 0,
+            currentCents: projectCaixinha(c, cdi, today).estimatedGrossCents,
+            deadline: c.maturityDate && c.maturityDate.length === 10
+              ? c.maturityDate : null,
+            createdAt: new Date(c.createdAt).toISOString(),
+          })) : []),
+      ];
+      const goals = entitlements.metas || entitlements.caixinhas
+        ? goalMilestones(goalInputs, today) : null;
+      const subscriptionItems = subscriptions?.subscriptions ?? [];
+      const alerts = proactiveAlerts({
+        today, rows, categories, forecasts: horizons,
+        goals: goals ?? [],
+        subscriptions: subscriptionItems.map((s) => ({
+          key: s.key, name: s.name, amountCents: s.amountCents,
+          nextExpectedDate: s.nextExpectedDate,
+          priceIncreased: s.priceIncreased, changePct: s.changePct,
+        })),
+        invoices, monthlyIncomeCents,
+      });
+
+      return {
+        today, balanceCents, monthlyIncomeCents, monthlyExpenseCents,
+        access: {
+          assinaturas: entitlements.assinaturas,
+          orcamentos: entitlements.orcamentos,
+          metas: entitlements.metas,
+          simulador: entitlements.simulador,
+        },
+        weekly, monthly, dailyRhythmCents,
+        forecasts: horizons,
+        months,
+        moneyMap: moneyMap(rows, currentMonth),
+        budgetSuggestions: entitlements.orcamentos
+          ? budgetSuggestions({ today, rows, categories }) : null,
+        goals,
+        subscriptions: subscriptions ? {
+          items: subscriptions.subscriptions,
+          totalMonthlyCents: subscriptions.totalMonthlyCents,
+          totalAnnualCents: subscriptions.totalAnnualCents,
+        } : null,
+        alerts,
+      };
     },
   ),
 
@@ -8328,7 +8593,7 @@ export const actions: Record<string, Handler> = {
       const [
         budgetRows, allRows, upcomingRows, totalCount, balanceRows,
         cardRows, cardPaymentRows, creditRows, caixinhaRows, cdi, monthlyRows, suggestionRows,
-        installmentRows,
+        installmentRows, goalRows,
       ] = await Promise.all([
         // ensureDefaults grava no banco: só na leitura autenticada do dono.
         (readOnly ? Promise.resolve() : ensureDefaults(user.id)).then(() =>
@@ -8415,6 +8680,11 @@ export const actions: Record<string, Handler> = {
            WHERE user_id = ? AND type = 'despesa' AND installment_total > 1
            ORDER BY date ASC, installment_current ASC, id ASC`,
           [user.id], toTxRow, LARGE_QUERY_TIMEOUT_MS,
+        ),
+        // Metas para o alerta proativo de meta atrasada (só dono).
+        readOnly ? Promise.resolve([]) : query(
+          "SELECT * FROM user_goals WHERE user_id = ? ORDER BY id ASC LIMIT 100",
+          [user.id], goalOut,
         ),
       ]);
       const cats = await query(
@@ -8733,6 +9003,7 @@ export const actions: Record<string, Handler> = {
         /** Valor aproximado do alerta (fatura); o cliente formata e
             respeita o olho de privacidade. */
         amountCents?: number;
+        action?: string;
       };
       const alerts: AlertOut[] = [];
       for (const cat of cats) {
@@ -8820,6 +9091,73 @@ export const actions: Record<string, Handler> = {
               : `Fecha em ${inv.daysToClose} ${inv.daysToClose === 1 ? "dia" : "dias"}. Valor aproximado do ciclo:`,
             amountCents: inv.cycleRemainingCents,
           });
+        }
+      }
+
+      /* Alertas proativos da fase 3 no próprio painel (só dono
+         logado, mês atual): gasto fora do padrão, saldo projetado
+         baixo/negativo e meta atrasada/apertada. Assinatura subindo
+         fica no radar/central, atrás da trava de assinaturas. */
+      if (!readOnly && args.month === todayKey.slice(0, 7)) {
+        const { entitlements: phase3Entitlements } =
+          await effectiveEntitlements(user);
+        if (phase3Entitlements.central_financeira) {
+          const phase3Categories: Phase3Category[] = cats.map((c) => ({
+            id: c.id, type: c.type, name: c.name, color: c.color,
+            budgetCents: budgetByCat.get(c.id) ?? null,
+          }));
+          const txById = new Map<number, TxRow>();
+          for (const row of [...allRows, ...upcomingRows]) txById.set(row.id, row);
+          const phase3Rows: Phase3Tx[] = [...txById.values()].map((r) => ({
+            id: r.id, type: r.type, status: r.status,
+            amountCents: r.amountCents, date: r.date,
+            categoryId: r.categoryId,
+            categoryName: catById.get(r.categoryId)?.name ?? "Sem categoria",
+            categoryColor: catById.get(r.categoryId)?.color ?? "#64748B",
+            description: r.description, recurring: r.recurring,
+            installmentTotal: r.installmentTotal,
+            paymentMethod: r.paymentMethod,
+          }));
+          const phase3Invoices: Phase3InvoiceInput[] = cardInvoices.map((inv) => ({
+            cardId: inv.id, cardName: inv.name,
+            dueDate: inv.payableDueDate,
+            remainingCents: inv.approxPayableCents,
+            closingDate: inv.closingDate,
+            cycleRemainingCents: inv.cycleRemainingCents,
+          }));
+          const { horizons } = forecastBalances({
+            today: todayKey, balanceCents: totalBalance.saldo,
+            rows: phase3Rows, invoices: phase3Invoices,
+          });
+          const goalInputs: Phase3GoalInput[] = [
+            ...(phase3Entitlements.metas ? goalRows.map((g) => ({
+              id: g.id, kind: "meta" as const, title: g.title,
+              targetCents: g.targetCents, currentCents: g.currentCents,
+              deadline: g.deadline, createdAt: g.createdAt,
+            })) : []),
+            ...(phase3Entitlements.caixinhas ? caixinhaRows
+              .filter((c) => c.goalCents !== null && c.goalCents > 0)
+              .map((c) => ({
+                id: c.id, kind: "caixinha" as const, title: c.name,
+                targetCents: c.goalCents ?? 0,
+                currentCents: projectCaixinha(c, cdi, todayKey).estimatedGrossCents,
+                deadline: c.maturityDate && c.maturityDate.length === 10
+                  ? c.maturityDate : null,
+                createdAt: new Date(c.createdAt).toISOString(),
+              })) : []),
+          ];
+          const proactive = proactiveAlerts({
+            today: todayKey, rows: phase3Rows,
+            categories: phase3Categories, forecasts: horizons,
+            goals: goalMilestones(goalInputs, todayKey),
+            subscriptions: [], invoices: phase3Invoices,
+            monthlyIncomeCents: 0,
+          }).filter((a) =>
+            a.kind === "gasto-fora-padrao" || a.kind === "saldo"
+            || a.kind === "meta");
+          for (const alert of proactive) {
+            if (!alerts.some((a) => a.id === alert.id)) alerts.push(alert);
+          }
         }
       }
 

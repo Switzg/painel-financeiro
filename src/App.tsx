@@ -11,6 +11,7 @@ import {
   COOKIES_POLICY_VERSION, PRIVACY_POLICY_VERSION,
 } from "../server/legal";
 import { richTextPlain, sanitizeRichHtml } from "../server/richText";
+import { goalMilestones } from "../server/phase3";
 import {
   commandScore, groupTransactions, moveLayoutItem, normalizeLayout,
   parseSavedFilters, readLocalJson, reorderLayoutItem, shiftDateKey,
@@ -40,6 +41,7 @@ const SimulatorDialog = lazy(() => import("./Features").then((m) => ({ default: 
 const TripsDialog = lazy(() => import("./Features").then((m) => ({ default: m.TripsDialog })));
 const GenericImportDialog = lazy(() => import("./Features").then((m) => ({ default: m.ImportDialog })));
 const InsightsDialog = lazy(() => import("./Features").then((m) => ({ default: m.InsightsDialog })));
+const Phase3Dialog = lazy(() => import("./lazy/Phase3Dialog").then((m) => ({ default: m.Phase3Dialog })));
 const PublicSite = lazy(() => import("./PublicSite").then((m) => ({ default: m.PublicSite })));
 const preloadLazy = {
   caixinhas: () => { void import("./lazy/CaixinhasPage"); },
@@ -1368,7 +1370,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
   const [newsOpen, setNewsOpen] = useState(false);
   const [newsInitialId, setNewsInitialId] = useState<number | null>(null);
   const [achievementsOpen, setAchievementsOpen] = useState(false);
-  const [featureOpen, setFeatureOpen] = useState<null | "split" | "subscriptions" | "simulator" | "trips" | "genericImport" | "insights">(null);
+  const [featureOpen, setFeatureOpen] = useState<null | "split" | "subscriptions" | "simulator" | "trips" | "genericImport" | "insights" | "central">(null);
   const [ticketsInitialId, setTicketsInitialId] = useState<number | null>(null);
   const [adminTicketId, setAdminTicketId] = useState<number | null>(null);
   const [notice, setNotice] = useState("");
@@ -1386,7 +1388,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
   const accountKey = user ? `u${user.id}` : "publico";
   const phase2Key = (name: string) => `pf-phase2-${accountKey}-${name}`;
   const PANEL_BLOCKS = ["hero", "alertas", "calendario"] as const;
-  const RESUMO_BLOCKS = ["indicadores", "cartoes-resumo", "parcelamentos", "graficos", "pagamentos", "categorias"] as const;
+  const RESUMO_BLOCKS = ["central", "indicadores", "cartoes-resumo", "parcelamentos", "graficos", "pagamentos", "categorias"] as const;
   const [commandOpen, setCommandOpen] = useState(false);
   const [quickActionsOpen, setQuickActionsOpen] = useState(false);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
@@ -1876,7 +1878,9 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
       run: () => { if (!user) requireLogin(); else setFeatureOpen("split"); } },
     { id: "importar", title: "Importar", hint: "Foto, extrato, planilha ou arquivo", Icon: Upload,
       run: () => { if (!user) requireLogin(); else setFeatureOpen("genericImport"); } },
-    { id: "simular", title: "Simular economia", hint: "Guardar por mês, com juros", Icon: TrendingUp,
+    { id: "central", title: "Central financeira", hint: "Resumo, previsão, comparador, mapa, orçamento, metas e radar", Icon: Gauge,
+      run: () => { if (!user) requireLogin(); else setFeatureOpen("central"); } },
+    { id: "simular", title: "Simuladores avançados", hint: "Guardar, compra parcelada, objetivo, dívida e impacto", Icon: TrendingUp,
       run: () => { if (!user) requireLogin(); else setFeatureOpen("simulator"); } },
     { id: "extrato", title: "Extrato", hint: "Filtros salvos, grupos e ações em massa", Icon: Receipt, run: () => goView("lancamentos") },
     { id: "foco", title: focusMode ? "Sair do modo foco" : "Modo foco", hint: "Saldo, vencimento e meta principal", Icon: Focus,
@@ -1896,6 +1900,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
     { id: "tela-painel", group: "Tela", title: "Painel do mês", hint: "Saldo, alertas e calendário", keywords: "inicio home", run: () => goView("painel") },
     { id: "tela-lancamentos", group: "Tela", title: "Lançamentos / extrato", hint: "Buscar, filtrar, agrupar e selecionar", keywords: "extrato historico", run: () => goView("lancamentos") },
     { id: "tela-resumo", group: "Tela", title: "Resumo", hint: "Patrimônio, faturas e gráficos", keywords: "graficos fatura cartao", run: () => goView("resumo") },
+    { id: "tela-central", group: "Tela", title: "Central financeira", hint: "Previsão, comparador, mapa, orçamento inteligente, metas, radar e alertas", keywords: "resumo semanal previsao saldo comparador mapa dinheiro orcamento inteligente metas marcos radar assinaturas alertas", run: () => { if (!user) requireLogin(); else setFeatureOpen("central"); } },
     { id: "tela-caixinhas", group: "Tela", title: "Caixinhas", hint: "Reservas, rendimento e metas", keywords: "guardado investimento reserva", run: () => goView("caixinhas") },
     { id: "tela-ano", group: "Tela", title: "Ano em revista", hint: "Fechamento do ano mês a mês", keywords: "anual retrospectiva", run: () => goView("ano") },
     { id: "tela-conta", group: "Tela", title: "Configurações da conta", hint: "Senha, 2FA, sessões, passkey e perfil", keywords: "seguranca senha perfil", run: () => { if (!user) requireLogin(); else setAccountOpen(true); } },
@@ -2170,6 +2175,10 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
                 <DashboardBlocks editing={customizing} layout={resumoLayout}
                   onLayout={saveResumoLayout}
                   blocks={[
+                    { key: "central", label: "Central financeira", node: (
+                      <Phase3SummaryCard onOpen={() => {
+                        if (!user) requireLogin(); else setFeatureOpen("central");
+                      }} />) },
                     { key: "indicadores", label: "Indicadores", node: <InsightsStrip data={data} month={month} /> },
                     { key: "cartoes-resumo", label: "Resumo, patrimônio e faturas", node: (
                       <div className="grid min-w-0 items-stretch gap-4 sm:gap-6 md:grid-cols-2 xl:grid-cols-3">
@@ -2645,6 +2654,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
           {featureOpen === "simulator" && <SimulatorDialog token={token} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} />}
           {featureOpen === "trips" && <TripsDialog token={token} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} />}
           {featureOpen === "insights" && <InsightsDialog token={token} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} />}
+          {featureOpen === "central" && <Phase3Dialog token={token} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} onOpenSimulator={() => setFeatureOpen("simulator")} />}
           {featureOpen === "genericImport" && <GenericImportDialog token={token} categories={data?.categories} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onImported={() => invalidate()} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} />}
         </Suspense>
       )}
@@ -2675,6 +2685,76 @@ function PrivacyEyeButton() {
       className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--brand)]">
       {hidden ? <EyeOff size={17} /> : <Eye size={17} />}
     </button>
+  );
+}
+
+/* Cartão da central no Resumo: prévia da semana, previsão em 30 dias
+   e alertas; a central completa abre em diálogo preguiçoso. */
+function Phase3SummaryCard({ onOpen }: { onOpen: () => void }) {
+  const { token, user } = useAuth();
+  const overview = useQuery({
+    queryKey: ["phase3-overview"],
+    queryFn: () => api.phase3Overview({ token }),
+    enabled: Boolean(user),
+    retry: false,
+  });
+  const data = overview.data;
+  const forecast30 = data?.forecasts.find((f) => f.days === 30);
+  return (
+    <section aria-label="Central financeira" className="hero-panel min-w-0 rounded-3xl p-5">
+      <div className="flex flex-wrap items-start gap-3">
+        <div className="min-w-0 flex-1">
+          <p className="eyebrow text-white/70">Central financeira</p>
+          <h2 className="mt-1 text-xl font-black tracking-tight">
+            Sua semana, sua previsão e seus alertas
+          </h2>
+          <p className="mt-1 max-w-2xl text-sm font-semibold text-white/85">
+            Resumo automático, saldo em 30/60/90 dias, comparador de meses,
+            mapa do dinheiro, orçamento inteligente, metas com marcos e
+            radar de assinaturas.
+          </p>
+        </div>
+        <button type="button" onClick={onOpen}
+          className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full bg-white px-5 py-2.5 text-sm font-black text-[var(--brand)]">
+          <Gauge size={16} /> Abrir central
+        </button>
+      </div>
+      {!user ? (
+        <p className="mt-4 text-sm font-semibold text-white/85">
+          Entre na sua conta para ver a central com os seus dados.
+        </p>
+      ) : overview.isPending ? (
+        <p className="mt-4 text-sm font-semibold text-white/85">Montando o resumo…</p>
+      ) : overview.isError ? (
+        <p className="mt-4 text-sm font-semibold text-white/85">
+          Não foi possível montar a prévia agora. Toque em Abrir central para tentar de novo.
+        </p>
+      ) : data && (
+        <div className="mt-4 grid gap-2 sm:grid-cols-3">
+          <div className="rounded-2xl bg-white/12 p-3.5">
+            <p className="text-[11px] font-extrabold uppercase tracking-wide text-white/70">Últimos 7 dias</p>
+            <p className="num mt-1 text-lg font-black">{fmt(data.weekly.netCents)}</p>
+            <p className="text-xs font-semibold text-white/80">
+              entrou {fmt(data.weekly.incomeCents)} · saiu {fmt(data.weekly.expenseCents)}
+            </p>
+          </div>
+          <div className="rounded-2xl bg-white/12 p-3.5">
+            <p className="text-[11px] font-extrabold uppercase tracking-wide text-white/70">Saldo em 30 dias</p>
+            <p className="num mt-1 text-lg font-black">
+              {forecast30 ? fmt(forecast30.withRhythmBalanceCents) : "—"}
+            </p>
+            <p className="text-xs font-semibold text-white/80">mantendo seu ritmo atual</p>
+          </div>
+          <div className="rounded-2xl bg-white/12 p-3.5">
+            <p className="text-[11px] font-extrabold uppercase tracking-wide text-white/70">Alertas proativos</p>
+            <p className="num mt-1 text-lg font-black">{data.alerts.length}</p>
+            <p className="text-xs font-semibold text-white/80">
+              {data.alerts[0]?.title ?? "nenhum alerta ativo agora"}
+            </p>
+          </div>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -2716,6 +2796,11 @@ function AlertsStrip({ data }: { data: Dashboard }) {
               )}
             </span>
           </p>
+          {a.action && (
+            <span className="mt-0.5 hidden shrink-0 rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-[11px] font-extrabold text-[var(--dim)] sm:inline-flex">
+              {a.action}
+            </span>
+          )}
           <button type="button" onClick={() => dismiss(a.id)}
             aria-label={`Dispensar alerta: ${a.title}`}
             className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-[var(--surface-alt)]">
@@ -4897,7 +4982,7 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
   onAdmin: () => void; onTickets: () => void; onPlan: () => void;
   onProfile: () => void; onAccount: () => void;
   onNews: () => void; onAchievements: () => void; onLogout: () => void;
-  onFeature: (f: "split" | "subscriptions" | "simulator" | "trips" | "genericImport" | "insights") => void;
+  onFeature: (f: "split" | "subscriptions" | "simulator" | "trips" | "genericImport" | "insights" | "central") => void;
   onCommand: () => void; onQuickActions: () => void; onTour: () => void;
   onAppearance: () => void; onFocus: () => void; focusMode: boolean;
   onCustomize: () => void;
@@ -4945,13 +5030,17 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
             <Users size={18} className="shrink-0 text-[var(--brand)]" />
             <span>Dividir conta<span className={hint}>Divida com outra pessoa pelo @; ela aceita ou recusa pela notificação</span></span>
           </button>
+          <button type="button" onClick={() => onFeature("central")} className={item}>
+            <Gauge size={18} className="shrink-0 text-[var(--brand)]" />
+            <span>Central financeira<span className={hint}>Resumo semanal/mensal, previsão de saldo, comparador, mapa do dinheiro, orçamento inteligente, metas com marcos, radar e alertas</span></span>
+          </button>
           <button type="button" onClick={() => onFeature("subscriptions")} className={item}>
             <Repeat size={18} className="shrink-0 text-[var(--brand)]" />
-            <span>Assinaturas detectadas<span className={hint}>Cobranças que se repetem todo mês e o total delas</span></span>
+            <span>Radar de assinaturas<span className={hint}>Recorrências, aumento de preço, próximas cobranças e ajuda para cancelar</span></span>
           </button>
           <button type="button" onClick={() => onFeature("simulator")} className={item}>
             <TrendingUp size={18} className="shrink-0 text-[var(--brand)]" />
-            <span>Simulador de economia<span className={hint}>Quanto rende guardar um valor todo mês, com juros</span></span>
+            <span>Simuladores avançados<span className={hint}>Guardar, compra parcelada, objetivo, quitar dívida e impacto no orçamento</span></span>
           </button>
           <button type="button" onClick={() => onFeature("insights")} className={item}>
             <Sparkles size={18} className="shrink-0 text-[var(--brand)]" />
@@ -7774,8 +7863,8 @@ const ENTITLEMENT_LABELS: { key: EntitlementKey; label: string }[] = [
   { key: "faturas", label: "Cartões e faturas" },
   { key: "gastos_publicos", label: "Gastos públicos" },
   { key: "dividir_conta", label: "Dividir conta" },
-  { key: "assinaturas", label: "Assinaturas detectadas" },
-  { key: "simulador", label: "Simulador de economia (trava de tela)" },
+  { key: "assinaturas", label: "Radar de assinaturas" },
+  { key: "simulador", label: "Simuladores avançados (trava de tela)" },
   { key: "viagem", label: "Modo viagem" },
   { key: "importar_foto", label: "Importar por foto (trava de tela)" },
   { key: "importar_extrato", label: "Importar extrato/planilha" },
@@ -7794,6 +7883,7 @@ const ENTITLEMENT_LABELS: { key: EntitlementKey; label: string }[] = [
   { key: "calendario", label: "Calendário financeiro" },
   { key: "parcelamentos", label: "Parcelamentos abertos" },
   { key: "perfil_publico", label: "Perfil público de membro" },
+  { key: "central_financeira", label: "Central financeira" },
 ];
 const emptyEntitlements = (): Record<EntitlementKey, boolean> =>
   Object.fromEntries(ENTITLEMENT_LABELS.map((e) => [e.key, false])) as Record<EntitlementKey, boolean>;
@@ -7804,7 +7894,7 @@ const defaultEntitlements = (priceCents: number): Record<EntitlementKey, boolean
     for (const k of ["dividir_conta", "simulador", "importar_extrato", "termometro",
       "cofre_quase", "vazamentos", "capsula_tempo", "modo_salario", "dia_perfeito",
       "horas_vida", "arvore_patrimonio", "orcamentos", "metas", "calendario",
-      "parcelamentos", "perfil_publico"] as EntitlementKey[]) out[k] = true;
+      "parcelamentos", "perfil_publico", "central_financeira"] as EntitlementKey[]) out[k] = true;
     return out;
   }
   for (const e of ENTITLEMENT_LABELS) out[e.key] = true;
@@ -9602,6 +9692,7 @@ type AchievementOut = {
 type GoalOut = {
   id: number; title: string; targetCents: number;
   currentCents: number; deadline: string | null;
+  createdAt?: string; updatedAt?: string;
 };
 type NotificationPreferences = {
   notifyTickets: boolean; notifyNews: boolean; notifyBroadcast: boolean;
@@ -10847,6 +10938,11 @@ function AchievementsGoalsModal({ onClose, showNotice }: {
               const pct = g.targetCents > 0
                 ? Math.min(100, Math.round((g.currentCents / g.targetCents) * 100)) : 0;
               const doneGoal = g.currentCents >= g.targetCents && g.targetCents > 0;
+              const milestone = goalMilestones([{
+                id: g.id, kind: "meta", title: g.title,
+                targetCents: g.targetCents, currentCents: g.currentCents,
+                deadline: g.deadline, createdAt: g.createdAt ?? null,
+              }], todayStr())[0];
               return (
                 <li key={g.id} className="rounded-2xl border border-[var(--border)] p-3.5">
                   <p className="flex flex-wrap items-center gap-2 text-sm font-black">
@@ -10864,10 +10960,33 @@ function AchievementsGoalsModal({ onClose, showNotice }: {
                     <ProgressBar value={g.currentCents} target={g.targetCents}
                       label={`Progresso da meta ${g.title}`} />
                   </div>
+                  {milestone && (
+                    <>
+                      <ol className="mt-2 grid grid-cols-4 gap-1 text-center text-[11px] font-extrabold">
+                        {milestone.milestones.map((m) => (
+                          <li key={m.pct} className={m.reached ? "text-[var(--brand)]" : "text-[var(--dim)]"}>
+                            {m.reached ? "✓ " : ""}{m.pct}%
+                            <span className="num block font-semibold">{fmt(m.amountCents)}</span>
+                          </li>
+                        ))}
+                      </ol>
+                      {milestone.celebration && (
+                        <p className="mt-2 rounded-xl bg-[var(--brand-soft)] px-3 py-2 text-sm font-extrabold text-[var(--brand)]">
+                          {milestone.celebration}
+                        </p>
+                      )}
+                    </>
+                  )}
                   <p className="mt-1.5 text-[11px] font-semibold text-[var(--dim)]">
                     {doneGoal
                       ? "Você chegou lá. Parabéns!"
                       : `Faltam ${fmt(Math.max(0, g.targetCents - g.currentCents))}`}
+                    {milestone?.nextMilestone && !doneGoal
+                      ? ` · próximo marco em ${fmt(milestone.nextMilestone.missingCents)}`
+                      : ""}
+                    {milestone && !doneGoal
+                      ? ` · guarde cerca de ${fmt(milestone.requiredMonthlyCents)}/mês`
+                      : ""}
                     {g.deadline ? ` · prazo ${dateOnlyLabel(g.deadline)}` : ""}
                   </p>
                   <div className="mt-2 flex flex-wrap gap-2">

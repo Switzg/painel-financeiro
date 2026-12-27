@@ -30,7 +30,8 @@ export type EntitlementKey =
   | "termometro" | "cofre_quase" | "previsao_fatura" | "vazamentos"
   | "desafio_dois" | "capsula_tempo" | "modo_salario" | "dia_perfeito"
   | "horas_vida" | "arvore_patrimonio"
-  | "orcamentos" | "metas" | "calendario" | "parcelamentos" | "perfil_publico";
+  | "orcamentos" | "metas" | "calendario" | "parcelamentos" | "perfil_publico"
+  | "central_financeira";
 
 /** Item do catálogo de recursos (rótulo/descrição vindos do servidor). */
 export type EntitlementCatalogItem = {
@@ -196,6 +197,17 @@ export type DetectedSubscriptionOut = {
   key: string; name: string; categoryName: string;
   amountCents: number; occurrences: number; months: number;
   lastDate: string; nextExpectedDate: string;
+  /** Radar: faixa de valores, última cobrança e variação de preço. */
+  minAmountCents: number; maxAmountCents: number;
+  amountVariationPct: number;
+  latestAmountCents: number;
+  previousAmountCents: number | null;
+  changeCents: number | null;
+  changePct: number | null;
+  priceIncreased: boolean;
+  annualCents: number;
+  nextExpectedDates: string[];
+  confidence: "baixa" | "media" | "alta";
 };
 
 /** Viagem com orçamento: gasto/pendente/restante calculados dos
@@ -205,6 +217,100 @@ export type TripOut = {
   budgetCents: number; startDate: string; endDate: string;
   spentCents: number; pendingCents: number; remainingCents: number;
   txCount: number;
+};
+
+
+/** Central financeira (fase 3): resumos, previsão, comparador, mapa,
+    orçamento sugerido, metas com marcos e alertas proativos. Tudo é
+    cálculo sobre dados que a conta já tem; seções com trava de plano
+    própria vêm null quando o plano não libera. */
+export type Phase3PeriodOut = {
+  start: string; end: string;
+  incomeCents: number; expenseCents: number; netCents: number;
+  count: number; pendingIncomeCents: number; pendingExpenseCents: number;
+  dailyExpenseCents: number;
+  biggestExpense: {
+    description: string; categoryName: string;
+    amountCents: number; date: string;
+  } | null;
+  topExpenseCategory: {
+    categoryId: number; name: string; color: string; totalCents: number;
+  } | null;
+  previous: {
+    start: string; end: string;
+    incomeCents: number; expenseCents: number; netCents: number;
+    incomeChangePct: number | null; expenseChangePct: number | null;
+    netChangeCents: number;
+  };
+  highlights: string[];
+};
+export type Phase3ForecastOut = {
+  days: number; until: string;
+  knownIncomeCents: number; knownExpenseCents: number;
+  recurringExpenseCents: number; installmentExpenseCents: number;
+  rhythmExpenseCents: number;
+  knownOnlyBalanceCents: number; withRhythmBalanceCents: number;
+  cashOutflowCents: number; invoiceDueCents: number;
+};
+export type Phase3MonthOut = {
+  month: string; incomeCents: number; expenseCents: number;
+  netCents: number; count: number;
+  pendingIncomeCents: number; pendingExpenseCents: number;
+  categories: {
+    categoryId: number; name: string; color: string;
+    type: TxType; totalCents: number; count: number;
+  }[];
+};
+export type Phase3Out = {
+  today: string;
+  balanceCents: number;
+  monthlyIncomeCents: number;
+  monthlyExpenseCents: number;
+  access: {
+    assinaturas: boolean; orcamentos: boolean;
+    metas: boolean; simulador: boolean;
+  };
+  weekly: Phase3PeriodOut;
+  monthly: Phase3PeriodOut;
+  dailyRhythmCents: number;
+  forecasts: Phase3ForecastOut[];
+  months: Phase3MonthOut[];
+  moneyMap: {
+    month: string; incomeCents: number; expenseCents: number;
+    investedCents: number; leftoverCents: number; deficitCents: number;
+    sources: { name: string; color: string; totalCents: number; sharePct: number }[];
+    destinations: {
+      name: string; color: string; totalCents: number; sharePct: number;
+      kind: "despesa" | "guardado" | "sobra";
+    }[];
+  };
+  budgetSuggestions: {
+    categoryId: number; name: string; color: string;
+    currentBudgetCents: number | null; suggestedCents: number;
+    historyCents: number[]; medianCents: number;
+    currentMonthCents: number; projectedMonthCents: number;
+    confidence: "baixa" | "media" | "alta"; reason: string;
+  }[] | null;
+  goals: {
+    id: number; kind: "meta" | "caixinha"; title: string;
+    targetCents: number; currentCents: number; remainingCents: number;
+    progressPct: number; deadline: string | null;
+    monthsLeft: number | null; requiredMonthlyCents: number;
+    status: "concluida" | "atrasada" | "apertada" | "em_dia" | "sem_prazo";
+    milestones: { pct: number; amountCents: number; reached: boolean }[];
+    nextMilestone: { pct: number; amountCents: number; missingCents: number } | null;
+    celebration: string | null;
+  }[] | null;
+  subscriptions: {
+    items: DetectedSubscriptionOut[];
+    totalMonthlyCents: number; totalAnnualCents: number;
+  } | null;
+  alerts: {
+    id: string; kind: string;
+    severity: "info" | "warn" | "danger";
+    title: string; detail: string;
+    amountCents?: number; action: string;
+  }[];
 };
 
 export type InsightsOut = {
@@ -453,6 +559,7 @@ export type DashboardOut = {
     title: string; detail: string;
     /** Valor aproximado (alertas de fatura); cliente formata/mascara. */
     amountCents?: number;
+    action?: string;
   }[];
   /** Descrições conhecidas com categoria/forma mais usadas (sugestão
       automática no formulário de lançamento). */
@@ -1071,7 +1178,7 @@ export interface Actions {
     args: { token: string };
     result: {
       subscriptions: DetectedSubscriptionOut[];
-      totalMonthlyCents: number;
+      totalMonthlyCents: number; totalAnnualCents: number;
     };
   };
   subscriptionDismiss: {
@@ -1097,6 +1204,10 @@ export interface Actions {
   insightsOverview: {
     args: { token: string };
     result: InsightsOut;
+  };
+  phase3Overview: {
+    args: { token: string };
+    result: Phase3Out;
   };
   almostList: {
     args: { token: string };
