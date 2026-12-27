@@ -4,7 +4,26 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
-    <meta name="description" content="Meryw — suas finanças, só suas. Painel de finanças pessoais com login, orçamento por categoria, contas a pagar, compras parceladas e exportação de planilha." />
+    <title>Meryw — Suas finanças, só suas. E finalmente claras.</title>
+    <meta name="description" content="Meryw é o painel de finanças pessoais que junta lançamentos, fatura do cartão, caixinhas que rendem, orçamento e metas num lugar só — privado por padrão, com passkey, 2FA e backup criptografado." />
+    <meta name="robots" content="index, follow" />
+    <link rel="canonical" href="https://painel-financeiro-ebon-five.vercel.app/" />
+    <!-- Compartilhamento (WhatsApp, redes sociais): imagem própria
+         1200×630 com a identidade marinho/âmbar, nunca dado de conta. -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Meryw" />
+    <meta property="og:locale" content="pt_BR" />
+    <meta property="og:title" content="Meryw — Suas finanças, só suas. E finalmente claras." />
+    <meta property="og:description" content="Lançamentos, fatura, caixinhas, orçamento e metas num painel só. Privado por padrão, rápido no celular e completo no computador." />
+    <meta property="og:url" content="https://painel-financeiro-ebon-five.vercel.app/" />
+    <meta property="og:image" content="https://painel-financeiro-ebon-five.vercel.app/og-meryw.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Meryw — Suas finanças, só suas. E finalmente claras." />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Meryw — Suas finanças, só suas. E finalmente claras." />
+    <meta name="twitter:description" content="Lançamentos, fatura, caixinhas, orçamento e metas num painel só. Privado por padrão." />
+    <meta name="twitter:image" content="https://painel-financeiro-ebon-five.vercel.app/og-meryw.png" />
     <meta name="theme-color" content="#0b1f3a" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -13,10 +32,32 @@
     <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
-    <title>Meryw</title>
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "WebApplication",
+      "name": "Meryw",
+      "url": "https://painel-financeiro-ebon-five.vercel.app/",
+      "applicationCategory": "FinanceApplication",
+      "operatingSystem": "Web, Android",
+      "inLanguage": "pt-BR",
+      "description": "Painel de finanças pessoais com lançamentos, fatura do cartão, caixinhas, orçamento e metas. Privado por padrão.",
+      "offers": { "@type": "Offer", "price": "0", "priceCurrency": "BRL" }
+    }
+    </script>
   </head>
   <body>
     <div id="root"></div>
+    <noscript>
+      <main style="font-family: system-ui, sans-serif; max-width: 42rem; margin: 3rem auto; padding: 0 1rem; line-height: 1.6">
+        <h1>Meryw — Suas finanças, só suas.</h1>
+        <p>O Meryw é um painel de finanças pessoais com lançamentos, fatura do
+        cartão, caixinhas, orçamento e metas. Ele precisa de JavaScript
+        ativado para abrir. Leia a
+        <a href="/privacidade">Política de Privacidade</a> e a
+        <a href="/cookies">Política de Cookies</a>.</p>
+      </main>
+    </noscript>
     <script src="/src/main.tsx" type="module"></script>
   </body>
 </html>
