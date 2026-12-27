@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+Allow: /privacidade
+Allow: /cookies
+Disallow: /api/
+Disallow: /baixar-apk
+
+Sitemap: https://painel-financeiro-ebon-five.vercel.app/sitemap.xml
