@@ -21,6 +21,11 @@ import {
   type Phase3Category, type Phase3GoalInput, type Phase3InvoiceInput,
   type Phase3Tx,
 } from "./phase3.js";
+import {
+  answerAssistantQuestion, equalShares, matchCategoryRule,
+  normalizePhase4, suggestSettlements, HELP_TOPICS, PRODUCT_UPDATES,
+  type CategoryRule,
+} from "./phase4.js";
 
 // Ações do Meryw (antes Painel Financeiro) (mesma semântica da versão original):
 // - primeira conta registrada vira admin e assume lançamentos sem dono;
@@ -2828,6 +2833,8 @@ const ENTITLEMENT_KEYS = [
   "orcamentos", "metas", "calendario", "parcelamentos", "perfil_publico",
   // Fase 3 das 45 melhorias: central financeira.
   "central_financeira",
+  // Fase 4: organização avançada.
+  "organizacao",
 ] as const;
 type EntitlementKey = (typeof ENTITLEMENT_KEYS)[number];
 type Entitlements = Record<EntitlementKey, boolean>;
@@ -2859,6 +2866,7 @@ const ENTITLEMENT_CATALOG: { key: EntitlementKey; label: string; description: st
   { key: "parcelamentos", label: "Parcelamentos abertos", description: "Compras parceladas em andamento, restante e próxima parcela." },
   { key: "perfil_publico", label: "Perfil público de membro", description: "Aparecer na busca de membros com nome, @ e bio (sem finanças)." },
   { key: "central_financeira", label: "Central financeira", description: "Resumo semanal/mensal, previsão de saldo 30/60/90, comparador de meses, mapa do dinheiro, orçamento inteligente, metas com marcos e alertas proativos." },
+  { key: "organizacao", label: "Organização avançada", description: "Lixeira de 30 dias, modelos, regras automáticas, comprovantes privados, lembretes, família/casal, grupos com acerto, objetivos a dois, histórico, assistente, ajuda, novidades, status e exportação premium." },
 ];
 const entitlementLabel = (key: EntitlementKey): string =>
   ENTITLEMENT_CATALOG.find((c) => c.key === key)?.label ?? key;
@@ -2874,7 +2882,7 @@ function defaultEntitlementsForPrice(priceCents: number): Entitlements {
     out.horas_vida = true; out.arvore_patrimonio = true;
     out.orcamentos = true; out.metas = true; out.calendario = true;
     out.parcelamentos = true; out.perfil_publico = true;
-    out.central_financeira = true;
+    out.central_financeira = true; out.organizacao = true;
     return out;
   }
   for (const k of ENTITLEMENT_KEYS) out[k] = true;
@@ -4273,6 +4281,34 @@ async function deleteUserCascade(target: UserRow) {
        `coupon:user:${id}`, `license:user:${id}`, `code:user:${id}`],
     ),
     ...(isOwnerAdmin ? [stmt("DELETE FROM backup_config", [])] : []),
+    // Fase 4: organização avançada some com a conta; espaços/grupos
+    // de outras pessoas perdem só a participação de quem saiu.
+    stmt("DELETE FROM trash_items WHERE user_id = ?"),
+    stmt("DELETE FROM tx_templates WHERE user_id = ?"),
+    stmt("DELETE FROM category_rules WHERE user_id = ?"),
+    stmt("DELETE FROM attachments WHERE user_id = ?"),
+    stmt("DELETE FROM reminders WHERE user_id = ?"),
+    stmt(`DELETE FROM family_entries WHERE space_id IN
+            (SELECT id FROM family_spaces WHERE owner_id = ?)`),
+    stmt(`DELETE FROM family_members WHERE space_id IN
+            (SELECT id FROM family_spaces WHERE owner_id = ?)`),
+    stmt("DELETE FROM family_members WHERE user_id = ?"),
+    stmt("DELETE FROM family_spaces WHERE owner_id = ?"),
+    stmt(`DELETE FROM split_group_shares WHERE expense_id IN
+            (SELECT e.id FROM split_group_expenses e
+             JOIN split_groups g ON g.id = e.group_id WHERE g.owner_id = ?)`),
+    stmt(`DELETE FROM split_group_expenses WHERE group_id IN
+            (SELECT id FROM split_groups WHERE owner_id = ?)`),
+    stmt(`DELETE FROM split_group_settlements WHERE group_id IN
+            (SELECT id FROM split_groups WHERE owner_id = ?)`),
+    stmt(`DELETE FROM split_group_members WHERE group_id IN
+            (SELECT id FROM split_groups WHERE owner_id = ?)`),
+    stmt("UPDATE split_group_members SET user_id = NULL WHERE user_id = ?"),
+    stmt("DELETE FROM split_groups WHERE owner_id = ?"),
+    stmt(`DELETE FROM shared_goal_contributions WHERE user_id = ?
+            OR goal_id IN (SELECT id FROM shared_goals
+                           WHERE creator_id = ? OR partner_id = ?)`, [id, id]),
+    stmt("DELETE FROM shared_goals WHERE creator_id = ? OR partner_id = ?", [id]),
     stmt("DELETE FROM users WHERE id = ?"),
   ];
   await batchExec(writes);
@@ -4291,6 +4327,184 @@ async function assertNotLastAdmin(target: UserRow, verb: string) {
     throw new Error(`Não é possível ${verb} o único administrador do painel.`);
   }
 }
+
+
+/* ---------------- Fase 4: organização avançada ----------------
+   Lixeira 30 dias, modelos, regras, comprovantes privados,
+   lembretes, família/casal, grupos com acerto, objetivos a dois,
+   histórico, assistente, status, novidades, ajuda e exportação
+   premium. Leitura do que já existe nunca é barrada por plano;
+   criar/usar exige o recurso "organizacao". */
+
+const TRASH_DAYS = 30;
+const MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024;
+const MAX_ATTACHMENTS_PER_USER = 200;
+const MAX_ATTACHMENT_TOTAL_BYTES = 50 * 1024 * 1024;
+
+async function phase4Gate(user: UserRow) {
+  await assertEntitlement(user, "organizacao");
+}
+async function phase4Activity(
+  user: UserRow, action: string, detail: string | null, ctx?: ActionContext,
+) {
+  await logAudit(user, action, detail, ctx);
+}
+async function purgeExpiredTrash(userId?: number) {
+  if (userId) {
+    await exec(
+      "DELETE FROM trash_items WHERE user_id = ? AND expires_at <= ?",
+      [userId, Date.now()],
+    );
+  } else {
+    await exec("DELETE FROM trash_items WHERE expires_at <= ?", [Date.now()]);
+  }
+}
+/** Foto do lançamento excluído para a lixeira (30 dias). */
+async function moveTxToTrash(userId: number, targets: TxRow[]) {
+  if (!targets.length) return;
+  const cats = await query(
+    "SELECT * FROM categories WHERE user_id = ?", [userId], toCatRow,
+  );
+  const catById = new Map(cats.map((c) => [c.id, c]));
+  const now = Date.now();
+  for (const t of targets) {
+    const cat = catById.get(t.categoryId);
+    const payload = JSON.stringify({
+      tx: t,
+      category: cat
+        ? { name: cat.name, type: cat.type, color: cat.color } : null,
+    });
+    await exec(
+      `INSERT INTO trash_items
+         (user_id, kind, label, amount_cents, payload, deleted_at, expires_at)
+       VALUES (?, 'lancamento', ?, ?, ?, ?, ?)`,
+      [userId,
+       (t.description || cat?.name || "Lançamento").slice(0, 140),
+       t.amountCents, payload, now, now + TRASH_DAYS * 24 * 60 * 60 * 1000],
+    );
+  }
+}
+async function loadCategoryRules(userId: number): Promise<CategoryRule[]> {
+  return query(
+    `SELECT * FROM category_rules WHERE user_id = ? AND active = 1
+     ORDER BY priority DESC, id ASC`,
+    [userId],
+    (r) => ({
+      id: num(r.id), pattern: String(r.pattern),
+      categoryId: num(r.category_id),
+      type: String(r.type) === "receita" ? "receita" as const : "despesa" as const,
+      priority: num(r.priority), active: bool(r.active),
+    }),
+  );
+}
+/** Aplica regra automática na criação: descrição que casa entra na
+    categoria da regra (se ela ainda existir e for do mesmo tipo). */
+async function applyCategoryRule(
+  userId: number, type: "receita" | "despesa",
+  description: string, categoryId: number,
+): Promise<number> {
+  try {
+    const rules = await loadCategoryRules(userId);
+    const hit = matchCategoryRule(rules, type, description);
+    if (!hit) return categoryId;
+    const cat = await ownCategory(userId, hit.categoryId);
+    return cat && cat.type === type ? cat.id : categoryId;
+  } catch { return categoryId; }
+}
+async function targetByUsername(username: string, selfId: number) {
+  const target = await queryOne(
+    "SELECT * FROM users WHERE lower(username) = ?",
+    [normalizeUsername(username)], toUserRow,
+  );
+  if (!target || target.suspended || target.id === selfId) return null;
+  return target;
+}
+type FamilyMemberRow = {
+  id: number; spaceId: number; userId: number; role: string;
+  status: string; name: string; username: string | null;
+};
+async function familyMembership(spaceId: number, userId: number) {
+  return queryOne(
+    `SELECT m.*, u.name AS member_name, u.username AS member_username
+     FROM family_members m JOIN users u ON u.id = m.user_id
+     WHERE m.space_id = ? AND m.user_id = ?`,
+    [spaceId, userId],
+    (r): FamilyMemberRow => ({
+      id: num(r.id), spaceId: num(r.space_id), userId: num(r.user_id),
+      role: String(r.role), status: String(r.status),
+      name: String(r.member_name),
+      username: r.member_username ? String(r.member_username) : null,
+    }),
+  );
+}
+async function requireFamily(spaceId: number, userId: number, roles?: string[]) {
+  const space = await queryOne(
+    "SELECT * FROM family_spaces WHERE id = ?", [spaceId],
+    (r) => ({
+      id: num(r.id), ownerId: num(r.owner_id), name: String(r.name),
+      kind: String(r.kind),
+    }),
+  );
+  const member = space ? await familyMembership(spaceId, userId) : null;
+  if (!space || !member || member.status !== "ativo") {
+    throw new Error("Espaço compartilhado não encontrado.");
+  }
+  if (roles && !roles.includes(member.role)) {
+    throw new Error("Seu papel neste espaço não permite isso. Peça ao dono do espaço.");
+  }
+  return { space, member };
+}
+async function splitGroupAccess(groupId: number, userId: number) {
+  const group = await queryOne(
+    "SELECT * FROM split_groups WHERE id = ?", [groupId],
+    (r) => ({ id: num(r.id), ownerId: num(r.owner_id), name: String(r.name) }),
+  );
+  if (!group) throw new Error("Grupo não encontrado.");
+  if (group.ownerId !== userId) {
+    const member = await queryOne(
+      "SELECT id FROM split_group_members WHERE group_id = ? AND user_id = ?",
+      [groupId, userId], (r) => num(r.id),
+    );
+    if (!member) throw new Error("Grupo não encontrado.");
+  }
+  return group;
+}
+function sniffAttachmentType(bytes: Uint8Array): string | null {
+  const image = sniffImageType(bytes);
+  if (image) return image;
+  // PDF: assinatura %PDF-
+  if (bytes.length > 5 && bytes[0] === 0x25 && bytes[1] === 0x50
+      && bytes[2] === 0x44 && bytes[3] === 0x46 && bytes[4] === 0x2d) {
+    return "application/pdf";
+  }
+  return null;
+}
+const ACTIVITY_LABELS: Record<string, string> = {
+  login: "Entrada na conta", login_falhou: "Tentativa de entrada recusada",
+  registro: "Conta criada", senha_trocada: "Senha trocada",
+  "2fa_ativado": "2FA ativado", "2fa_desativado": "2FA desativado",
+  passkey_registrada: "Passkey registrada",
+  passkey_removida: "Passkey removida",
+  sessao_revogada: "Sessão encerrada",
+  sessoes_revogadas: "Outras sessões encerradas",
+  aparelho_revogado: "Aparelho esquecido",
+  perfil_atualizado: "Perfil atualizado",
+  codigos_recuperacao_conta: "Códigos de recuperação gerados",
+  licenca_resgatada: "Licença resgatada", cupom_resgatado: "Cupom resgatado",
+  lancamento_excluido: "Lançamento excluído (foi para a lixeira)",
+  lixeira_restaurado: "Lançamento restaurado da lixeira",
+  lixeira_esvaziada: "Lixeira esvaziada",
+  modelo_criado: "Modelo de lançamento criado",
+  regra_criada: "Regra automática criada",
+  comprovante_anexado: "Comprovante anexado",
+  comprovante_excluido: "Comprovante excluído",
+  lembrete_criado: "Lembrete criado",
+  familia_criada: "Espaço de família/casal criado",
+  familia_convite: "Convite de família/casal enviado",
+  grupo_divisao_criado: "Grupo de divisão criado",
+  objetivo_dois_criado: "Objetivo a dois criado",
+  exportacao_premium: "Exportação premium gerada",
+};
 
 export const actions: Record<string, Handler> = {
   /* ---------- Conta e acesso ---------- */
@@ -9452,7 +9666,13 @@ export const actions: Record<string, Handler> = {
     async (args) => {
       const user = await requireUser(args.token);
       await ensureDefaults(user.id);
-      const cat = await ownCategory(user.id, args.categoryId);
+      // Regra automática (fase 4): descrição que casa entra na
+      // categoria da regra, salvo vínculo de caixinha de
+      // Investimentos informado (aí a escolha da pessoa manda).
+      const ruledCategoryId = args.caixinhaId
+        ? args.categoryId
+        : await applyCategoryRule(user.id, args.type, args.description, args.categoryId);
+      const cat = await ownCategory(user.id, ruledCategoryId);
       if (!cat || cat.type !== args.type) throw new Error("Categoria inválida para este tipo de lançamento.");
       const caixinhaId = await validateCaixinhaLink(user.id, cat, args.caixinhaId ?? null);
       const payment = normalizePayment(args.paymentMethod, args.cardLabel);
@@ -9536,7 +9756,7 @@ export const actions: Record<string, Handler> = {
               payment_method, card_label, caixinha_id, source_caixinha_id,
               source_caixinha_cents, trip_id, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
-          [user.id, args.type, v.amountCents, v.date, args.categoryId, args.description,
+          [user.id, args.type, v.amountCents, v.date, ruledCategoryId, args.description,
             v.recurring ? 1 : 0, seriesId, v.status,
             v.installmentCurrent, v.installmentTotal,
             payment.paymentMethod, payment.cardLabel, caixinhaId,
@@ -9668,7 +9888,7 @@ export const actions: Record<string, Handler> = {
       token: tokenField, id: z.number().int().positive(),
       mode: z.enum(["um", "futuros"]).default("um"),
     }),
-    async (args) => {
+    async (args, ctx) => {
       const user = await requireUser(args.token);
       const tx = await ownTransaction(user.id, args.id);
       if (!tx) throw new Error("Lançamento não encontrado.");
@@ -9691,6 +9911,10 @@ export const actions: Record<string, Handler> = {
         (r) => num(r.id),
       );
       await commitCaixinhaPlan(user.id, caixinhaPlan);
+      // Lixeira (fase 4): foto por 30 dias para restaurar.
+      await moveTxToTrash(user.id, targets);
+      await phase4Activity(user, "lancamento_excluido",
+        tx.description || null, ctx);
       // "Este e os próximos" encerra a recorrência: o que sobrou da
       // série não gera ocorrências novas ao abrir o painel.
       if (args.mode === "futuros" && tx.seriesId) {
@@ -9791,6 +10015,7 @@ export const actions: Record<string, Handler> = {
         (r) => num(r.id),
       );
       await commitCaixinhaPlan(user.id, caixinhaPlan);
+      await moveTxToTrash(user.id, targets);
       return { deleted: rows.length };
     },
   ),
@@ -10043,13 +10268,26 @@ export const actions: Record<string, Handler> = {
         categoriesCreated += 1;
       }
 
+      // Regras automáticas (fase 4) valem também na importação:
+      // descrição que casa entra na categoria da regra.
+      const importRules = await loadCategoryRules(user.id).catch(() => []);
+      const ruledCatId = (
+        e: { type: "receita" | "despesa"; description: string },
+        fallback: number,
+      ) => {
+        const hit = matchCategoryRule(importRules, e.type, e.description);
+        return hit && cats.concat([...catByKey.values()])
+          .some((c) => c.id === hit.categoryId && c.type === e.type)
+          ? hit.categoryId : fallback;
+      };
+
       // Atualiza os que casaram e mudaram; idênticos contam como pulados.
       let updated = 0;
       const updateStatements: { sql: string; args: (string | number | null)[] }[] = [];
       for (const { entry: e, existing } of matched) {
         const payment = normalizePayment(e.paymentMethod, e.cardLabel);
         const cat = catByKey.get(`${e.type}:${e.category.trim().toLowerCase()}`);
-        const categoryId = cat?.id ?? existing.categoryId;
+        const categoryId = ruledCatId(e, cat?.id ?? existing.categoryId);
         if (
           categoryId === existing.categoryId &&
           payment.paymentMethod === existing.paymentMethod &&
@@ -10079,7 +10317,8 @@ export const actions: Record<string, Handler> = {
           return {
             sql: insertSql,
             args: [
-              user.id, e.type, e.amountCents, e.date, cat?.id ?? 0, e.description,
+              user.id, e.type, e.amountCents, e.date,
+              ruledCatId(e, cat?.id ?? 0), e.description,
               payment.paymentMethod, payment.cardLabel, now, now,
             ] as (string | number | null)[],
           };
@@ -12301,6 +12540,1677 @@ export const actions: Record<string, Handler> = {
       return { payments: rows };
     },
   ),
+
+  /* ---------- Fase 4: organização avançada ---------- */
+
+  publicStatus: defineAction(
+    z.object({}),
+    async () => {
+      const started = Date.now();
+      let database = true;
+      try {
+        await queryOne("SELECT 1 AS n", [], (r) => num(r.n));
+      } catch { database = false; }
+      const maintenance = await maintenanceEnabled().catch(() => false);
+      return {
+        ok: database && !maintenance,
+        checkedAt: new Date().toISOString(),
+        latencyMs: Date.now() - started,
+        services: [
+          { id: "site", label: "Site e painel",
+            status: maintenance ? "manutencao" : "operacional" },
+          { id: "banco", label: "Banco de dados",
+            status: database ? "operacional" : "indisponivel" },
+          { id: "app", label: "Aplicativo Android",
+            status: maintenance ? "manutencao" : "operacional" },
+          { id: "backup", label: "Backup criptografado",
+            status: database ? "operacional" : "indisponivel" },
+        ],
+        maintenance,
+      };
+    },
+  ),
+
+  phase4Overview: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      await ensureDefaults(user.id);
+      await purgeExpiredTrash(user.id);
+      const today = saoPauloDateKey(Date.now());
+      const { entitlements } = await effectiveEntitlements(user);
+      const locked = user.role !== "admin" && !entitlements.organizacao;
+      const cats = await query(
+        "SELECT * FROM categories WHERE user_id = ? ORDER BY type, sort, id",
+        [user.id], toCatRow,
+      );
+      const catById = new Map(cats.map((c) => [c.id, c]));
+      const trash = await query(
+        `SELECT * FROM trash_items WHERE user_id = ?
+         ORDER BY deleted_at DESC, id DESC LIMIT 200`,
+        [user.id],
+        (r) => ({
+          id: num(r.id), label: String(r.label),
+          amountCents: num(r.amount_cents),
+          deletedAt: new Date(num(r.deleted_at)).toISOString(),
+          expiresAt: new Date(num(r.expires_at)).toISOString(),
+          daysLeft: Math.max(0, Math.ceil(
+            (num(r.expires_at) - Date.now()) / 86_400_000)),
+        }),
+      );
+      const templates = await query(
+        "SELECT * FROM tx_templates WHERE user_id = ? ORDER BY name, id",
+        [user.id],
+        (r) => ({
+          id: num(r.id), name: String(r.name),
+          type: String(r.type) as "receita" | "despesa",
+          amountCents: numOrNull(r.amount_cents),
+          categoryId: num(r.category_id),
+          categoryName: catById.get(num(r.category_id))?.name ?? "Sem categoria",
+          description: String(r.description ?? ""),
+          paymentMethod: (r.payment_method as string | null) ?? null,
+          cardLabel: (r.card_label as string | null) ?? null,
+          status: String(r.status),
+        }),
+      );
+      const rules = await query(
+        `SELECT * FROM category_rules WHERE user_id = ?
+         ORDER BY priority DESC, id ASC`,
+        [user.id],
+        (r) => ({
+          id: num(r.id), pattern: String(r.pattern),
+          categoryId: num(r.category_id),
+          categoryName: catById.get(num(r.category_id))?.name ?? "Sem categoria",
+          type: String(r.type), priority: num(r.priority),
+          active: bool(r.active),
+        }),
+      );
+      const attachments = await query(
+        `SELECT a.id, a.transaction_id, a.filename, a.content_type,
+                a.byte_size, a.created_at, t.description AS tx_description,
+                t.date AS tx_date
+         FROM attachments a
+         LEFT JOIN transactions t
+           ON t.id = a.transaction_id AND t.user_id = a.user_id
+         WHERE a.user_id = ? ORDER BY a.created_at DESC, a.id DESC LIMIT 200`,
+        [user.id],
+        (r) => ({
+          id: num(r.id), transactionId: numOrNull(r.transaction_id),
+          filename: String(r.filename), contentType: String(r.content_type),
+          byteSize: num(r.byte_size),
+          createdAt: new Date(num(r.created_at)).toISOString(),
+          txDescription: r.tx_description ? String(r.tx_description) : null,
+          txDate: r.tx_date ? String(r.tx_date) : null,
+        }),
+      );
+      const attachmentBytes = attachments.reduce((s, a) => s + a.byteSize, 0);
+      // Lembretes próprios + inteligentes (pendentes e metas).
+      const reminders = await query(
+        `SELECT * FROM reminders WHERE user_id = ?
+         ORDER BY done_at IS NOT NULL, due_date ASC, id ASC LIMIT 100`,
+        [user.id],
+        (r) => ({
+          id: num(r.id), title: String(r.title),
+          dueDate: String(r.due_date), kind: String(r.kind),
+          note: r.note ? String(r.note) : null,
+          repeatKind: String(r.repeat_kind),
+          done: r.done_at !== null && r.done_at !== undefined,
+          daysLeft: diffDaysKey(today, String(r.due_date)),
+        }),
+      );
+      // Notifica lembrete vencendo (uma vez por data).
+      for (const r of reminders) {
+        if (!r.done && r.daysLeft <= 3 && r.daysLeft >= -7) {
+          const row = await queryOne(
+            "SELECT notified_for FROM reminders WHERE id = ? AND user_id = ?",
+            [r.id, user.id],
+            (x) => (x.notified_for ? String(x.notified_for) : null),
+          );
+          if (row !== r.dueDate) {
+            await exec(
+              "UPDATE reminders SET notified_for = ? WHERE id = ? AND user_id = ?",
+              [r.dueDate, r.id, user.id],
+            );
+            await notifyUser(user.id, {
+              type: "reminder", title: "Lembrete",
+              message: r.daysLeft < 0
+                ? `“${r.title}” venceu em ${r.dueDate.split("-").reverse().join("/")}.`
+                : r.daysLeft === 0
+                  ? `“${r.title}” é hoje.`
+                  : `“${r.title}” vence em ${r.daysLeft} dia(s).`,
+              linkKind: "reminder", linkId: r.id,
+            });
+          }
+        }
+      }
+      const pendingSoon = await query(
+        `SELECT * FROM transactions
+         WHERE user_id = ? AND status = 'pendente' AND date <= ?
+         ORDER BY date ASC, id ASC LIMIT 20`,
+        [user.id, addDaysKey(today, 7)], toTxRow,
+      );
+      const smartReminders = pendingSoon.map((t) => ({
+        id: `tx-${t.id}`,
+        title: t.type === "despesa" ? "Conta a pagar" : "Valor a receber",
+        detail: `${t.description || catById.get(t.categoryId)?.name || "Lançamento"} · ${formatBRL(t.amountCents)}`,
+        dueDate: t.date, daysLeft: diffDaysKey(today, t.date),
+      }));
+      // Família/casal
+      const familyRows = await query(
+        `SELECT s.id, s.owner_id, s.name, s.kind, m.role, m.status
+         FROM family_spaces s
+         JOIN family_members m ON m.space_id = s.id AND m.user_id = ?
+         WHERE m.status IN ('ativo', 'pendente')
+         ORDER BY s.created_at DESC, s.id DESC`,
+        [user.id],
+        (r) => ({
+          id: num(r.id), ownerId: num(r.owner_id), name: String(r.name),
+          kind: String(r.kind), myRole: String(r.role),
+          myStatus: String(r.status),
+        }),
+      );
+      const family = [];
+      for (const space of familyRows) {
+        const members = await query(
+          `SELECT m.id, m.user_id, m.role, m.status, u.name, u.username
+           FROM family_members m JOIN users u ON u.id = m.user_id
+           WHERE m.space_id = ? AND m.status <> 'recusado'
+           ORDER BY m.created_at ASC, m.id ASC`,
+          [space.id],
+          (r) => ({
+            id: num(r.id), userId: num(r.user_id), role: String(r.role),
+            status: String(r.status), name: String(r.name),
+            username: r.username ? String(r.username) : null,
+            isMe: num(r.user_id) === user.id,
+          }),
+        );
+        const entries = space.myStatus === "ativo" ? await query(
+          `SELECT e.*, u.name AS author_name FROM family_entries e
+           JOIN users u ON u.id = e.created_by
+           WHERE e.space_id = ? ORDER BY e.date DESC, e.id DESC LIMIT 100`,
+          [space.id],
+          (r) => ({
+            id: num(r.id), createdBy: num(r.created_by),
+            authorName: String(r.author_name),
+            type: String(r.type), amountCents: num(r.amount_cents),
+            description: String(r.description ?? ""),
+            categoryName: r.category_name ? String(r.category_name) : null,
+            date: String(r.date), isMine: num(r.created_by) === user.id,
+          }),
+        ) : [];
+        const income = entries.filter((e) => e.type === "receita")
+          .reduce((s, e) => s + e.amountCents, 0);
+        const expense = entries.filter((e) => e.type === "despesa")
+          .reduce((s, e) => s + e.amountCents, 0);
+        family.push({
+          ...space, members, entries,
+          totals: { incomeCents: income, expenseCents: expense,
+                    balanceCents: income - expense },
+        });
+      }
+      // Grupos de divisão
+      const groupRows = await query(
+        `SELECT DISTINCT g.id, g.owner_id, g.name FROM split_groups g
+         LEFT JOIN split_group_members m
+           ON m.group_id = g.id AND m.user_id = ?
+         WHERE g.owner_id = ? OR m.id IS NOT NULL
+         ORDER BY g.created_at DESC, g.id DESC`,
+        [user.id, user.id],
+        (r) => ({ id: num(r.id), ownerId: num(r.owner_id),
+                  name: String(r.name) }),
+      );
+      const groups = [];
+      for (const g of groupRows) {
+        const members = await query(
+          `SELECT * FROM split_group_members WHERE group_id = ?
+           ORDER BY created_at ASC, id ASC`,
+          [g.id],
+          (r) => ({ id: num(r.id), userId: numOrNull(r.user_id),
+                    name: String(r.name) }),
+        );
+        const expenses = await query(
+          `SELECT * FROM split_group_expenses WHERE group_id = ?
+           ORDER BY date DESC, id DESC LIMIT 200`,
+          [g.id],
+          (r) => ({
+            id: num(r.id), paidByMemberId: num(r.paid_by_member_id),
+            description: String(r.description),
+            amountCents: num(r.amount_cents), date: String(r.date),
+          }),
+        );
+        const shares = expenses.length ? await query(
+          `SELECT s.* FROM split_group_shares s
+           JOIN split_group_expenses e ON e.id = s.expense_id
+           WHERE e.group_id = ?`,
+          [g.id],
+          (r) => ({ expenseId: num(r.expense_id),
+                    memberId: num(r.member_id),
+                    shareCents: num(r.share_cents) }),
+        ) : [];
+        const settlements = await query(
+          `SELECT * FROM split_group_settlements WHERE group_id = ?
+           ORDER BY date DESC, id DESC LIMIT 200`,
+          [g.id],
+          (r) => ({
+            id: num(r.id), fromMemberId: num(r.from_member_id),
+            toMemberId: num(r.to_member_id),
+            amountCents: num(r.amount_cents), date: String(r.date),
+          }),
+        );
+        const balanceBy = new Map(members.map((m) => [m.id, 0]));
+        for (const e of expenses) {
+          balanceBy.set(e.paidByMemberId,
+            (balanceBy.get(e.paidByMemberId) ?? 0) + e.amountCents);
+        }
+        for (const s of shares) {
+          balanceBy.set(s.memberId,
+            (balanceBy.get(s.memberId) ?? 0) - s.shareCents);
+        }
+        for (const s of settlements) {
+          balanceBy.set(s.fromMemberId,
+            (balanceBy.get(s.fromMemberId) ?? 0) + s.amountCents);
+          balanceBy.set(s.toMemberId,
+            (balanceBy.get(s.toMemberId) ?? 0) - s.amountCents);
+        }
+        const nameOf = (id: number) =>
+          members.find((m) => m.id === id)?.name ?? "Pessoa";
+        groups.push({
+          ...g, isOwner: g.ownerId === user.id,
+          members: members.map((m) => ({
+            ...m, balanceCents: balanceBy.get(m.id) ?? 0,
+          })),
+          expenses: expenses.map((e) => ({
+            ...e, paidByName: nameOf(e.paidByMemberId),
+          })),
+          settlements: settlements.map((s) => ({
+            ...s, fromName: nameOf(s.fromMemberId),
+            toName: nameOf(s.toMemberId),
+          })),
+          suggestions: suggestSettlements(
+            members.map((m) => ({
+              memberId: m.id, balanceCents: balanceBy.get(m.id) ?? 0,
+            })),
+          ).map((s) => ({
+            ...s, fromName: nameOf(s.fromMemberId),
+            toName: nameOf(s.toMemberId),
+          })),
+          totalCents: expenses.reduce((s, e) => s + e.amountCents, 0),
+        });
+      }
+      // Objetivos a dois
+      const goalRows = await query(
+        `SELECT g.*, cu.name AS creator_name, cu.username AS creator_username,
+                pu.name AS partner_name, pu.username AS partner_username
+         FROM shared_goals g
+         JOIN users cu ON cu.id = g.creator_id
+         JOIN users pu ON pu.id = g.partner_id
+         WHERE (g.creator_id = ? OR g.partner_id = ?)
+           AND g.status <> 'cancelado'
+         ORDER BY g.created_at DESC, g.id DESC LIMIT 50`,
+        [user.id, user.id],
+        (r) => ({
+          id: num(r.id), creatorId: num(r.creator_id),
+          partnerId: num(r.partner_id), title: String(r.title),
+          targetCents: num(r.target_cents),
+          deadline: r.deadline ? String(r.deadline) : null,
+          status: String(r.status),
+          creatorName: String(r.creator_name),
+          partnerName: String(r.partner_name),
+          otherName: num(r.creator_id) === user.id
+            ? String(r.partner_name) : String(r.creator_name),
+          otherUsername: num(r.creator_id) === user.id
+            ? (r.partner_username ? String(r.partner_username) : null)
+            : (r.creator_username ? String(r.creator_username) : null),
+          role: num(r.creator_id) === user.id ? "creator" : "partner",
+        }),
+      );
+      const sharedGoals = [];
+      for (const goal of goalRows) {
+        const contributions = await query(
+          `SELECT c.*, u.name AS author_name
+           FROM shared_goal_contributions c
+           JOIN users u ON u.id = c.user_id
+           WHERE c.goal_id = ? ORDER BY c.date DESC, c.id DESC LIMIT 100`,
+          [goal.id],
+          (r) => ({
+            id: num(r.id), userId: num(r.user_id),
+            authorName: String(r.author_name),
+            amountCents: num(r.amount_cents),
+            note: r.note ? String(r.note) : null,
+            date: String(r.date), isMine: num(r.user_id) === user.id,
+          }),
+        );
+        const mine = contributions.filter((c) => c.userId === user.id)
+          .reduce((s, c) => s + c.amountCents, 0);
+        const theirs = contributions.filter((c) => c.userId !== user.id)
+          .reduce((s, c) => s + c.amountCents, 0);
+        sharedGoals.push({
+          ...goal, contributions, myCents: mine, otherCents: theirs,
+          totalCents: mine + theirs,
+          progressPercent: goal.targetCents > 0
+            ? Math.min(100, Math.round(((mine + theirs) / goal.targetCents) * 100))
+            : 0,
+          done: mine + theirs >= goal.targetCents,
+        });
+      }
+      // Histórico de atividades da própria conta.
+      const auditRows = await query(
+        `SELECT action, detail, created_at FROM audit_log
+         WHERE actor_user_id = ? ORDER BY created_at DESC, id DESC LIMIT 60`,
+        [user.id],
+        (r) => ({
+          action: String(r.action),
+          label: ACTIVITY_LABELS[String(r.action)] ?? String(r.action),
+          detail: r.detail ? String(r.detail) : null,
+          createdAt: new Date(num(r.created_at)).toISOString(),
+        }),
+      );
+      const loginRows = await query(
+        `SELECT method, device_label, created_at FROM login_events
+         WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 30`,
+        [user.id],
+        (r) => ({
+          action: "login",
+          label: `Entrada (${String(r.method)})`,
+          detail: r.device_label ? String(r.device_label) : null,
+          createdAt: new Date(num(r.created_at)).toISOString(),
+        }),
+      );
+      const activity = [...auditRows, ...loginRows]
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, 60);
+      const passkeyCount = await count(
+        "SELECT count(*) AS n FROM passkey_credentials WHERE user_id = ?",
+        [user.id],
+      );
+      const recentTx = await query(
+        `SELECT t.id, t.description, t.date, t.amount_cents, t.type,
+                c.name AS category_name
+         FROM transactions t JOIN categories c ON c.id = t.category_id
+         WHERE t.user_id = ? ORDER BY t.date DESC, t.id DESC LIMIT 50`,
+        [user.id],
+        (r) => ({
+          id: num(r.id),
+          label: `${String(r.description || r.category_name)} · ${String(r.date).split("-").reverse().join("/")} · ${formatBRL(num(r.amount_cents))}`,
+        }),
+      );
+      return {
+        locked, today,
+        categories: cats.map((c) => ({
+          id: c.id, name: c.name, type: c.type, color: c.color,
+        })),
+        trash, templates, rules, attachments, attachmentBytes,
+        reminders, smartReminders, family, groups, sharedGoals,
+        activity, passkeyCount, recentTx,
+        updates: PRODUCT_UPDATES, help: HELP_TOPICS,
+      };
+    },
+  ),
+
+  trashRestore: defineAction(
+    z.object({ token: tokenField, id: z.number().int().positive() }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      await purgeExpiredTrash(user.id);
+      const item = await queryOne(
+        "SELECT * FROM trash_items WHERE id = ? AND user_id = ?",
+        [args.id, user.id],
+        (r) => ({ id: num(r.id), payload: String(r.payload),
+                  label: String(r.label) }),
+      );
+      if (!item) throw new Error("Item não está mais na lixeira (pode ter passado dos 30 dias).");
+      let parsed: { tx: TxRow; category: { name: string; type: string; color: string } | null };
+      try { parsed = JSON.parse(item.payload); }
+      catch { throw new Error("Não foi possível restaurar este item."); }
+      const t = parsed.tx;
+      await ensureDefaults(user.id);
+      let cat = await ownCategory(user.id, t.categoryId);
+      if (!cat || cat.type !== t.type) {
+        const name = parsed.category?.name ?? "Outros";
+        cat = await queryOne(
+          `SELECT * FROM categories WHERE user_id = ? AND type = ?
+             AND lower(name) = lower(?) LIMIT 1`,
+          [user.id, t.type, name], toCatRow,
+        );
+        if (!cat) {
+          const inserted = await queryOne(
+            `INSERT INTO categories (user_id, type, name, color, is_default, sort, created_at)
+             VALUES (?, ?, ?, ?, 0, 100, ?) RETURNING *`,
+            [user.id, t.type, name.slice(0, 40),
+             /^#[0-9a-fA-F]{6}$/.test(parsed.category?.color ?? "")
+               ? parsed.category!.color : "#64748B", Date.now()],
+            toCatRow,
+          );
+          cat = inserted;
+        }
+      }
+      if (!cat) throw new Error("Não foi possível restaurar a categoria.");
+      // Vínculos que não existem mais voltam vazios, sem travar.
+      const caixinhaId = t.caixinhaId
+        && await ownCaixinha(user.id, t.caixinhaId) ? t.caixinhaId : null;
+      const sourceCaixinhaId = t.sourceCaixinhaId
+        && await ownCaixinha(user.id, t.sourceCaixinhaId)
+        ? t.sourceCaixinhaId : null;
+      const tripId = t.tripId && await ownTrip(user.id, t.tripId)
+        ? t.tripId : null;
+      await assertTransactionRoom(user.id, 1);
+      const deltas = new Map<number, number>();
+      addEffect(deltas, caixinhaEffectOf({
+        type: t.type, amountCents: t.amountCents, status: t.status,
+        caixinhaId, sourceCaixinhaId,
+        sourceCaixinhaCents: t.sourceCaixinhaCents,
+      }), 1);
+      const plan = await planCaixinhaDeltas(user.id, deltas, false);
+      const now = Date.now();
+      const inserted = await queryOne(
+        `INSERT INTO transactions
+           (user_id, type, amount_cents, date, category_id, description,
+            recurring, series_id, status, installment_current,
+            installment_total, payment_method, card_label, caixinha_id,
+            source_caixinha_id, source_caixinha_cents, trip_id,
+            created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         RETURNING id`,
+        [user.id, t.type, t.amountCents, t.date, cat.id, t.description,
+         t.status, t.installmentCurrent, t.installmentTotal,
+         t.paymentMethod, t.cardLabel, caixinhaId, sourceCaixinhaId,
+         sourceCaixinhaId ? t.sourceCaixinhaCents : null, tripId, now, now],
+        (r) => num(r.id),
+      );
+      await commitCaixinhaPlan(user.id, plan);
+      await exec(
+        "DELETE FROM trash_items WHERE id = ? AND user_id = ?",
+        [args.id, user.id],
+      );
+      await phase4Activity(user, "lixeira_restaurado", item.label, ctx);
+      return { ok: true, id: inserted ?? 0 };
+    },
+  ),
+
+  trashDeleteForever: defineAction(
+    z.object({
+      token: tokenField,
+      id: z.number().int().positive().nullable().optional(),
+    }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      if (args.id) {
+        await exec(
+          "DELETE FROM trash_items WHERE id = ? AND user_id = ?",
+          [args.id, user.id],
+        );
+      } else {
+        await exec("DELETE FROM trash_items WHERE user_id = ?", [user.id]);
+        await phase4Activity(user, "lixeira_esvaziada", null, ctx);
+      }
+      return { ok: true };
+    },
+  ),
+
+  templateSave: defineAction(
+    z.object({
+      token: tokenField,
+      id: z.number().int().positive().nullable().optional(),
+      name: z.string().trim().min(1, "Dê um nome ao modelo.").max(60),
+      type: typeEnum,
+      amountCents: amountField("Informe um valor válido.")
+        .nullable().optional(),
+      categoryId: z.number().int().positive(),
+      description: z.string().trim().max(140).default(""),
+      paymentMethod: paymentMethodEnum.nullable().optional(),
+      cardLabel: z.string().trim().max(60).nullable().optional(),
+      status: statusEnum.default("pago"),
+    }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      await phase4Gate(user);
+      const cat = await ownCategory(user.id, args.categoryId);
+      if (!cat || cat.type !== args.type) {
+        throw new Error("Categoria inválida para este modelo.");
+      }
+      const payment = normalizePayment(args.paymentMethod, args.cardLabel);
+      const now = Date.now();
+      if (args.id) {
+        const res = await exec(
+          `UPDATE tx_templates SET name = ?, type = ?, amount_cents = ?,
+             category_id = ?, description = ?, payment_method = ?,
+             card_label = ?, status = ?, updated_at = ?
+           WHERE id = ? AND user_id = ?`,
+          [args.name, args.type, args.amountCents ?? null, args.categoryId,
+           args.description, payment.paymentMethod, payment.cardLabel,
+           args.status, now, args.id, user.id],
+        );
+        if (!Number(res.rowsAffected ?? 0)) {
+          throw new Error("Modelo não encontrado.");
+        }
+        return { ok: true, id: args.id };
+      }
+      const total = await count(
+        "SELECT count(*) AS n FROM tx_templates WHERE user_id = ?", [user.id],
+      );
+      if (total >= 50) throw new Error("Limite de 50 modelos por conta.");
+      const inserted = await queryOne(
+        `INSERT INTO tx_templates
+           (user_id, name, type, amount_cents, category_id, description,
+            payment_method, card_label, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        [user.id, args.name, args.type, args.amountCents ?? null,
+         args.categoryId, args.description, payment.paymentMethod,
+         payment.cardLabel, args.status, now, now],
+        (r) => num(r.id),
+      );
+      await phase4Activity(user, "modelo_criado", args.name, ctx);
+      return { ok: true, id: inserted ?? 0 };
+    },
+  ),
+
+  templateDelete: defineAction(
+    z.object({ token: tokenField, id: z.number().int().positive() }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      await exec(
+        "DELETE FROM tx_templates WHERE id = ? AND user_id = ?",
+        [args.id, user.id],
+      );
+      return { ok: true };
+    },
+  ),
+
+  templateApply: defineAction(
+    z.object({
+      token: tokenField, id: z.number().int().positive(),
+      amountCents: amountField("Informe o valor do lançamento.")
+        .nullable().optional(),
+      date: dateField.optional(),
+      // Pix: a pergunta da caixinha continua obrigatória — a tela
+      // manda a resposta (null = conta comum) já respondida.
+      sourceCaixinhaId: z.number().int().positive().nullable().optional(),
+      sourceCaixinhaCents: z.number().int().positive().nullable().optional(),
+      sourceAnswered: z.boolean().default(false),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      await phase4Gate(user);
+      const tpl = await queryOne(
+        "SELECT * FROM tx_templates WHERE id = ? AND user_id = ?",
+        [args.id, user.id],
+        (r) => ({
+          id: num(r.id), type: String(r.type) as "receita" | "despesa",
+          amountCents: numOrNull(r.amount_cents),
+          categoryId: num(r.category_id),
+          description: String(r.description ?? ""),
+          paymentMethod: (r.payment_method as PaymentMethod | null) ?? null,
+          cardLabel: (r.card_label as string | null) ?? null,
+          status: String(r.status) as "pago" | "pendente",
+        }),
+      );
+      if (!tpl) throw new Error("Modelo não encontrado.");
+      const amount = args.amountCents ?? tpl.amountCents;
+      if (!amount) throw new Error("Este modelo não tem valor fixo: informe o valor.");
+      const cat = await ownCategory(user.id, tpl.categoryId);
+      if (!cat || cat.type !== tpl.type) {
+        throw new Error("A categoria deste modelo não existe mais. Edite o modelo.");
+      }
+      if (tpl.paymentMethod === "Pix" && !isInvestimentos(cat)
+          && !args.sourceAnswered) {
+        throw new Error("Responda se o dinheiro saiu de alguma caixinha.");
+      }
+      const source = await validateSourceCaixinha(
+        user.id, cat, tpl.type, tpl.paymentMethod,
+        args.sourceCaixinhaId ?? null, args.sourceCaixinhaCents ?? null,
+        amount,
+      );
+      if (source.id !== null) await assertEntitlement(user, "caixinhas");
+      await assertTransactionRoom(user.id, 1);
+      const deltas = new Map<number, number>();
+      addEffect(deltas, caixinhaEffectOf({
+        type: tpl.type, amountCents: amount, status: tpl.status,
+        caixinhaId: null, sourceCaixinhaId: source.id,
+        sourceCaixinhaCents: source.cents,
+      }), 1);
+      const plan = await planCaixinhaDeltas(user.id, deltas, true);
+      const now = Date.now();
+      const inserted = await queryOne(
+        `INSERT INTO transactions
+           (user_id, type, amount_cents, date, category_id, description,
+            recurring, series_id, status, installment_current,
+            installment_total, payment_method, card_label, caixinha_id,
+            source_caixinha_id, source_caixinha_cents, trip_id,
+            created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 0, NULL, ?, NULL, NULL, ?, ?, NULL, ?, ?, NULL, ?, ?)
+         RETURNING id`,
+        [user.id, tpl.type, amount,
+         args.date ?? saoPauloDateKey(now), tpl.categoryId, tpl.description,
+         tpl.status, tpl.paymentMethod, tpl.cardLabel,
+         source.id, source.cents, now, now],
+        (r) => num(r.id),
+      );
+      await commitCaixinhaPlan(user.id, plan);
+      return { ok: true, id: inserted ?? 0 };
+    },
+  ),
+
+  ruleSave: defineAction(
+    z.object({
+      token: tokenField,
+      id: z.number().int().positive().nullable().optional(),
+      pattern: z.string().trim().min(2, "Escreva pelo menos 2 letras do texto.").max(80),
+      categoryId: z.number().int().positive(),
+      priority: z.number().int().min(0).max(100).default(0),
+      active: z.boolean().default(true),
+    }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      await phase4Gate(user);
+      const cat = await ownCategory(user.id, args.categoryId);
+      if (!cat) throw new Error("Categoria não encontrada.");
+      const now = Date.now();
+      if (args.id) {
+        const res = await exec(
+          `UPDATE category_rules SET pattern = ?, category_id = ?, type = ?,
+             priority = ?, active = ?, updated_at = ?
+           WHERE id = ? AND user_id = ?`,
+          [args.pattern, args.categoryId, cat.type, args.priority,
+           args.active ? 1 : 0, now, args.id, user.id],
+        );
+        if (!Number(res.rowsAffected ?? 0)) throw new Error("Regra não encontrada.");
+        return { ok: true, id: args.id };
+      }
+      const total = await count(
+        "SELECT count(*) AS n FROM category_rules WHERE user_id = ?", [user.id],
+      );
+      if (total >= 100) throw new Error("Limite de 100 regras por conta.");
+      const inserted = await queryOne(
+        `INSERT INTO category_rules
+           (user_id, pattern, category_id, type, priority, active,
+            created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        [user.id, args.pattern, args.categoryId, cat.type, args.priority,
+         args.active ? 1 : 0, now, now],
+        (r) => num(r.id),
+      );
+      await phase4Activity(user, "regra_criada",
+        `${args.pattern} → ${cat.name}`, ctx);
+      return { ok: true, id: inserted ?? 0 };
+    },
+  ),
+
+  ruleDelete: defineAction(
+    z.object({ token: tokenField, id: z.number().int().positive() }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      await exec(
+        "DELETE FROM category_rules WHERE id = ? AND user_id = ?",
+        [args.id, user.id],
+      );
+      return { ok: true };
+    },
+  ),
+
+  ruleApplyExisting: defineAction(
+    z.object({ token: tokenField, id: z.number().int().positive() }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      await phase4Gate(user);
+      const rule = await queryOne(
+        "SELECT * FROM category_rules WHERE id = ? AND user_id = ?",
+        [args.id, user.id],
+        (r) => ({ pattern: String(r.pattern),
+                  categoryId: num(r.category_id), type: String(r.type) }),
+      );
+      if (!rule) throw new Error("Regra não encontrada.");
+      const cat = await ownCategory(user.id, rule.categoryId);
+      if (!cat) throw new Error("A categoria desta regra não existe mais.");
+      const rows = await query(
+        `SELECT id, description FROM transactions
+         WHERE user_id = ? AND type = ? AND category_id <> ?`,
+        [user.id, rule.type, rule.categoryId],
+        (r) => ({ id: num(r.id), description: String(r.description ?? "") }),
+        LARGE_QUERY_TIMEOUT_MS,
+      );
+      const needle = normalizePhase4(rule.pattern);
+      const hits = rows.filter((r) =>
+        normalizePhase4(r.description).includes(needle));
+      for (const hit of hits.slice(0, 1000)) {
+        await exec(
+          "UPDATE transactions SET category_id = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+          [rule.categoryId, Date.now(), hit.id, user.id],
+        );
+      }
+      return { ok: true, updated: Math.min(hits.length, 1000),
+               totalMatched: hits.length };
+    },
+  ),
+
+  attachmentUpload: defineAction(
+    z.object({
+      token: tokenField,
+      filename: z.string().trim().min(1, "Arquivo sem nome.").max(160),
+      // Base64 sem prefixo data:; teto ~2 MB de arquivo.
+      base64: z.string().min(1).max(2_900_000, "Comprovante grande demais (máximo de 2 MB)."),
+      transactionId: z.number().int().positive().nullable().optional(),
+    }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      await phase4Gate(user);
+      let bytes: Uint8Array;
+      try { bytes = fromBase64(args.base64); }
+      catch { throw new Error("Arquivo inválido. Tente enviar de novo."); }
+      if (bytes.length === 0 || bytes.length > MAX_ATTACHMENT_BYTES) {
+        throw new Error("Comprovante grande demais (máximo de 2 MB).");
+      }
+      const contentType = sniffAttachmentType(bytes);
+      if (!contentType) {
+        throw new Error("Só aceito foto (JPG, PNG, WebP, GIF) ou PDF como comprovante.");
+      }
+      if (args.transactionId) {
+        const tx = await ownTransaction(user.id, args.transactionId);
+        if (!tx) throw new Error("Lançamento não encontrado para anexar.");
+      }
+      const stats = await queryOne(
+        `SELECT count(*) AS n, COALESCE(SUM(byte_size), 0) AS total
+         FROM attachments WHERE user_id = ?`,
+        [user.id],
+        (r) => ({ n: num(r.n), total: num(r.total) }),
+      );
+      if ((stats?.n ?? 0) >= MAX_ATTACHMENTS_PER_USER) {
+        throw new Error(`Limite de ${MAX_ATTACHMENTS_PER_USER} comprovantes por conta.`);
+      }
+      if ((stats?.total ?? 0) + bytes.length > MAX_ATTACHMENT_TOTAL_BYTES) {
+        throw new Error("Espaço de comprovantes cheio (50 MB). Exclua algum antigo.");
+      }
+      const digest = await crypto.subtle.digest(
+        "SHA-256", bytes.buffer as ArrayBuffer,
+      );
+      const sha = toHex(new Uint8Array(digest));
+      const insertedRes = await exec(
+        `INSERT INTO attachments
+           (user_id, transaction_id, filename, content_type, byte_size,
+            sha256, bytes, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [user.id, args.transactionId ?? null,
+         args.filename.replace(/[\\/\u0000-\u001f]/g, "_").slice(0, 160),
+         contentType, bytes.length, sha, bytes, Date.now()],
+      );
+      const inserted = Number(insertedRes.lastInsertRowid ?? 0);
+      await phase4Activity(user, "comprovante_anexado", args.filename, ctx);
+      return { ok: true, id: inserted };
+    },
+  ),
+
+  attachmentDownload: defineAction(
+    z.object({ token: tokenField, id: z.number().int().positive() }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      // Privado de verdade: só a própria conta, só com sessão.
+      const row = await queryOne(
+        `SELECT filename, content_type, bytes FROM attachments
+         WHERE id = ? AND user_id = ?`,
+        [args.id, user.id],
+        (r) => ({ filename: String(r.filename),
+                  contentType: String(r.content_type), bytes: r.bytes }),
+      );
+      if (!row) throw new Error("Comprovante não encontrado.");
+      const raw = row.bytes;
+      let bytes: Uint8Array;
+      if (raw instanceof Uint8Array) bytes = raw;
+      else if (raw instanceof ArrayBuffer) bytes = new Uint8Array(raw);
+      else if (typeof raw === "string") bytes = fromBase64(raw);
+      else throw new Error("Comprovante não encontrado.");
+      if (sniffAttachmentType(bytes) !== row.contentType) {
+        throw new Error("Comprovante não encontrado.");
+      }
+      return {
+        filename: row.filename, contentType: row.contentType,
+        base64: toBase64(bytes),
+      };
+    },
+  ),
+
+  attachmentDelete: defineAction(
+    z.object({ token: tokenField, id: z.number().int().positive() }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      const res = await exec(
+        "DELETE FROM attachments WHERE id = ? AND user_id = ?",
+        [args.id, user.id],
+      );
+      if (Number(res.rowsAffected ?? 0)) {
+        await phase4Activity(user, "comprovante_excluido", null, ctx);
+      }
+      return { ok: true };
+    },
+  ),
+
+  reminderSave: defineAction(
+    z.object({
+      token: tokenField,
+      id: z.number().int().positive().nullable().optional(),
+      title: z.string().trim().min(1, "Dê um título ao lembrete.").max(120),
+      dueDate: dateField,
+      kind: z.enum(["geral", "fatura", "meta", "revisao", "conta"])
+        .default("geral"),
+      note: z.string().trim().max(300).nullable().optional(),
+      repeatKind: z.enum(["nenhum", "semanal", "mensal"]).default("nenhum"),
+    }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      await phase4Gate(user);
+      const now = Date.now();
+      if (args.id) {
+        const res = await exec(
+          `UPDATE reminders SET title = ?, due_date = ?, kind = ?, note = ?,
+             repeat_kind = ?, notified_for = NULL, updated_at = ?
+           WHERE id = ? AND user_id = ?`,
+          [args.title, args.dueDate, args.kind, args.note ?? null,
+           args.repeatKind, now, args.id, user.id],
+        );
+        if (!Number(res.rowsAffected ?? 0)) throw new Error("Lembrete não encontrado.");
+        return { ok: true, id: args.id };
+      }
+      const total = await count(
+        `SELECT count(*) AS n FROM reminders
+         WHERE user_id = ? AND done_at IS NULL`, [user.id],
+      );
+      if (total >= 100) throw new Error("Limite de 100 lembretes abertos.");
+      const inserted = await queryOne(
+        `INSERT INTO reminders
+           (user_id, title, due_date, kind, note, repeat_kind,
+            created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        [user.id, args.title, args.dueDate, args.kind, args.note ?? null,
+         args.repeatKind, now, now],
+        (r) => num(r.id),
+      );
+      await phase4Activity(user, "lembrete_criado", args.title, ctx);
+      return { ok: true, id: inserted ?? 0 };
+    },
+  ),
+
+  reminderComplete: defineAction(
+    z.object({ token: tokenField, id: z.number().int().positive() }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const row = await queryOne(
+        "SELECT * FROM reminders WHERE id = ? AND user_id = ?",
+        [args.id, user.id],
+        (r) => ({ dueDate: String(r.due_date),
+                  repeatKind: String(r.repeat_kind),
+                  done: r.done_at !== null && r.done_at !== undefined }),
+      );
+      if (!row) throw new Error("Lembrete não encontrado.");
+      if (row.repeatKind !== "nenhum" && !row.done) {
+        const next = row.repeatKind === "semanal"
+          ? addDaysKey(row.dueDate, 7)
+          : addMonthsToDate(row.dueDate, 1);
+        await exec(
+          `UPDATE reminders SET due_date = ?, notified_for = NULL,
+             updated_at = ? WHERE id = ? AND user_id = ?`,
+          [next, Date.now(), args.id, user.id],
+        );
+        return { ok: true, nextDueDate: next };
+      }
+      await exec(
+        `UPDATE reminders SET done_at = ?, updated_at = ?
+         WHERE id = ? AND user_id = ?`,
+        [Date.now(), Date.now(), args.id, user.id],
+      );
+      return { ok: true, nextDueDate: null };
+    },
+  ),
+
+  reminderDelete: defineAction(
+    z.object({ token: tokenField, id: z.number().int().positive() }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      await exec(
+        "DELETE FROM reminders WHERE id = ? AND user_id = ?",
+        [args.id, user.id],
+      );
+      return { ok: true };
+    },
+  ),
+
+  familyCreate: defineAction(
+    z.object({
+      token: tokenField,
+      name: z.string().trim().min(1, "Dê um nome ao espaço.").max(60),
+      kind: z.enum(["casal", "familia"]).default("familia"),
+    }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      await phase4Gate(user);
+      const total = await count(
+        "SELECT count(*) AS n FROM family_spaces WHERE owner_id = ?",
+        [user.id],
+      );
+      if (total >= 10) throw new Error("Limite de 10 espaços compartilhados.");
+      const now = Date.now();
+      const inserted = await queryOne(
+        `INSERT INTO family_spaces (owner_id, name, kind, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?) RETURNING id`,
+        [user.id, args.name, args.kind, now, now], (r) => num(r.id),
+      );
+      const id = inserted ?? 0;
+      await exec(
+        `INSERT INTO family_members
+           (space_id, user_id, role, status, invited_by, created_at, responded_at)
+         VALUES (?, ?, 'dono', 'ativo', ?, ?, ?)`,
+        [id, user.id, user.id, now, now],
+      );
+      await phase4Activity(user, "familia_criada", args.name, ctx);
+      return { ok: true, id };
+    },
+  ),
+
+  familyInvite: defineAction(
+    z.object({
+      token: tokenField, spaceId: z.number().int().positive(),
+      username: z.string().trim().min(1, "Informe o @ da pessoa.").max(32),
+      role: z.enum(["leitor", "editor"]).default("leitor"),
+    }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      await phase4Gate(user);
+      const { space } = await requireFamily(args.spaceId, user.id, ["dono"]);
+      const target = await targetByUsername(args.username, user.id);
+      if (!target) {
+        throw new Error("Não encontramos uma conta com esse @ para convidar. Confira o @ e tente de novo.");
+      }
+      const existing = await familyMembership(args.spaceId, target.id);
+      if (existing && existing.status === "ativo") {
+        throw new Error("Essa pessoa já faz parte do espaço.");
+      }
+      const members = await count(
+        `SELECT count(*) AS n FROM family_members
+         WHERE space_id = ? AND status <> 'recusado'`, [args.spaceId],
+      );
+      if (!existing && members >= 20) {
+        throw new Error("Este espaço já tem 20 pessoas.");
+      }
+      const now = Date.now();
+      if (existing) {
+        await exec(
+          `UPDATE family_members SET role = ?, status = 'pendente',
+             invited_by = ?, created_at = ?, responded_at = NULL
+           WHERE id = ?`,
+          [args.role, user.id, now, existing.id],
+        );
+      } else {
+        await exec(
+          `INSERT INTO family_members
+             (space_id, user_id, role, status, invited_by, created_at)
+           VALUES (?, ?, ?, 'pendente', ?, ?)`,
+          [args.spaceId, target.id, args.role, user.id, now],
+        );
+      }
+      await notifyUser(target.id, {
+        type: "family_invite", title: "Convite compartilhado",
+        message: `${atHandle(user.username, user.name)} te convidou para `
+          + `o espaço “${space.name}” como ${args.role}.`,
+        linkKind: "family", linkId: args.spaceId,
+      });
+      await phase4Activity(user, "familia_convite", space.name, ctx);
+      return { ok: true };
+    },
+  ),
+
+  familyRespond: defineAction(
+    z.object({
+      token: tokenField, spaceId: z.number().int().positive(),
+      accept: z.boolean(),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const member = await familyMembership(args.spaceId, user.id);
+      if (!member || member.status !== "pendente") {
+        throw new Error("Convite não encontrado.");
+      }
+      await exec(
+        `UPDATE family_members SET status = ?, responded_at = ?
+         WHERE id = ?`,
+        [args.accept ? "ativo" : "recusado", Date.now(), member.id],
+      );
+      const space = await queryOne(
+        "SELECT owner_id, name FROM family_spaces WHERE id = ?",
+        [args.spaceId],
+        (r) => ({ ownerId: num(r.owner_id), name: String(r.name) }),
+      );
+      if (space) {
+        await notifyUser(space.ownerId, {
+          type: "family_invite", title: "Convite compartilhado",
+          message: args.accept
+            ? `${atHandle(user.username, user.name)} aceitou entrar em “${space.name}”.`
+            : `${atHandle(user.username, user.name)} recusou o convite de “${space.name}”.`,
+          linkKind: "family", linkId: args.spaceId,
+        });
+      }
+      return { ok: true, status: args.accept ? "ativo" : "recusado" };
+    },
+  ),
+
+  familySetRole: defineAction(
+    z.object({
+      token: tokenField, spaceId: z.number().int().positive(),
+      memberId: z.number().int().positive(),
+      role: z.enum(["leitor", "editor"]),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      await requireFamily(args.spaceId, user.id, ["dono"]);
+      const res = await exec(
+        `UPDATE family_members SET role = ?
+         WHERE id = ? AND space_id = ? AND role <> 'dono'`,
+        [args.role, args.memberId, args.spaceId],
+      );
+      if (!Number(res.rowsAffected ?? 0)) throw new Error("Pessoa não encontrada.");
+      return { ok: true };
+    },
+  ),
+
+  familyRemoveMember: defineAction(
+    z.object({
+      token: tokenField, spaceId: z.number().int().positive(),
+      memberId: z.number().int().positive(),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const { member } = await requireFamily(args.spaceId, user.id);
+      // Dono remove qualquer um (menos a si); membro sai sozinho.
+      if (member.role !== "dono" && member.id !== args.memberId) {
+        throw new Error("Só o dono do espaço remove outras pessoas.");
+      }
+      if (member.role === "dono" && member.id === args.memberId) {
+        throw new Error("O dono não sai do próprio espaço: exclua o espaço se quiser encerrar.");
+      }
+      await exec(
+        "DELETE FROM family_members WHERE id = ? AND space_id = ?",
+        [args.memberId, args.spaceId],
+      );
+      return { ok: true };
+    },
+  ),
+
+  familyDelete: defineAction(
+    z.object({ token: tokenField, spaceId: z.number().int().positive() }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      await requireFamily(args.spaceId, user.id, ["dono"]);
+      await batchExec([
+        { sql: "DELETE FROM family_entries WHERE space_id = ?",
+          args: [args.spaceId] },
+        { sql: "DELETE FROM family_members WHERE space_id = ?",
+          args: [args.spaceId] },
+        { sql: "DELETE FROM family_spaces WHERE id = ? AND owner_id = ?",
+          args: [args.spaceId, user.id] },
+      ]);
+      return { ok: true };
+    },
+  ),
+
+  familyEntryCreate: defineAction(
+    z.object({
+      token: tokenField, spaceId: z.number().int().positive(),
+      type: typeEnum,
+      amountCents: amountField("Informe o valor."),
+      description: z.string().trim().max(140).default(""),
+      categoryName: z.string().trim().max(60).nullable().optional(),
+      date: dateField.optional(),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      await phase4Gate(user);
+      await requireFamily(args.spaceId, user.id, ["dono", "editor"]);
+      const inserted = await queryOne(
+        `INSERT INTO family_entries
+           (space_id, created_by, type, amount_cents, description,
+            category_name, date, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        [args.spaceId, user.id, args.type, args.amountCents,
+         args.description, args.categoryName?.trim() || null,
+         args.date ?? saoPauloDateKey(Date.now()), Date.now()],
+        (r) => num(r.id),
+      );
+      await exec(
+        "UPDATE family_spaces SET updated_at = ? WHERE id = ?",
+        [Date.now(), args.spaceId],
+      );
+      return { ok: true, id: inserted ?? 0 };
+    },
+  ),
+
+  familyEntryDelete: defineAction(
+    z.object({
+      token: tokenField, spaceId: z.number().int().positive(),
+      entryId: z.number().int().positive(),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const { member } = await requireFamily(args.spaceId, user.id);
+      const entry = await queryOne(
+        "SELECT created_by FROM family_entries WHERE id = ? AND space_id = ?",
+        [args.entryId, args.spaceId], (r) => num(r.created_by),
+      );
+      if (!entry) throw new Error("Lançamento do espaço não encontrado.");
+      if (member.role !== "dono" && entry !== user.id) {
+        throw new Error("Só quem lançou (ou o dono) apaga este lançamento.");
+      }
+      await exec(
+        "DELETE FROM family_entries WHERE id = ? AND space_id = ?",
+        [args.entryId, args.spaceId],
+      );
+      return { ok: true };
+    },
+  ),
+
+  splitGroupCreate: defineAction(
+    z.object({
+      token: tokenField,
+      name: z.string().trim().min(1, "Dê um nome ao grupo.").max(60),
+      members: z.array(z.string().trim().min(1).max(60))
+        .min(1, "Adicione pelo menos uma pessoa além de você.").max(30),
+    }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      await phase4Gate(user);
+      const total = await count(
+        "SELECT count(*) AS n FROM split_groups WHERE owner_id = ?",
+        [user.id],
+      );
+      if (total >= 30) throw new Error("Limite de 30 grupos de divisão.");
+      const now = Date.now();
+      const inserted = await queryOne(
+        `INSERT INTO split_groups (owner_id, name, created_at, updated_at)
+         VALUES (?, ?, ?, ?) RETURNING id`,
+        [user.id, args.name, now, now], (r) => num(r.id),
+      );
+      const groupId = inserted ?? 0;
+      await exec(
+        `INSERT INTO split_group_members (group_id, user_id, name, created_at)
+         VALUES (?, ?, ?, ?)`,
+        [groupId, user.id, user.name, now],
+      );
+      const seen = new Set([normalizePhase4(user.name)]);
+      for (const raw of args.members) {
+        const name = raw.trim();
+        if (!name || seen.has(normalizePhase4(name))) continue;
+        seen.add(normalizePhase4(name));
+        // "@fulano" vincula a conta se existir; nome comum fica só nome.
+        let memberUserId: number | null = null;
+        let display = name;
+        if (name.startsWith("@")) {
+          const target = await targetByUsername(name, user.id);
+          if (target) { memberUserId = target.id; display = target.name; }
+        }
+        await exec(
+          `INSERT INTO split_group_members (group_id, user_id, name, created_at)
+           VALUES (?, ?, ?, ?)`,
+          [groupId, memberUserId, display.slice(0, 60), now],
+        );
+        if (memberUserId) {
+          await notifyUser(memberUserId, {
+            type: "split_group", title: "Grupo de divisão",
+            message: `${atHandle(user.username, user.name)} te colocou `
+              + `no grupo “${args.name}” para dividir despesas.`,
+            linkKind: "split_group", linkId: groupId,
+          });
+        }
+      }
+      await phase4Activity(user, "grupo_divisao_criado", args.name, ctx);
+      return { ok: true, id: groupId };
+    },
+  ),
+
+  splitGroupAddMember: defineAction(
+    z.object({
+      token: tokenField, groupId: z.number().int().positive(),
+      name: z.string().trim().min(1, "Informe o nome ou @.").max(60),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      await phase4Gate(user);
+      const group = await splitGroupAccess(args.groupId, user.id);
+      if (group.ownerId !== user.id) {
+        throw new Error("Só quem criou o grupo adiciona pessoas.");
+      }
+      const members = await count(
+        "SELECT count(*) AS n FROM split_group_members WHERE group_id = ?",
+        [args.groupId],
+      );
+      if (members >= 31) throw new Error("Grupo cheio (31 pessoas).");
+      let memberUserId: number | null = null;
+      let display = args.name;
+      if (args.name.startsWith("@")) {
+        const target = await targetByUsername(args.name, user.id);
+        if (target) { memberUserId = target.id; display = target.name; }
+      }
+      const inserted = await queryOne(
+        `INSERT INTO split_group_members (group_id, user_id, name, created_at)
+         VALUES (?, ?, ?, ?) RETURNING id`,
+        [args.groupId, memberUserId, display.slice(0, 60), Date.now()],
+        (r) => num(r.id),
+      );
+      return { ok: true, id: inserted ?? 0 };
+    },
+  ),
+
+  splitGroupExpenseCreate: defineAction(
+    z.object({
+      token: tokenField, groupId: z.number().int().positive(),
+      paidByMemberId: z.number().int().positive(),
+      description: z.string().trim().min(1, "Descreva a despesa.").max(140),
+      amountCents: amountField("Informe o valor da despesa."),
+      date: dateField.optional(),
+      // Quem entra na divisão; vazio = todo o grupo.
+      memberIds: z.array(z.number().int().positive()).max(31).optional(),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      await phase4Gate(user);
+      await splitGroupAccess(args.groupId, user.id);
+      const members = await query(
+        "SELECT id FROM split_group_members WHERE group_id = ? ORDER BY id",
+        [args.groupId], (r) => num(r.id),
+      );
+      if (!members.includes(args.paidByMemberId)) {
+        throw new Error("Quem pagou precisa ser do grupo.");
+      }
+      const participants = args.memberIds?.length
+        ? [...new Set(args.memberIds)].filter((id) => members.includes(id))
+        : members;
+      if (!participants.length) {
+        throw new Error("Escolha quem entra nesta divisão.");
+      }
+      const inserted = await queryOne(
+        `INSERT INTO split_group_expenses
+           (group_id, paid_by_member_id, description, amount_cents, date,
+            created_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        [args.groupId, args.paidByMemberId, args.description,
+         args.amountCents, args.date ?? saoPauloDateKey(Date.now()),
+         user.id, Date.now()],
+        (r) => num(r.id),
+      );
+      const expenseId = inserted ?? 0;
+      const shares = equalShares(args.amountCents, participants.length);
+      for (const [i, memberId] of participants.entries()) {
+        await exec(
+          `INSERT INTO split_group_shares (expense_id, member_id, share_cents)
+           VALUES (?, ?, ?)`,
+          [expenseId, memberId, shares[i] ?? 0],
+        );
+      }
+      return { ok: true, id: expenseId };
+    },
+  ),
+
+  splitGroupSettle: defineAction(
+    z.object({
+      token: tokenField, groupId: z.number().int().positive(),
+      fromMemberId: z.number().int().positive(),
+      toMemberId: z.number().int().positive(),
+      amountCents: amountField("Informe o valor do acerto."),
+      date: dateField.optional(),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      await phase4Gate(user);
+      await splitGroupAccess(args.groupId, user.id);
+      if (args.fromMemberId === args.toMemberId) {
+        throw new Error("O acerto precisa ser entre duas pessoas diferentes.");
+      }
+      const members = await query(
+        "SELECT id FROM split_group_members WHERE group_id = ?",
+        [args.groupId], (r) => num(r.id),
+      );
+      if (!members.includes(args.fromMemberId)
+          || !members.includes(args.toMemberId)) {
+        throw new Error("As duas pessoas precisam ser do grupo.");
+      }
+      const inserted = await queryOne(
+        `INSERT INTO split_group_settlements
+           (group_id, from_member_id, to_member_id, amount_cents, date,
+            created_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        [args.groupId, args.fromMemberId, args.toMemberId, args.amountCents,
+         args.date ?? saoPauloDateKey(Date.now()), user.id, Date.now()],
+        (r) => num(r.id),
+      );
+      return { ok: true, id: inserted ?? 0 };
+    },
+  ),
+
+  splitGroupDeleteExpense: defineAction(
+    z.object({
+      token: tokenField, groupId: z.number().int().positive(),
+      expenseId: z.number().int().positive(),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const group = await splitGroupAccess(args.groupId, user.id);
+      if (group.ownerId !== user.id) {
+        throw new Error("Só quem criou o grupo apaga despesas dele.");
+      }
+      await batchExec([
+        { sql: "DELETE FROM split_group_shares WHERE expense_id = ?",
+          args: [args.expenseId] },
+        { sql: "DELETE FROM split_group_expenses WHERE id = ? AND group_id = ?",
+          args: [args.expenseId, args.groupId] },
+      ]);
+      return { ok: true };
+    },
+  ),
+
+  splitGroupDelete: defineAction(
+    z.object({ token: tokenField, groupId: z.number().int().positive() }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const group = await splitGroupAccess(args.groupId, user.id);
+      if (group.ownerId !== user.id) {
+        throw new Error("Só quem criou o grupo pode excluí-lo.");
+      }
+      await batchExec([
+        { sql: `DELETE FROM split_group_shares WHERE expense_id IN
+                  (SELECT id FROM split_group_expenses WHERE group_id = ?)`,
+          args: [args.groupId] },
+        { sql: "DELETE FROM split_group_expenses WHERE group_id = ?",
+          args: [args.groupId] },
+        { sql: "DELETE FROM split_group_settlements WHERE group_id = ?",
+          args: [args.groupId] },
+        { sql: "DELETE FROM split_group_members WHERE group_id = ?",
+          args: [args.groupId] },
+        { sql: "DELETE FROM split_groups WHERE id = ?",
+          args: [args.groupId] },
+      ]);
+      return { ok: true };
+    },
+  ),
+
+  sharedGoalCreate: defineAction(
+    z.object({
+      token: tokenField,
+      username: z.string().trim().min(1, "Informe o @ da outra pessoa.").max(32),
+      title: z.string().trim().min(1, "Dê um nome ao objetivo.").max(120),
+      targetCents: amountField("Informe a meta do objetivo."),
+      deadline: dateField.nullable().optional(),
+    }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      await phase4Gate(user);
+      const pending = await count(
+        `SELECT count(*) AS n FROM shared_goals
+         WHERE creator_id = ? AND status = 'pendente'`, [user.id],
+      );
+      if (pending >= 10) {
+        throw new Error("Você já tem 10 objetivos aguardando resposta.");
+      }
+      const target = await targetByUsername(args.username, user.id);
+      if (!target) {
+        throw new Error("Não encontramos uma conta com esse @ para o objetivo. Confira o @ e tente de novo.");
+      }
+      const inserted = await queryOne(
+        `INSERT INTO shared_goals
+           (creator_id, partner_id, title, target_cents, deadline, status,
+            created_at)
+         VALUES (?, ?, ?, ?, ?, 'pendente', ?) RETURNING id`,
+        [user.id, target.id, args.title, args.targetCents,
+         args.deadline ?? null, Date.now()],
+        (r) => num(r.id),
+      );
+      const id = inserted ?? 0;
+      await notifyUser(target.id, {
+        type: "shared_goal", title: "Objetivo a dois",
+        message: `${atHandle(user.username, user.name)} te convidou para `
+          + `o objetivo “${args.title}” — meta de `
+          + `${formatBRL(args.targetCents)} juntos.`,
+        linkKind: "shared_goal", linkId: id,
+      });
+      await phase4Activity(user, "objetivo_dois_criado", args.title, ctx);
+      return { ok: true, id, status: "pendente" };
+    },
+  ),
+
+  sharedGoalRespond: defineAction(
+    z.object({
+      token: tokenField, id: z.number().int().positive(),
+      accept: z.boolean(),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const goal = await queryOne(
+        "SELECT * FROM shared_goals WHERE id = ? AND partner_id = ?",
+        [args.id, user.id],
+        (r) => ({ creatorId: num(r.creator_id), title: String(r.title),
+                  status: String(r.status) }),
+      );
+      if (!goal || goal.status !== "pendente") {
+        throw new Error("Convite de objetivo não encontrado.");
+      }
+      await exec(
+        "UPDATE shared_goals SET status = ?, responded_at = ? WHERE id = ?",
+        [args.accept ? "ativo" : "cancelado", Date.now(), args.id],
+      );
+      await notifyUser(goal.creatorId, {
+        type: "shared_goal", title: "Objetivo a dois",
+        message: args.accept
+          ? `${atHandle(user.username, user.name)} aceitou o objetivo “${goal.title}”.`
+          : `${atHandle(user.username, user.name)} recusou o objetivo “${goal.title}”.`,
+        linkKind: "shared_goal", linkId: args.id,
+      });
+      return { ok: true, status: args.accept ? "ativo" : "cancelado" };
+    },
+  ),
+
+  sharedGoalContribute: defineAction(
+    z.object({
+      token: tokenField, id: z.number().int().positive(),
+      amountCents: amountField("Informe o valor da contribuição."),
+      note: z.string().trim().max(140).nullable().optional(),
+      date: dateField.optional(),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      await phase4Gate(user);
+      const goal = await queryOne(
+        `SELECT * FROM shared_goals WHERE id = ?
+           AND (creator_id = ? OR partner_id = ?)`,
+        [args.id, user.id, user.id],
+        (r) => ({ creatorId: num(r.creator_id),
+                  partnerId: num(r.partner_id), title: String(r.title),
+                  targetCents: num(r.target_cents), status: String(r.status) }),
+      );
+      if (!goal) throw new Error("Objetivo não encontrado.");
+      if (goal.status !== "ativo") {
+        throw new Error("Este objetivo ainda não foi aceito pela outra pessoa.");
+      }
+      const inserted = await queryOne(
+        `INSERT INTO shared_goal_contributions
+           (goal_id, user_id, amount_cents, note, date, created_at)
+         VALUES (?, ?, ?, ?, ?, ?) RETURNING id`,
+        [args.id, user.id, args.amountCents, args.note ?? null,
+         args.date ?? saoPauloDateKey(Date.now()), Date.now()],
+        (r) => num(r.id),
+      );
+      const total = await queryOne(
+        `SELECT COALESCE(SUM(amount_cents), 0) AS total
+         FROM shared_goal_contributions WHERE goal_id = ?`,
+        [args.id], (r) => num(r.total),
+      ) ?? 0;
+      const otherId = goal.creatorId === user.id
+        ? goal.partnerId : goal.creatorId;
+      await notifyUser(otherId, {
+        type: "shared_goal", title: "Objetivo a dois",
+        message: total >= goal.targetCents
+          ? `Objetivo “${goal.title}” atingido: ${formatBRL(total)} juntos!`
+          : `${atHandle(user.username, user.name)} contribuiu `
+            + `${formatBRL(args.amountCents)} para “${goal.title}” `
+            + `(${formatBRL(total)} de ${formatBRL(goal.targetCents)}).`,
+        linkKind: "shared_goal", linkId: args.id,
+      });
+      return { ok: true, id: inserted ?? 0, totalCents: total,
+               done: total >= goal.targetCents };
+    },
+  ),
+
+  sharedGoalDeleteContribution: defineAction(
+    z.object({
+      token: tokenField, contributionId: z.number().int().positive(),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      await exec(
+        `DELETE FROM shared_goal_contributions
+         WHERE id = ? AND user_id = ?`,
+        [args.contributionId, user.id],
+      );
+      return { ok: true };
+    },
+  ),
+
+  sharedGoalCancel: defineAction(
+    z.object({ token: tokenField, id: z.number().int().positive() }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const res = await exec(
+        `UPDATE shared_goals SET status = 'cancelado'
+         WHERE id = ? AND (creator_id = ? OR partner_id = ?)`,
+        [args.id, user.id, user.id],
+      );
+      if (!Number(res.rowsAffected ?? 0)) throw new Error("Objetivo não encontrado.");
+      return { ok: true };
+    },
+  ),
+
+  phase4Ask: defineAction(
+    z.object({
+      token: tokenField,
+      question: z.string().trim().min(2, "Escreva sua pergunta.").max(300),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      await phase4Gate(user);
+      const today = saoPauloDateKey(Date.now());
+      const cats = await query(
+        "SELECT * FROM categories WHERE user_id = ?", [user.id], toCatRow,
+      );
+      const catById = new Map(cats.map((c) => [c.id, c]));
+      const rows = await query(
+        `SELECT * FROM transactions WHERE user_id = ?
+         ORDER BY date ASC, id ASC`,
+        [user.id], toTxRow, LARGE_QUERY_TIMEOUT_MS,
+      );
+      const paid = rows.filter((r) => r.status === "pago");
+      const balance = paid.reduce((s, r) =>
+        s + (r.type === "receita" ? r.amountCents : -r.amountCents), 0);
+      const pendingExpense = rows
+        .filter((r) => r.status === "pendente" && r.type === "despesa")
+        .reduce((s, r) => s + r.amountCents, 0);
+      const pendingIncome = rows
+        .filter((r) => r.status === "pendente" && r.type === "receita")
+        .reduce((s, r) => s + r.amountCents, 0);
+      const caixinhas = await queryOne(
+        `SELECT COALESCE(SUM(net_cents), 0) AS total FROM caixinhas
+         WHERE user_id = ?`,
+        [user.id], (r) => num(r.total),
+      ) ?? 0;
+      // Fatura a pagar: compras no crédito pendentes do ciclo atual
+      // (aproximação honesta para a resposta; o card mostra o exato).
+      const cardPayable = rows
+        .filter((r) => r.type === "despesa" && r.status === "pendente"
+          && r.paymentMethod === "Cartão de Crédito")
+        .reduce((s, r) => s + r.amountCents, 0);
+      return answerAssistantQuestion(args.question, {
+        today, balanceCents: balance,
+        pendingExpenseCents: pendingExpense,
+        pendingIncomeCents: pendingIncome,
+        caixinhasCents: caixinhas, cardPayableCents: cardPayable,
+        rows: rows.map((r) => ({
+          type: r.type, amountCents: r.amountCents, date: r.date,
+          categoryName: catById.get(r.categoryId)?.name ?? "Sem categoria",
+          description: r.description, status: r.status,
+          paymentMethod: r.paymentMethod,
+        })),
+      });
+    },
+  ),
+
+  phase4Export: defineAction(
+    z.object({
+      token: tokenField,
+      period: z.enum(["mes", "ano", "tudo"]).default("ano"),
+      month: monthField.optional(),
+      year: z.number().int().min(1970).max(2100).optional(),
+    }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      await assertEntitlement(user, "exportacao");
+      await phase4Gate(user);
+      const today = saoPauloDateKey(Date.now());
+      const month = args.month ?? today.slice(0, 7);
+      const year = args.year ?? Number(today.slice(0, 4));
+      const cats = await query(
+        "SELECT * FROM categories WHERE user_id = ?", [user.id], toCatRow,
+      );
+      const catById = new Map(cats.map((c) => [c.id, c]));
+      const all = await query(
+        `SELECT * FROM transactions WHERE user_id = ?
+         ORDER BY date ASC, id ASC`,
+        [user.id], toTxRow, LARGE_QUERY_TIMEOUT_MS,
+      );
+      const rows = all.filter((r) => args.period === "tudo"
+        || (args.period === "mes" ? r.date.startsWith(month)
+          : r.date.startsWith(String(year))));
+      const paid = rows.filter((r) => r.status === "pago");
+      const income = paid.filter((r) => r.type === "receita")
+        .reduce((s, r) => s + r.amountCents, 0);
+      const expense = paid.filter((r) => r.type === "despesa")
+        .reduce((s, r) => s + r.amountCents, 0);
+      const byCategory = new Map<string, number>();
+      for (const r of paid.filter((x) => x.type === "despesa")) {
+        const name = catById.get(r.categoryId)?.name ?? "Sem categoria";
+        byCategory.set(name, (byCategory.get(name) ?? 0) + r.amountCents);
+      }
+      const byMonth = new Map<string, { income: number; expense: number }>();
+      for (const r of paid) {
+        const key = r.date.slice(0, 7);
+        const item = byMonth.get(key) ?? { income: 0, expense: 0 };
+        if (r.type === "receita") item.income += r.amountCents;
+        else item.expense += r.amountCents;
+        byMonth.set(key, item);
+      }
+      await phase4Activity(user, "exportacao_premium",
+        args.period === "mes" ? month : args.period === "ano"
+          ? String(year) : "tudo", ctx);
+      return {
+        period: args.period, month, year,
+        ownerName: user.name,
+        generatedAt: new Date().toISOString(),
+        summary: {
+          incomeCents: income, expenseCents: expense,
+          netCents: income - expense, count: rows.length,
+          pendingCents: rows.filter((r) => r.status === "pendente")
+            .reduce((s, r) => s + (r.type === "despesa"
+              ? r.amountCents : -r.amountCents), 0),
+        },
+        categories: [...byCategory.entries()]
+          .map(([name, totalCents]) => ({ name, totalCents }))
+          .sort((a, b) => b.totalCents - a.totalCents),
+        months: [...byMonth.entries()].sort()
+          .map(([key, v]) => ({ month: key, incomeCents: v.income,
+                                expenseCents: v.expense,
+                                netCents: v.income - v.expense })),
+        rows: rows.map((r) => ({
+          date: r.date, type: r.type,
+          categoryName: catById.get(r.categoryId)?.name ?? "Sem categoria",
+          description: r.description, amountCents: r.amountCents,
+          status: r.status, paymentMethod: r.paymentMethod,
+          cardLabel: r.cardLabel,
+          installmentCurrent: r.installmentCurrent,
+          installmentTotal: r.installmentTotal,
+        })),
+      };
+    },
+  ),
 };
 
 /** Executa uma ação pelo nome, garantindo o schema antes. O token da
@@ -12329,7 +14239,7 @@ export async function runAction(
   // antes de chegar na ação — inclusive leitura pública e registro.
   const MAINTENANCE_FREE = new Set([
     "getAuthState", "login", "loginTotp",
-    "passkeyLoginOptions", "passkeyLogin", "logout",
+    "passkeyLoginOptions", "passkeyLogin", "logout", "publicStatus",
   ]);
   if (!MAINTENANCE_FREE.has(action) && await maintenanceEnabled()) {
     const token = finalArgs && typeof finalArgs === "object"

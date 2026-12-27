@@ -716,6 +716,44 @@ const BACKUP_TABLES: BackupTable[] = [
     device_label:text? ip_hash:text? created_at:int acknowledged_at:int?`),
   spec("audit_log", `id:int actor_user_id:int? actor_email:text? action:text
     detail:text? ip_hash:text? created_at:int`),
+  // Fase 4 (schema v31): organização avançada completa no backup.
+  spec("trash_items", `id:int user_id:int kind:text label:text
+    amount_cents:int payload:text deleted_at:int expires_at:int`),
+  spec("tx_templates", `id:int user_id:int name:text type:text
+    amount_cents:int? category_id:int description:text
+    payment_method:text? card_label:text? status:text
+    created_at:int updated_at:int`),
+  spec("category_rules", `id:int user_id:int pattern:text category_id:int
+    type:text priority:int active:int created_at:int updated_at:int`),
+  spec("attachments", `id:int user_id:int transaction_id:int? filename:text
+    content_type:text byte_size:int sha256:text bytes:blob created_at:int`),
+  spec("reminders", `id:int user_id:int title:text due_date:text kind:text
+    note:text? repeat_kind:text done_at:int? notified_for:text?
+    created_at:int updated_at:int`),
+  spec("family_spaces", `id:int owner_id:int name:text kind:text
+    created_at:int updated_at:int`),
+  spec("family_members", `id:int space_id:int user_id:int role:text
+    status:text invited_by:int created_at:int responded_at:int?`),
+  spec("family_entries", `id:int space_id:int created_by:int type:text
+    amount_cents:int description:text category_name:text? date:text
+    created_at:int`),
+  spec("split_groups", `id:int owner_id:int name:text
+    created_at:int updated_at:int`),
+  spec("split_group_members", `id:int group_id:int user_id:int? name:text
+    created_at:int`),
+  spec("split_group_expenses", `id:int group_id:int paid_by_member_id:int
+    description:text amount_cents:int date:text created_by:int
+    created_at:int`),
+  spec("split_group_shares",
+    "expense_id:int member_id:int share_cents:int"),
+  spec("split_group_settlements", `id:int group_id:int from_member_id:int
+    to_member_id:int amount_cents:int date:text created_by:int
+    created_at:int`),
+  spec("shared_goals", `id:int creator_id:int partner_id:int title:text
+    target_cents:int deadline:text? status:text created_at:int
+    responded_at:int?`),
+  spec("shared_goal_contributions", `id:int goal_id:int user_id:int
+    amount_cents:int note:text? date:text created_at:int`),
 ];
 
 /** Tabelas efêmeras apagadas numa restauração completa (nenhuma
@@ -1212,6 +1250,21 @@ const BACKUP_REFS: Record<string, Record<string, string>> = {
   totp_recovery_codes: { user_id: "users" },
   account_recovery_codes: { user_id: "users" },
   login_events: { user_id: "users" },
+  trash_items: { user_id: "users" },
+  tx_templates: { user_id: "users", category_id: "categories" },
+  category_rules: { user_id: "users", category_id: "categories" },
+  attachments: { user_id: "users" },
+  reminders: { user_id: "users" },
+  family_spaces: { owner_id: "users" },
+  family_members: { space_id: "family_spaces", user_id: "users", invited_by: "users" },
+  family_entries: { space_id: "family_spaces", created_by: "users" },
+  split_groups: { owner_id: "users" },
+  split_group_members: { group_id: "split_groups", user_id: "users" },
+  split_group_expenses: { group_id: "split_groups", paid_by_member_id: "split_group_members", created_by: "users" },
+  split_group_shares: { expense_id: "split_group_expenses", member_id: "split_group_members" },
+  split_group_settlements: { group_id: "split_groups", from_member_id: "split_group_members", to_member_id: "split_group_members", created_by: "users" },
+  shared_goals: { creator_id: "users", partner_id: "users" },
+  shared_goal_contributions: { goal_id: "shared_goals", user_id: "users" },
 };
 
 /** Chaves únicas além do id (colunas compostas com "+"). */
@@ -1231,6 +1284,8 @@ const BACKUP_UNIQUES: Record<string, string[]> = {
   passkey_credentials: ["credential_id"],
   trusted_devices: ["user_id+device_hash"],
   subscription_dismissals: ["user_id+merchant_key"],
+  family_members: ["space_id+user_id"],
+  split_group_shares: ["expense_id+member_id"],
 };
 
 function invalidBackup(): Error {

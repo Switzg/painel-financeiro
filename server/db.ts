@@ -738,7 +738,180 @@ const SCHEMA_STATEMENTS = [
     hours_per_month INTEGER NOT NULL DEFAULT 176,
     updated_at INTEGER NOT NULL
   )`,
+  // ---- Schema v31 (fase 4): organização avançada. ----
+  // Lixeira: foto do lançamento excluído por 30 dias (payload JSON
+  // com a linha e o nome/tipo/cor da categoria). Restaurar recria o
+  // lançamento; vencido o prazo, a foto é apagada de vez.
+  `CREATE TABLE IF NOT EXISTS trash_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    kind TEXT NOT NULL DEFAULT 'lancamento',
+    label TEXT NOT NULL,
+    amount_cents INTEGER NOT NULL DEFAULT 0,
+    payload TEXT NOT NULL,
+    deleted_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_trash_user ON trash_items(user_id, expires_at)`,
+  `CREATE TABLE IF NOT EXISTS tx_templates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    name TEXT NOT NULL,
+    type TEXT NOT NULL,
+    amount_cents INTEGER,
+    category_id INTEGER NOT NULL REFERENCES categories(id),
+    description TEXT NOT NULL DEFAULT '',
+    payment_method TEXT,
+    card_label TEXT,
+    status TEXT NOT NULL DEFAULT 'pago',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_templates_user ON tx_templates(user_id, name)`,
+  `CREATE TABLE IF NOT EXISTS category_rules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    pattern TEXT NOT NULL,
+    category_id INTEGER NOT NULL REFERENCES categories(id),
+    type TEXT NOT NULL,
+    priority INTEGER NOT NULL DEFAULT 0,
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_rules_user ON category_rules(user_id, active, priority DESC)`,
+  // Comprovantes PRIVADOS: bytes só saem por ação autenticada da
+  // própria conta (nunca pela rota pública de mídia mascarada).
+  `CREATE TABLE IF NOT EXISTS attachments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    transaction_id INTEGER,
+    filename TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    byte_size INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    bytes BLOB NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_attach_user ON attachments(user_id, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_attach_tx ON attachments(transaction_id)`,
+  `CREATE TABLE IF NOT EXISTS reminders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    title TEXT NOT NULL,
+    due_date TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'geral',
+    note TEXT,
+    repeat_kind TEXT NOT NULL DEFAULT 'nenhum',
+    done_at INTEGER,
+    notified_for TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_reminders_user ON reminders(user_id, done_at, due_date)`,
+  // Família/casal: espaço compartilhado com papéis. Não mistura o
+  // painel pessoal: os lançamentos do espaço são próprios dele.
+  `CREATE TABLE IF NOT EXISTS family_spaces (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id INTEGER NOT NULL REFERENCES users(id),
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'familia',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS family_members (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    space_id INTEGER NOT NULL REFERENCES family_spaces(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    role TEXT NOT NULL DEFAULT 'leitor',
+    status TEXT NOT NULL DEFAULT 'pendente',
+    invited_by INTEGER NOT NULL REFERENCES users(id),
+    created_at INTEGER NOT NULL,
+    responded_at INTEGER,
+    UNIQUE(space_id, user_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_family_members_user ON family_members(user_id, status)`,
+  `CREATE TABLE IF NOT EXISTS family_entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    space_id INTEGER NOT NULL REFERENCES family_spaces(id),
+    created_by INTEGER NOT NULL REFERENCES users(id),
+    type TEXT NOT NULL,
+    amount_cents INTEGER NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    category_name TEXT,
+    date TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_family_entries_space ON family_entries(space_id, date DESC)`,
+  // Grupos de divisão com acerto: membros podem ser contas (@) ou
+  // só nomes; cada despesa guarda a parte de cada membro.
+  `CREATE TABLE IF NOT EXISTS split_groups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id INTEGER NOT NULL REFERENCES users(id),
+    name TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS split_group_members (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_id INTEGER NOT NULL REFERENCES split_groups(id),
+    user_id INTEGER,
+    name TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_split_members_group ON split_group_members(group_id)`,
+  `CREATE TABLE IF NOT EXISTS split_group_expenses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_id INTEGER NOT NULL REFERENCES split_groups(id),
+    paid_by_member_id INTEGER NOT NULL,
+    description TEXT NOT NULL,
+    amount_cents INTEGER NOT NULL,
+    date TEXT NOT NULL,
+    created_by INTEGER NOT NULL REFERENCES users(id),
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS split_group_shares (
+    expense_id INTEGER NOT NULL REFERENCES split_group_expenses(id),
+    member_id INTEGER NOT NULL,
+    share_cents INTEGER NOT NULL,
+    PRIMARY KEY (expense_id, member_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS split_group_settlements (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_id INTEGER NOT NULL REFERENCES split_groups(id),
+    from_member_id INTEGER NOT NULL,
+    to_member_id INTEGER NOT NULL,
+    amount_cents INTEGER NOT NULL,
+    date TEXT NOT NULL,
+    created_by INTEGER NOT NULL REFERENCES users(id),
+    created_at INTEGER NOT NULL
+  )`,
+  // Objetivos a dois: meta comum com contribuições separadas.
+  `CREATE TABLE IF NOT EXISTS shared_goals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    creator_id INTEGER NOT NULL REFERENCES users(id),
+    partner_id INTEGER NOT NULL REFERENCES users(id),
+    title TEXT NOT NULL,
+    target_cents INTEGER NOT NULL,
+    deadline TEXT,
+    status TEXT NOT NULL DEFAULT 'pendente',
+    created_at INTEGER NOT NULL,
+    responded_at INTEGER
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_shared_goals_creator ON shared_goals(creator_id, status)`,
+  `CREATE INDEX IF NOT EXISTS idx_shared_goals_partner ON shared_goals(partner_id, status)`,
+  `CREATE TABLE IF NOT EXISTS shared_goal_contributions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    goal_id INTEGER NOT NULL REFERENCES shared_goals(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    amount_cents INTEGER NOT NULL,
+    note TEXT,
+    date TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_shared_contrib_goal ON shared_goal_contributions(goal_id, created_at)`,
 ];
+
 
 // Colunas acrescentadas depois da primeira versão: em bancos que já
 // existem (ex.: o Turso em produção) o CREATE TABLE IF NOT EXISTS não
@@ -879,7 +1052,8 @@ const ENTITLEMENTS_FREE_JSON = JSON.stringify({
   modo_salario: true, dia_perfeito: true,
   horas_vida: true, arvore_patrimonio: true,
   orcamentos: true, metas: true, calendario: true,
-  parcelamentos: true, perfil_publico: true,
+  parcelamentos: true, perfil_publico: true, central_financeira: true,
+  organizacao: true,
 });
 const ENTITLEMENTS_MID_JSON = JSON.stringify({
   exportacao: true, relatorios: true, caixinhas: true, faturas: true,
@@ -891,7 +1065,8 @@ const ENTITLEMENTS_MID_JSON = JSON.stringify({
   modo_salario: true, dia_perfeito: true,
   horas_vida: true, arvore_patrimonio: true,
   orcamentos: true, metas: true, calendario: true,
-  parcelamentos: true, perfil_publico: true,
+  parcelamentos: true, perfil_publico: true, central_financeira: true,
+  organizacao: true,
 });
 const ENTITLEMENTS_ALL_JSON = JSON.stringify({
   exportacao: true, relatorios: true, caixinhas: true, faturas: true,
@@ -903,7 +1078,8 @@ const ENTITLEMENTS_ALL_JSON = JSON.stringify({
   modo_salario: true, dia_perfeito: true,
   horas_vida: true, arvore_patrimonio: true,
   orcamentos: true, metas: true, calendario: true,
-  parcelamentos: true, perfil_publico: true,
+  parcelamentos: true, perfil_publico: true, central_financeira: true,
+  organizacao: true,
 });
 
 /** Migra a configuração antiga de fatura única (card_configs) para a
@@ -1190,7 +1366,7 @@ async function finishSchemaSetup() {
 // maior parte do atraso ao abrir o painel. Com o marcador, a instância
 // fria faz 1 consulta e segue. Ao mudar o schema, suba a versão do
 // marcador para a preparação completa rodar de novo uma vez.
-const SCHEMA_MARKER = "schema_ready_v30";
+const SCHEMA_MARKER = "schema_ready_v31";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {

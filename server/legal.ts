@@ -8,7 +8,7 @@
  * texto foi apresentado. Este arquivo é puro (sem dependências)
  * para poder ser importado tanto pelo servidor quanto pela página. */
 
-export const PRIVACY_POLICY_VERSION = "1.18";
+export const PRIVACY_POLICY_VERSION = "1.19";
 export const COOKIES_POLICY_VERSION = "1.3";
 export const LEGAL_EFFECTIVE_DATE = "26 de dezembro de 2026";
 export const PRIVACY_EFFECTIVE_DATE = LEGAL_EFFECTIVE_DATE;
@@ -26,6 +26,16 @@ export type LegalChange = {
    primeiro. Cada revisão diária que mudar o tratamento de dados
    deve ganhar uma entrada aqui, mesmo que pequena. */
 export const LEGAL_CHANGELOG: LegalChange[] = [
+  {
+    date: "26 de dezembro de 2026",
+    privacyVersion: PRIVACY_POLICY_VERSION,
+    cookiesVersion: COOKIES_POLICY_VERSION,
+    summary: [
+      "Organização avançada: lixeira guarda foto do lançamento excluído por 30 dias para restaurar; modelos e regras automáticas guardam o padrão que você criar; comprovantes (foto ou PDF) ficam só na sua conta, sem link público, e só você baixa depois de entrar; lembretes guardam título, data e repetição.",
+      "Família/casal, grupos de divisão e objetivos a dois: quem participa vê nome, @, lançamentos do espaço/grupo, partes, acertos e contribuições dos participantes — sem misturar com o painel pessoal de ninguém. Histórico de atividades mostra entradas e ações relevantes da sua conta; assistente de perguntas, status, novidades e ajuda respondem só com dados da sua conta e do serviço, sem enviar nada para fora.",
+      "A lista de recursos por plano passou a incluir organização avançada. A Política de Cookies não mudou: nenhum cookie ou armazenamento novo no seu aparelho.",
+    ],
+  },
   {
     date: "26 de dezembro de 2026",
     privacyVersion: PRIVACY_POLICY_VERSION,
