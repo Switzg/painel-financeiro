@@ -128,11 +128,11 @@ const FEATURES = [
   },
   {
     icon: TrendingUp, title: "Entenda para onde vai",
-    text: "Orçamento por categoria, assinaturas detectadas, mapa de vazamentos, preço em horas de vida e o ano em revista.",
+    text: "Central financeira com resumo semanal, previsão de saldo, comparador de meses, mapa do dinheiro, orçamento inteligente, radar de assinaturas e alertas proativos.",
   },
   {
     icon: Plane, title: "Modo viagem e metas",
-    text: "Orçamento da viagem separado do mês, metas com progresso e desafios a dois para guardar junto.",
+    text: "Orçamento da viagem separado do mês, metas com marcos de 25% a 100%, simuladores avançados e desafios a dois para guardar junto.",
   },
   {
     icon: EyeOff, title: "Privado por padrão",

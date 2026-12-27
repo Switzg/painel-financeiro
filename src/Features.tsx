@@ -27,6 +27,10 @@ import {
   parseReceiptText,
   type ColumnMapping, type ImportParseResult, type ImportRow,
 } from "./importers";
+import {
+  simulateBudgetImpact, simulateDebtPayoff, simulateGoal,
+  simulateInstallmentPurchase,
+} from "../server/phase3";
 
 export type FeatureDialogProps = {
   token: string;
@@ -750,6 +754,7 @@ export function SubscriptionsDialog({
 }: FeatureDialogProps) {
   const queryClient = useQueryClient();
   const [error, setError] = useState("");
+  const [cancelHelpKey, setCancelHelpKey] = useState<string | null>(null);
   const detected = useQuery({
     queryKey: ["subscriptions-detected"],
     queryFn: () => apiX.subscriptionsDetected({ token }),
@@ -766,8 +771,8 @@ export function SubscriptionsDialog({
 
   const subs = detected.data?.subscriptions ?? [];
   return (
-    <Shell title="Assinaturas detectadas" onClose={onClose} wide>
-      <GateView token={token} feature="assinaturas" featureLabel="Assinaturas detectadas"
+    <Shell title="Radar de assinaturas" onClose={onClose} wide>
+      <GateView token={token} feature="assinaturas" featureLabel="Radar de assinaturas"
         onOpenPlans={onOpenPlans}>
         <div className="space-y-4">
           <p className="text-sm font-semibold text-[var(--dim)]">
@@ -798,7 +803,7 @@ export function SubscriptionsDialog({
                 <p className="mt-1 text-sm font-semibold text-white/80">
                   {subs.length === 0
                     ? "Nenhuma assinatura detectada por enquanto."
-                    : `${subs.length} ${subs.length === 1 ? "assinatura detectada" : "assinaturas detectadas"} · ${formatBRL(detected.data.totalMonthlyCents * 12)} por ano`}
+                    : `${subs.length} ${subs.length === 1 ? "assinatura detectada" : "assinaturas detectadas"} · ${formatBRL(detected.data.totalAnnualCents)} por ano`}
                 </p>
               </div>
               {subs.length === 0 ? (
@@ -820,20 +825,56 @@ export function SubscriptionsDialog({
                           {" · última em "}{dateLabelBR(s.lastDate)}
                         </p>
                         <p className="text-[13px] font-bold text-[var(--amber)]">
-                          Próxima cobrança estimada: {dateLabelBR(s.nextExpectedDate)}
+                          Próximas cobranças estimadas: {s.nextExpectedDates.map(dateLabelBR).join(" · ")}
+                        </p>
+                        {s.priceIncreased && (
+                          <p className="text-[13px] font-extrabold text-[var(--warn)]">
+                            Subiu de preço: {s.previousAmountCents !== null
+                              ? `${formatBRL(s.previousAmountCents)} → ${formatBRL(s.latestAmountCents)}`
+                              : formatBRL(s.latestAmountCents)}
+                            {s.changePct !== null
+                              ? ` (+${s.changePct.toLocaleString("pt-BR")}%)` : ""}
+                          </p>
+                        )}
+                        <p className="text-[13px] font-semibold text-[var(--dim)]">
+                          Confiança {s.confidence} · faixa {formatBRL(s.minAmountCents)}–{formatBRL(s.maxAmountCents)}
                         </p>
                       </div>
-                      <p className="num text-base font-black">
+                      <p className="num text-right text-base font-black">
                         {formatBRL(s.amountCents)}
-                        <span className="text-xs font-bold text-[var(--dim)]">/mês</span>
+                        <span className="block text-xs font-bold text-[var(--dim)]">
+                          /mês · {formatBRL(s.annualCents)}/ano
+                        </span>
                       </p>
+                      <button type="button"
+                        aria-expanded={cancelHelpKey === s.key}
+                        className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-[var(--border)] px-3 py-2 text-xs font-extrabold hover:border-[var(--brand)]"
+                        onClick={() => setCancelHelpKey(
+                          cancelHelpKey === s.key ? null : s.key)}>
+                        Como cancelar / lembrar
+                      </button>
                       <button type="button" disabled={dismiss.isPending}
                         aria-label={`Não é assinatura: ${s.name}`}
                         title="Não é assinatura (tirar da lista)"
-                        className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] px-3 py-2 text-xs font-extrabold hover:border-[var(--brand)] disabled:opacity-60"
+                        className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-[var(--border)] px-3 py-2 text-xs font-extrabold hover:border-[var(--brand)] disabled:opacity-60"
                         onClick={() => dismiss.mutate(s.key)}>
                         <EyeOff size={14} /> Não é assinatura
                       </button>
+                      {cancelHelpKey === s.key && (
+                        <div className="w-full rounded-2xl bg-[var(--surface-alt)] p-4 text-sm font-semibold">
+                          <p className="font-black">Para cancelar {s.name}</p>
+                          <ol className="mt-2 list-decimal space-y-1 pl-5">
+                            <li>Abra o aplicativo ou site oficial do serviço e entre na sua conta.</li>
+                            <li>Procure Conta, Assinatura, Plano ou Cobrança.</li>
+                            <li>Escolha cancelar e confirme até aparecer a data final do acesso.</li>
+                            <li>Guarde o e-mail ou print da confirmação.</li>
+                          </ol>
+                          <p className="mt-2 text-[var(--dim)]">
+                            Lembrete: próxima cobrança estimada em {dateLabelBR(s.nextExpectedDate)}.
+                            O Meryw não cancela por você nem acessa sua conta no serviço.
+                          </p>
+                        </div>
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -864,6 +905,274 @@ const parseDecimal = (raw: string): number | null => {
   return Number.isFinite(v) ? v : null;
 };
 
+/* Simuladores avançados (fase 3): compra parcelada, objetivo,
+   quitar dívida e impacto no orçamento. Cálculo no aparelho; o
+   impacto pode pré-preencher renda/despesa/saldo da central, mas
+   todos os valores continuam editáveis. */
+type SimulatorTab = "guardar" | "compra" | "objetivo" | "divida" | "impacto";
+
+function AdvancedSimulator({ token, tab }: { token: string; tab: Exclude<SimulatorTab, "guardar"> }) {
+  const [price, setPrice] = useState("3.000,00");
+  const [downPayment, setDownPayment] = useState("0,00");
+  const [installments, setInstallments] = useState("12");
+  const [purchaseRate, setPurchaseRate] = useState("0");
+  const [cashDiscount, setCashDiscount] = useState("10");
+  const [goalTarget, setGoalTarget] = useState("10.000,00");
+  const [goalCurrent, setGoalCurrent] = useState("1.000,00");
+  const [goalMonthly, setGoalMonthly] = useState("500,00");
+  const [goalRate, setGoalRate] = useState("0,8");
+  const [goalMonths, setGoalMonths] = useState("12");
+  const [debtBalance, setDebtBalance] = useState("5.000,00");
+  const [debtPayment, setDebtPayment] = useState("300,00");
+  const [debtRate, setDebtRate] = useState("2");
+  const [debtExtra, setDebtExtra] = useState("100,00");
+  const [income, setIncome] = useState("");
+  const [expenses, setExpenses] = useState("");
+  const [balance, setBalance] = useState("");
+  const [impactPurchase, setImpactPurchase] = useState("1.200,00");
+  const [impactInstallments, setImpactInstallments] = useState("12");
+  const [prefilled, setPrefilled] = useState(false);
+
+  const overview = useQuery({
+    queryKey: ["phase3-overview"],
+    queryFn: () => apiX.phase3Overview({ token }),
+    enabled: tab === "impacto",
+    retry: false,
+  });
+  useEffect(() => {
+    if (tab !== "impacto" || prefilled || !overview.data) return;
+    setIncome(centsToInput(overview.data.monthlyIncomeCents));
+    setExpenses(centsToInput(overview.data.monthlyExpenseCents));
+    setBalance(centsToInput(Math.max(0, overview.data.balanceCents)));
+    setPrefilled(true);
+  }, [tab, prefilled, overview.data]);
+
+  const money = (raw: string, label: string, errors: string[], allowZero = true) => {
+    const cents = raw.trim() ? parseMoneyToCents(raw) : 0;
+    if (cents === null || cents < 0 || (!allowZero && cents === 0)) {
+      errors.push(`${label}: informe um valor válido${allowZero ? "" : " maior que zero"}, por exemplo 1.000,00.`);
+      return 0;
+    }
+    return cents;
+  };
+  const decimal = (raw: string, label: string, errors: string[], max = 100) => {
+    const value = parseDecimal(raw);
+    if (value === null || value < 0 || value > max) {
+      errors.push(`${label}: informe um número entre 0 e ${max}.`);
+      return 0;
+    }
+    return value;
+  };
+  const integer = (raw: string, label: string, errors: string[], max = 600) => {
+    const value = parseDecimal(raw);
+    if (value === null || !Number.isInteger(value) || value <= 0 || value > max) {
+      errors.push(`${label}: informe um número inteiro entre 1 e ${max}.`);
+      return 1;
+    }
+    return value;
+  };
+  const field = (
+    label: string, value: string, onChange: (v: string) => void,
+    inputMode: "decimal" | "numeric" = "decimal",
+  ) => (
+    <label className={labelCls}>{label}
+      <input aria-label={label} value={value} inputMode={inputMode}
+        onChange={(e) => onChange(e.target.value)}
+        className={`${inputCls} num`} />
+    </label>
+  );
+  const resultCard = (label: string, value: string, hint?: string, hero = false) => (
+    <div className={hero
+      ? "hero-panel min-w-0 rounded-2xl p-4"
+      : "min-w-0 rounded-2xl bg-[var(--surface-alt)] p-4"}>
+      <p className={`eyebrow ${hero ? "text-white/70" : "text-[var(--dim)]"}`}>{label}</p>
+      <p className="num mt-1 break-words text-xl font-black">{value}</p>
+      {hint && (
+        <p className={`text-xs font-semibold ${hero ? "text-white/80" : "text-[var(--dim)]"}`}>
+          {hint}
+        </p>
+      )}
+    </div>
+  );
+
+  if (tab === "compra") {
+    const errors: string[] = [];
+    const priceCents = money(price, "Preço da compra", errors, false);
+    const downPaymentCents = money(downPayment, "Entrada", errors);
+    if (downPaymentCents > priceCents) errors.push("A entrada não pode passar do preço da compra.");
+    const result = simulateInstallmentPurchase({
+      priceCents, downPaymentCents,
+      installments: integer(installments, "Parcelas", errors, 120),
+      monthlyRatePct: decimal(purchaseRate, "Juros ao mês", errors),
+      cashDiscountPct: decimal(cashDiscount, "Desconto à vista", errors),
+    });
+    return (
+      <div className="space-y-5">
+        <p className="text-sm font-semibold text-[var(--dim)]">
+          Compare parcelar com pagar à vista com desconto. Juros zero é a
+          parcela “sem juros” da loja; se houver taxa, informe ao mês.
+        </p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          {field("Preço da compra (R$)", price, setPrice)}
+          {field("Entrada (R$)", downPayment, setDownPayment)}
+          {field("Parcelas", installments, setInstallments, "numeric")}
+          {field("Juros (% ao mês)", purchaseRate, setPurchaseRate)}
+          {field("Desconto à vista (%)", cashDiscount, setCashDiscount)}
+        </div>
+        {errors.map((e) => <ErrorBox key={e} message={e} />)}
+        {errors.length === 0 && (
+          <div className="grid gap-3 sm:grid-cols-3">
+            {resultCard("Parcela mensal", formatBRL(result.installmentCents),
+              `${installments}x · financiado ${formatBRL(result.financedCents)}`, true)}
+            {resultCard("Total parcelado", formatBRL(result.totalCents),
+              `juros ${formatBRL(result.interestCents)}`)}
+            {resultCard("À vista com desconto", formatBRL(result.cashPriceCents),
+              result.differenceVsCashCents > 0
+                ? `parcelar custa ${formatBRL(result.differenceVsCashCents)} a mais`
+                : "parcelar não custa mais que à vista")}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (tab === "objetivo") {
+    const errors: string[] = [];
+    const result = simulateGoal({
+      targetCents: money(goalTarget, "Valor do objetivo", errors, false),
+      currentCents: money(goalCurrent, "Já guardado", errors),
+      monthlyCents: money(goalMonthly, "Guardar por mês", errors),
+      monthlyRatePct: decimal(goalRate, "Rendimento ao mês", errors),
+      deadlineMonths: integer(goalMonths, "Prazo em meses", errors),
+    });
+    return (
+      <div className="space-y-5">
+        <p className="text-sm font-semibold text-[var(--dim)]">
+          Quanto tempo leva no seu ritmo e quanto guardar por mês para
+          chegar no prazo escolhido.
+        </p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          {field("Valor do objetivo (R$)", goalTarget, setGoalTarget)}
+          {field("Já guardado (R$)", goalCurrent, setGoalCurrent)}
+          {field("Guardar por mês (R$)", goalMonthly, setGoalMonthly)}
+          {field("Rendimento (% ao mês)", goalRate, setGoalRate)}
+          {field("Prazo desejado (meses)", goalMonths, setGoalMonths, "numeric")}
+        </div>
+        {errors.map((e) => <ErrorBox key={e} message={e} />)}
+        {errors.length === 0 && (
+          <div className="grid gap-3 sm:grid-cols-3">
+            {resultCard("Falta guardar", formatBRL(result.remainingCents), undefined, true)}
+            {resultCard("No seu ritmo",
+              result.monthsNeeded === null ? "não chega em 50 anos"
+                : result.monthsNeeded === 0 ? "já chegou"
+                : `${result.monthsNeeded} ${result.monthsNeeded === 1 ? "mês" : "meses"}`)}
+            {resultCard("Para chegar no prazo",
+              result.requiredMonthlyCents === null ? "—"
+                : `${formatBRL(result.requiredMonthlyCents)}/mês`,
+              result.projectedAtDeadlineCents === null ? undefined
+                : `no ritmo atual: ${formatBRL(result.projectedAtDeadlineCents)}`)}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (tab === "divida") {
+    const errors: string[] = [];
+    const result = simulateDebtPayoff({
+      balanceCents: money(debtBalance, "Saldo da dívida", errors, false),
+      monthlyPaymentCents: money(debtPayment, "Pagamento mensal", errors, false),
+      monthlyRatePct: decimal(debtRate, "Juros ao mês", errors),
+      extraMonthlyCents: money(debtExtra, "Extra por mês", errors),
+    });
+    return (
+      <div className="space-y-5">
+        <p className="text-sm font-semibold text-[var(--dim)]">
+          Veja em quanto tempo a dívida acaba e quanto um extra mensal
+          economiza em juros. Se o pagamento não cobre os juros do mês,
+          a dívida não diminui.
+        </p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          {field("Saldo da dívida (R$)", debtBalance, setDebtBalance)}
+          {field("Pagamento mensal (R$)", debtPayment, setDebtPayment)}
+          {field("Juros (% ao mês)", debtRate, setDebtRate)}
+          {field("Extra por mês (R$)", debtExtra, setDebtExtra)}
+        </div>
+        {errors.map((e) => <ErrorBox key={e} message={e} />)}
+        {errors.length === 0 && (!result.base ? (
+          <ErrorBox message="Esse pagamento não cobre os juros mensais: a dívida não diminui. Aumente o pagamento ou renegocie a taxa." />
+        ) : (
+          <div className="grid gap-3 sm:grid-cols-3">
+            {resultCard("Quita em", `${result.base.months} ${result.base.months === 1 ? "mês" : "meses"}`,
+              `juros totais ${formatBRL(result.base.interestCents)}`, true)}
+            {resultCard("Com o extra",
+              result.accelerated
+                ? `${result.accelerated.months} ${result.accelerated.months === 1 ? "mês" : "meses"}`
+                : "—",
+              result.accelerated
+                ? `juros totais ${formatBRL(result.accelerated.interestCents)}`
+                : undefined)}
+            {resultCard("Economia do extra",
+              result.interestSavedCents === null ? "—" : formatBRL(result.interestSavedCents),
+              result.monthsSaved === null ? undefined
+                : `${result.monthsSaved} ${result.monthsSaved === 1 ? "mês" : "meses"} a menos`)}
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  const errors: string[] = [];
+  const result = simulateBudgetImpact({
+    monthlyIncomeCents: money(income, "Renda mensal", errors),
+    monthlyExpenseCents: money(expenses, "Despesas mensais", errors),
+    currentBalanceCents: money(balance, "Saldo atual", errors),
+    purchaseCents: money(impactPurchase, "Valor da compra", errors, false),
+    installments: integer(impactInstallments, "Parcelas", errors, 120),
+  });
+  return (
+    <div className="space-y-5">
+      <p className="text-sm font-semibold text-[var(--dim)]">
+        {prefilled
+          ? "Renda, despesas e saldo vieram da sua central financeira — ajuste se quiser. "
+          : "Informe renda, despesas e saldo para ver o impacto. "}
+        A compra cabe no mês se continuar sobrando dinheiro depois da parcela.
+      </p>
+      {overview.isPending && <Loading label="Buscando seus valores de referência…" />}
+      <div className="grid gap-3 sm:grid-cols-2">
+        {field("Renda mensal (R$)", income, setIncome)}
+        {field("Despesas mensais (R$)", expenses, setExpenses)}
+        {field("Saldo atual (R$)", balance, setBalance)}
+        {field("Valor da compra (R$)", impactPurchase, setImpactPurchase)}
+        {field("Parcelas", impactInstallments, setImpactInstallments, "numeric")}
+      </div>
+      {errors.map((e) => <ErrorBox key={e} message={e} />)}
+      {errors.length === 0 && (
+        <>
+          <div className="grid gap-3 sm:grid-cols-3">
+            {resultCard("Parcela mensal", formatBRL(result.monthlyPurchaseCents),
+              result.incomeSharePct === null ? undefined
+                : `${result.incomeSharePct.toLocaleString("pt-BR")}% da renda`, true)}
+            {resultCard("Sobra no mês",
+              `${formatBRL(result.monthlyLeftoverBeforeCents)} → ${formatBRL(result.monthlyLeftoverAfterCents)}`,
+              result.fitsMonthly ? "a compra cabe no orçamento" : "não cabe: falta dinheiro no mês")}
+            {resultCard("Se pagar à vista",
+              formatBRL(result.balanceAfterCashCents),
+              "saldo depois da compra")}
+          </div>
+          <p role="status" className={`rounded-2xl p-4 text-sm font-extrabold ${result.fitsMonthly
+            ? "bg-[var(--brand-soft)] text-[var(--brand)]"
+            : "bg-[var(--amber-soft)] text-[var(--warn)]"}`}>
+            {result.fitsMonthly
+              ? "Cabe no orçamento mensal, mantendo a sobra positiva."
+              : "Não cabe no orçamento mensal neste formato: reduza o valor, aumente o prazo ou junte antes."}
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function SimulatorDialog({
   token, onClose, onOpenPlans,
 }: FeatureDialogProps) {
@@ -873,6 +1182,7 @@ export function SimulatorDialog({
   const [ratePeriod, setRatePeriod] = useState<"mes" | "ano">("ano");
   const [period, setPeriod] = useState("10");
   const [periodUnit, setPeriodUnit] = useState<"anos" | "meses">("anos");
+  const [tab, setTab] = useState<SimulatorTab>("guardar");
 
   const calc = useMemo(() => {
     const errors: string[] = [];
@@ -933,10 +1243,33 @@ export function SimulatorDialog({
     && (calc.monthlyCents > 0 || calc.initialCents > 0);
 
   return (
-    <Shell title="Simulador" onClose={onClose} wide>
-      <GateView token={token} feature="simulador" featureLabel="Simulador"
+    <Shell title="Simuladores" onClose={onClose} wide>
+      <GateView token={token} feature="simulador" featureLabel="Simuladores"
         onOpenPlans={onOpenPlans}>
         <div className="space-y-5">
+          <div className="flex gap-1.5 overflow-x-auto pb-1" role="tablist"
+            aria-label="Tipo de simulador">
+            {([
+              ["guardar", "Guardar / investir"],
+              ["compra", "Compra parcelada"],
+              ["objetivo", "Objetivo"],
+              ["divida", "Quitar dívida"],
+              ["impacto", "Impacto no orçamento"],
+            ] as [SimulatorTab, string][]).map(([value, label]) => (
+              <button key={value} type="button" role="tab"
+                aria-selected={tab === value}
+                onClick={() => setTab(value)}
+                className={`min-h-11 shrink-0 rounded-full px-4 py-2 text-sm font-extrabold ${tab === value
+                  ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                  : "border border-[var(--border)] hover:border-[var(--brand)]"}`}>
+                {label}
+              </button>
+            ))}
+          </div>
+          {tab !== "guardar" ? (
+            <AdvancedSimulator token={token} tab={tab} />
+          ) : (
+          <>
           <p className="text-sm font-semibold text-[var(--dim)]">
             Quanto você junta guardando todo mês, com juros compostos.
             É uma simulação: não inclui impostos, taxas nem inflação, e
@@ -1057,6 +1390,8 @@ export function SimulatorDialog({
                 </figcaption>
               </figure>
             </>
+          )}
+          </>
           )}
         </div>
       </GateView>
