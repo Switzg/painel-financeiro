@@ -13,9 +13,10 @@ import {
 import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  ArrowDownRight, ArrowUpRight, Camera, Check, Crown, EyeOff,
-  FileUp, Lock, Pencil, Plane, Plus, Repeat, ShieldCheck,
-  Sparkles, Trash2, Users, X,
+  ArrowDownRight, ArrowUpRight, Camera, Check, Clock, Crown,
+  Droplets, EyeOff, FileUp, Hourglass, Lock, Pencil, PiggyBank,
+  Plane, Plus, Receipt, Repeat, ShieldCheck, Sparkles, Sun,
+  Thermometer, Trash2, TreePine, Users, Wallet, X,
 } from "lucide-react";
 import {
   apiX,
@@ -638,12 +639,14 @@ export function SplitDialog({
       <GateView token={token} feature="dividir_conta" featureLabel="Dividir conta"
         onOpenPlans={onOpenPlans}>
         <div className="space-y-5">
-          <p className="rounded-2xl bg-[var(--surface-alt)] p-4 text-sm font-semibold text-[var(--dim)]">
-            <Users size={16} className="mr-1.5 inline text-[var(--brand)]" aria-hidden />
+          <p className="flex items-start gap-2 rounded-2xl bg-[var(--surface-alt)] p-4 text-sm font-semibold text-[var(--dim)]">
+            <Users size={16} className="mt-0.5 shrink-0 text-[var(--brand)]" aria-hidden />
+            <span className="min-w-0">
             Você lança a conta e a parte da outra pessoa (pelo @usuário dela
             no Meryw). <strong className="text-[var(--text)]">Nada entra nos
             painéis agora</strong>: os lançamentos só são criados quando ela
             aceitar a divisão.
+          </span>
           </p>
 
           <form onSubmit={submit} className="grid gap-3 sm:grid-cols-2">
@@ -783,11 +786,13 @@ export function SubscriptionsDialog({
       <GateView token={token} feature="assinaturas" featureLabel="Radar de assinaturas"
         onOpenPlans={onOpenPlans}>
         <div className="space-y-4">
-          <p className="text-sm font-semibold text-[var(--dim)]">
-            <Repeat size={16} className="mr-1.5 inline text-[var(--brand)]" aria-hidden />
+          <p className="flex items-start gap-2 text-sm font-semibold text-[var(--dim)]">
+            <Repeat size={16} className="mt-0.5 shrink-0 text-[var(--brand)]" aria-hidden />
+            <span className="min-w-0">
             Cobranças de valor parecido que se repetem mês a mês nos seus
             lançamentos. A próxima data é uma estimativa pelo ritmo das
             cobranças anteriores.
+          </span>
           </p>
           {detected.isPending && <Loading label="Procurando assinaturas…" />}
           {detected.isError && (
@@ -1503,11 +1508,13 @@ export function TripsDialog({
       <GateView token={token} feature="viagem" featureLabel="Viagens"
         onOpenPlans={onOpenPlans}>
         <div className="space-y-4">
-          <p className="text-sm font-semibold text-[var(--dim)]">
-            <Plane size={16} className="mr-1.5 inline text-[var(--brand)]" aria-hidden />
+          <p className="flex items-start gap-2 text-sm font-semibold text-[var(--dim)]">
+            <Plane size={16} className="mt-0.5 shrink-0 text-[var(--brand)]" aria-hidden />
+            <span className="min-w-0">
             Crie a viagem com um orçamento e vincule os lançamentos a ela
             no formulário de lançamento (campo Viagem): o gasto e o que
             resta do orçamento aparecem aqui.
+          </span>
           </p>
 
           {!formOpen && (
@@ -1835,12 +1842,14 @@ function PhotoImportTab({ token, categories, showNotice, onImported }: {
 
   return (
     <div className="space-y-4">
-      <p className="rounded-2xl bg-[var(--surface-alt)] p-4 text-sm font-semibold text-[var(--dim)]">
-        <ShieldCheck size={16} className="mr-1.5 inline text-[var(--brand)]" aria-hidden />
+      <p className="flex items-start gap-2 rounded-2xl bg-[var(--surface-alt)] p-4 text-sm font-semibold text-[var(--dim)]">
+        <ShieldCheck size={16} className="mt-0.5 shrink-0 text-[var(--brand)]" aria-hidden />
+            <span className="min-w-0">
         A foto é lida <strong className="text-[var(--text)]">só no seu
         aparelho</strong> e nunca é enviada ao servidor. Confira os campos
         abaixo antes de salvar — a leitura automática pode errar.
-      </p>
+      </span>
+          </p>
 
       <label className={`${btnPrimary} w-full cursor-pointer sm:w-auto`}>
         <Camera size={17} />
@@ -1852,7 +1861,7 @@ function PhotoImportTab({ token, categories, showNotice, onImported }: {
 
       {previewUrl && (
         <img src={previewUrl} alt="Prévia do comprovante"
-          className="max-h-72 w-full rounded-2xl border border-[var(--border)] object-contain" />
+          className="max-h-72 w-full rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] object-contain object-center" />
       )}
       {ocrStatus === "reading" && (
         <p role="status" className="text-sm font-bold text-[var(--dim)]">
@@ -2069,13 +2078,15 @@ function FileImportTab({ token, categories, showNotice, onImported }: {
 
   return (
     <div className="space-y-4">
-      <p className="rounded-2xl bg-[var(--surface-alt)] p-4 text-sm font-semibold text-[var(--dim)]">
-        <FileUp size={16} className="mr-1.5 inline text-[var(--brand)]" aria-hidden />
+      <p className="flex items-start gap-2 rounded-2xl bg-[var(--surface-alt)] p-4 text-sm font-semibold text-[var(--dim)]">
+        <FileUp size={16} className="mt-0.5 shrink-0 text-[var(--brand)]" aria-hidden />
+            <span className="min-w-0">
         Extrato ou fatura de <strong className="text-[var(--text)]">qualquer
         banco</strong>: CSV, TSV, TXT, OFX, XLSX ou PDF. O arquivo é lido só
         no seu aparelho; você revisa a prévia e só os lançamentos marcados
         são importados. Duplicados são barrados na importação.
-      </p>
+      </span>
+          </p>
 
       <label className={`${btnPrimary} w-full cursor-pointer sm:w-auto`}>
         <FileUp size={17} />
@@ -2179,7 +2190,7 @@ function FileImportTab({ token, categories, showNotice, onImported }: {
                     <td className="px-3 py-2">
                       <input type="checkbox" checked={row.include}
                         aria-label={`Importar ${row.description}`}
-                        className="h-5 w-5 accent-[var(--brand)]"
+                        className="h-5 w-5"
                         onChange={(e) => patchRow(idx, { include: e.target.checked })} />
                     </td>
                     <td className="px-3 py-1.5">
@@ -2347,8 +2358,17 @@ function LockedSection({ label, onOpenPlans }: {
   );
 }
 
-function SectionTitle({ children }: { children: ReactNode }) {
-  return <h3 className="text-base font-black tracking-tight">{children}</h3>;
+function SectionTitle({ icon, children }: {
+  icon: ReactNode; children: ReactNode;
+}) {
+  return (
+    <h3 className="flex items-center gap-2 text-base font-black tracking-tight">
+      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-[var(--brand-soft)] text-[var(--brand)]" aria-hidden>
+        {icon}
+      </span>
+      <span className="min-w-0">{children}</span>
+    </h3>
+  );
 }
 
 /* Preço em horas de vida + árvore do patrimônio (schema v27). */
@@ -2696,7 +2716,7 @@ export function InsightsDialog({ token, showNotice, onClose, onOpenPlans }:
 
         {data && (
           <section className="space-y-2">
-            <SectionTitle>🌡️ Termômetro de liberdade</SectionTitle>
+            <SectionTitle icon={<Thermometer size={16} aria-hidden />}>Termômetro de liberdade</SectionTitle>
             {data.termometro ? (
               <div className="rounded-2xl bg-[var(--surface-alt)] p-4">
                 <p className="text-3xl font-black">
@@ -2720,7 +2740,7 @@ export function InsightsDialog({ token, showNotice, onClose, onOpenPlans }:
 
         {data && (
           <section className="space-y-2">
-            <SectionTitle>🌳 Árvore do patrimônio</SectionTitle>
+            <SectionTitle icon={<TreePine size={16} aria-hidden />}>Árvore do patrimônio</SectionTitle>
             {data.arvore
               ? <PatrimonioTree arvore={data.arvore} />
               : <LockedSection label="Árvore do patrimônio" onOpenPlans={onOpenPlans} />}
@@ -2728,7 +2748,7 @@ export function InsightsDialog({ token, showNotice, onClose, onOpenPlans }:
         )}
 
         <section className="space-y-2">
-          <SectionTitle>🐷 Cofre do quase comprei</SectionTitle>
+          <SectionTitle icon={<PiggyBank size={16} aria-hidden />}>Cofre do quase comprei</SectionTitle>
           <p className="text-sm font-semibold text-[var(--dim)]">
             Desistiu de uma compra? Registra aqui: este mês você já
             "ganhou" {formatBRL(almost.data?.monthTotalCents ?? 0)} não
@@ -2769,7 +2789,7 @@ export function InsightsDialog({ token, showNotice, onClose, onOpenPlans }:
 
         {data && (
           <section className="space-y-2">
-            <SectionTitle>🔮 Previsão de fatura</SectionTitle>
+            <SectionTitle icon={<Sparkles size={16} aria-hidden />}>Previsão de fatura</SectionTitle>
             {data.previsaoFatura === null
               ? <LockedSection label="Previsão de fatura" onOpenPlans={onOpenPlans} />
               : data.previsaoFatura.length === 0
@@ -2797,7 +2817,7 @@ export function InsightsDialog({ token, showNotice, onClose, onOpenPlans }:
 
         {data && (
           <section className="space-y-2">
-            <SectionTitle>🕳️ Mapa de vazamentos</SectionTitle>
+            <SectionTitle icon={<Droplets size={16} aria-hidden />}>Mapa de vazamentos</SectionTitle>
             {data.vazamentos === null
               ? <LockedSection label="Mapa de vazamentos" onOpenPlans={onOpenPlans} />
               : data.vazamentos.length === 0
@@ -2823,7 +2843,7 @@ export function InsightsDialog({ token, showNotice, onClose, onOpenPlans }:
         )}
 
         <section className="space-y-2">
-          <SectionTitle>👥 Desafio a dois</SectionTitle>
+          <SectionTitle icon={<Users size={16} aria-hidden />}>Desafio a dois</SectionTitle>
           <form className="flex flex-wrap items-end gap-2"
             onSubmit={(e: FormEvent) => { e.preventDefault(); duoCreate.mutate(); }}>
             <label className="w-36">
@@ -2908,7 +2928,7 @@ export function InsightsDialog({ token, showNotice, onClose, onOpenPlans }:
                     {formatBRL(d.totalCents)} de {formatBRL(d.targetCents)}{" "}
                     ({d.progressPercent}%) · você {formatBRL(d.myCents)} ·{" "}
                     {d.otherName} {formatBRL(d.otherCents)}
-                    {d.done ? " · 🎉 meta batida!" : ""}
+                    {d.done ? " · meta batida!" : ""}
                   </p>
                   <form className="flex flex-wrap items-end gap-2"
                     onSubmit={(e: FormEvent) => {
@@ -2934,7 +2954,7 @@ export function InsightsDialog({ token, showNotice, onClose, onOpenPlans }:
         </section>
 
         <section className="space-y-2">
-          <SectionTitle>⏳ Cápsula do tempo</SectionTitle>
+          <SectionTitle icon={<Hourglass size={16} aria-hidden />}>Cápsula do tempo</SectionTitle>
           <p className="text-sm font-semibold text-[var(--dim)]">
             Escreva quanto você acha que terá guardado numa data futura.
             Fica escondido — nem você consegue espiar — até o dia chegar.
@@ -2974,7 +2994,7 @@ export function InsightsDialog({ token, showNotice, onClose, onOpenPlans }:
                       Você previu {formatBRL(c.predictionCents ?? 0)} e tem{" "}
                       {formatBRL(c.balanceCents ?? 0)} —{" "}
                       {(c.diffCents ?? 0) >= 0
-                        ? `${formatBRL(c.diffCents ?? 0)} acima da previsão 🎉`
+                        ? `${formatBRL(c.diffCents ?? 0)} acima da previsão`
                         : `${formatBRL(-(c.diffCents ?? 0))} abaixo da previsão`}
                     </span>
                     {c.note && (
@@ -2984,8 +3004,9 @@ export function InsightsDialog({ token, showNotice, onClose, onOpenPlans }:
                     )}
                   </>
                 ) : (
-                  <span className="block font-bold">
-                    🔒 Revela em {dateLabelBR(c.revealDate)}
+                  <span className="flex items-center gap-1.5 font-bold">
+                    <Lock size={14} className="shrink-0 text-[var(--brand)]" aria-hidden />
+                    Revela em {dateLabelBR(c.revealDate)}
                   </span>
                 )}
               </span>
@@ -3000,7 +3021,7 @@ export function InsightsDialog({ token, showNotice, onClose, onOpenPlans }:
 
         {data && (
           <section className="space-y-2">
-            <SectionTitle>💰 Modo salário</SectionTitle>
+            <SectionTitle icon={<Wallet size={16} aria-hidden />}>Modo salário</SectionTitle>
             {data.modoSalario === null
               ? <p className="text-sm font-semibold text-[var(--dim)]">
                   Nenhum salário recente encontrado nos lançamentos para
@@ -3017,9 +3038,18 @@ export function InsightsDialog({ token, showNotice, onClose, onOpenPlans }:
                     divisão pelo seu histórico:
                   </p>
                   <ul className="mt-2 space-y-1 font-bold">
-                    <li>🧾 Contas do mês: {formatBRL(data.modoSalario.contasCents)}</li>
-                    <li>🐷 Guardar: {formatBRL(data.modoSalario.guardarCents)}</li>
-                    <li>🎉 Livre para gastar: {formatBRL(data.modoSalario.livreCents)}</li>
+                    <li className="flex items-center gap-2">
+                      <Receipt size={15} className="shrink-0 text-[var(--brand)]" aria-hidden />
+                      Contas do mês: {formatBRL(data.modoSalario.contasCents)}
+                    </li>
+                    <li className="flex items-center gap-2">
+                      <PiggyBank size={15} className="shrink-0 text-[var(--brand)]" aria-hidden />
+                      Guardar: {formatBRL(data.modoSalario.guardarCents)}
+                    </li>
+                    <li className="flex items-center gap-2">
+                      <Wallet size={15} className="shrink-0 text-[var(--brand)]" aria-hidden />
+                      Livre para gastar: {formatBRL(data.modoSalario.livreCents)}
+                    </li>
                   </ul>
                 </div>
               )}
@@ -3028,7 +3058,7 @@ export function InsightsDialog({ token, showNotice, onClose, onOpenPlans }:
 
         {data && (
           <section className="space-y-2">
-            <SectionTitle>⏰ Preço em horas de vida</SectionTitle>
+            <SectionTitle icon={<Clock size={16} aria-hidden />}>Preço em horas de vida</SectionTitle>
             {data.horasVida === null
               ? <LockedSection label="Preço em horas de vida" onOpenPlans={onOpenPlans} />
               : (
@@ -3143,7 +3173,7 @@ export function InsightsDialog({ token, showNotice, onClose, onOpenPlans }:
         )}
 
         <section className="space-y-2">
-          <SectionTitle>☀️ Dia perfeito</SectionTitle>
+          <SectionTitle icon={<Sun size={16} aria-hidden />}>Dia perfeito</SectionTitle>
           <p className="text-sm font-semibold text-[var(--dim)]">
             Monte seu dia ideal item a item e descubra quanto ele custa.
             {data?.termometro && (

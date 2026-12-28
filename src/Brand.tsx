@@ -20,7 +20,10 @@ export function BrandName({ size = 40, name = "Meryw", className = "" }: {
   return (
     <span className={`inline-flex items-center gap-2.5 ${className}`}>
       <BrandLogo size={size} />
-      <span className="text-lg font-black leading-none tracking-tight">{name}</span>
+      {/* Nome proporcional à logo: 40px -> 18px (cabeçalho),
+          52px -> ~23px (entrada/manutenção), sem ficar miúdo. */}
+      <span className="font-black leading-none tracking-tight"
+        style={{ fontSize: Math.round(size * 0.45) }}>{name}</span>
     </span>
   );
 }

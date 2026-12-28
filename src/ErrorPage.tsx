@@ -88,7 +88,7 @@ export function ErrorScreen({ kind, onRetry, onHome }: {
         <h1 className="mt-2 text-2xl font-black tracking-tight sm:text-3xl">{t.title}</h1>
         <p className="mx-auto mt-3 max-w-sm text-sm font-semibold leading-relaxed opacity-90">{t.message}</p>
         <ErrorActions onRetry={onRetry} onHome={onHome} />
-        <LegalFooter className="mt-8 border-white/15 text-white/75 [&_a]:text-amber-200" />
+        <LegalFooter className="mt-8 border-white/15 text-white/75 [&_a]:text-amber-200 [&_span]:text-white/85!" />
       </main>
     </div>
   );
