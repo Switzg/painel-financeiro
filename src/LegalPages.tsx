@@ -152,7 +152,7 @@ function PrivacyText() {
 
       <Section title="6. Por quanto tempo os dados ficam guardados">
         <Bullets items={[
-          <><strong>Conta e dados financeiros:</strong> enquanto a conta existir — incluindo viagens, pedidos de divisão de conta, assinaturas dispensadas, lixeira (até 30 dias), modelos, regras, comprovantes, lembretes, espaços de família/casal, grupos de divisão, objetivos a dois e os registros dos recursos de metas (cofre do quase comprei, cápsulas do tempo, desafios a dois e seus aportes, itens do dia perfeito e a renda/horas do preço em horas de vida). Você pode excluir lançamentos e viagens (excluir a viagem só desvincula os lançamentos, não os apaga) e, ao excluir a conta, os dados dela são apagados em cascata (veja a seção 8).</>,
+          <><strong>Conta e dados financeiros:</strong> enquanto a conta existir — incluindo viagens, pedidos de divisão de conta, assinaturas dispensadas, lixeira (até 30 dias), modelos, regras, comprovantes, lembretes, espaços de família/casal, grupos de divisão, objetivos a dois, os registros dos recursos de metas (cofre do quase comprei, cápsulas do tempo, desafios a dois e seus aportes, itens do dia perfeito e a renda/horas do preço em horas de vida) e os registros da Expansão Meryw (cartões e milhas, viagem, compras e preços, carro, contas da casa, desafios, metas de sonho, carteira e proventos, IR, MEI, clientes, recebíveis, recibos e humor). Você pode excluir lançamentos e viagens (excluir a viagem só desvincula os lançamentos, não os apaga) e, ao excluir a conta, os dados dela são apagados em cascata (veja a seção 8).</>,
           <><strong>Sessões:</strong> expiram após 7 dias sem uso (renovam com o uso) e podem ser revogadas por você a qualquer momento. <strong>Aparelhos confiáveis:</strong> ficam reconhecidos até você esquecê-los em Segurança (ou excluir a conta); o cookie do aparelho dura até 400 dias e é renovado pelo uso.</>,
           <><strong>Desafios temporários</strong> (código de login, passkey, conexão do OneDrive): minutos, e são apagados ao expirar ou serem usados.</>,
           <><strong>Tentativas de login/registro:</strong> usadas nas janelas de bloqueio (15 minutos no login, 1 hora no registro) e limpas quando uma nova verificação da mesma chave acontece após 24 horas.</>,
@@ -197,7 +197,8 @@ function PrivacyText() {
           dois e seus aportes, itens do dia perfeito, renda e horas do preço
           em horas de vida, lixeira, modelos, regras, comprovantes, lembretes,
           espaços de família/casal seus, sua participação nos espaços e grupos
-          de outras pessoas, objetivos a dois e suas contribuições, sessões,
+          de outras pessoas, objetivos a dois e suas contribuições, os
+          registros da Expansão Meryw, sessões,
           aparelhos confiáveis, códigos, passkeys,
           notificações, metas, preferências, tickets, denúncias, seguidores e o
           registro de aceite. Os pedidos de divisão de conta são apagados dos

@@ -8,7 +8,7 @@
  * texto foi apresentado. Este arquivo é puro (sem dependências)
  * para poder ser importado tanto pelo servidor quanto pela página. */
 
-export const PRIVACY_POLICY_VERSION = "1.21";
+export const PRIVACY_POLICY_VERSION = "1.22";
 export const COOKIES_POLICY_VERSION = "1.4";
 export const LEGAL_EFFECTIVE_DATE = "28 de dezembro de 2026";
 export const PRIVACY_EFFECTIVE_DATE = LEGAL_EFFECTIVE_DATE;
@@ -27,6 +27,15 @@ export type LegalChange = {
    primeiro. Cada revisão diária que mudar o tratamento de dados
    deve ganhar uma entrada aqui, mesmo que pequena. */
 export const LEGAL_CHANGELOG: LegalChange[] = [
+  {
+    date: "28 de dezembro de 2026",
+    privacyVersion: "1.22",
+    cookiesVersion: "1.4",
+    summary: [
+      "Revisão diária de 28/12/2026: as seções de prazo de guarda e de exclusão da conta passaram a citar nominalmente os registros da Expansão Meryw — eles ficam guardados enquanto a conta existir, entram no backup completo do administrador e são apagados junto com a conta, como já acontecia no código. Nenhuma coleta nova: é só o texto completo alcançando o que a Expansão já guardava desde hoje.",
+      "A Política de Cookies não mudou (segue na versão 1.4): nenhum cookie ou armazenamento novo no seu aparelho.",
+    ],
+  },
   {
     date: "28 de dezembro de 2026",
     privacyVersion: "1.21",
