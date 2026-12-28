@@ -1452,6 +1452,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
   const [newsInitialId, setNewsInitialId] = useState<number | null>(null);
   const [achievementsOpen, setAchievementsOpen] = useState(false);
   const [featureOpen, setFeatureOpen] = useState<null | "split" | "subscriptions" | "simulator" | "trips" | "genericImport" | "insights" | "central" | "organizacao" | "expansao">(null);
+  const [centralSection, setCentralSection] = useState<string | undefined>(undefined);
   const [ticketsInitialId, setTicketsInitialId] = useState<number | null>(null);
   const [adminTicketId, setAdminTicketId] = useState<number | null>(null);
   const [notice, setNotice] = useState("");
@@ -2272,7 +2273,18 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
                       <div data-tour="hero">
                         <SummaryHero data={data} month={month} onAdd={openAdd} readOnly={readOnly} />
                       </div>) },
-                    { key: "alertas", label: "Alertas", node: <AlertsStrip data={data} /> },
+                    { key: "alertas", label: "Alertas", node: <AlertsStrip data={data} onAction={(kind) => {
+                      if (kind === "a-pagar") { setView("lancamentos"); return; }
+                      if (kind === "fatura") { setView("resumo"); return; }
+                      const section: Record<string, string> = {
+                        orcamento: "fase3-orcamento",
+                        "gasto-fora-padrao": "fase3-comparador",
+                        saldo: "fase3-previsao", meta: "fase3-metas",
+                        assinatura: "fase3-radar",
+                      };
+                      setCentralSection(section[kind] ?? "fase3-alertas");
+                      if (!user) requireLogin(); else setFeatureOpen("central");
+                    }} /> },
                     { key: "calendario", label: "Calendário", node: (
                       <FinancialCalendar data={data} month={month}
                         onEdit={openEdit} onDelete={openDelete} onToggle={toggleTx}
@@ -2774,7 +2786,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
           {featureOpen === "simulator" && <SimulatorDialog token={token} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} />}
           {featureOpen === "trips" && <TripsDialog token={token} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} />}
           {featureOpen === "insights" && <InsightsDialog token={token} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} />}
-          {featureOpen === "central" && <Phase3Dialog token={token} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} onOpenSimulator={() => setFeatureOpen("simulator")} />}
+          {featureOpen === "central" && <Phase3Dialog token={token} initialSection={centralSection} onClose={() => { setFeatureOpen(null); setCentralSection(undefined); }} showNotice={showNotice} onOpenPlans={() => { setFeatureOpen(null); setCentralSection(undefined); setPlanOpen(true); }} onOpenSimulator={() => { setCentralSection(undefined); setFeatureOpen("simulator"); }} onNavigate={(v) => { setFeatureOpen(null); setCentralSection(undefined); setView(v); }} />}
           {featureOpen === "organizacao" && <Phase4Dialog token={token} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} onOpenAccount={() => { setFeatureOpen(null); setAccountOpen(true); }} onOpenTickets={() => { setFeatureOpen(null); setTicketsOpen(true); }} />}
           {featureOpen === "expansao" && <ExpansionDialog token={token} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} />}
           {featureOpen === "genericImport" && <GenericImportDialog token={token} categories={data?.categories} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onImported={() => invalidate()} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} />}
@@ -2883,7 +2895,9 @@ function Phase3SummaryCard({ onOpen }: { onOpen: () => void }) {
 /* Alertas ativos do servidor (orçamento, vencimento de RDB, contas a
    pagar, fatura fechando), dispensáveis um a um — a dispensa fica no
    navegador e vale para aquele alerta específico. */
-function AlertsStrip({ data }: { data: Dashboard }) {
+function AlertsStrip({ data, onAction }: {
+  data: Dashboard; onAction?: (kind: string) => void;
+}) {
   const [dismissed, setDismissed] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem("pf-alerts-dismissed");
@@ -2918,10 +2932,11 @@ function AlertsStrip({ data }: { data: Dashboard }) {
               )}
             </span>
           </p>
-          {a.action && (
-            <span className="mt-0.5 hidden shrink-0 rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-[11px] font-extrabold text-[var(--dim)] sm:inline-flex">
+          {a.action && onAction && (
+            <button type="button" onClick={() => onAction(a.kind)}
+              className="mt-0.5 min-h-10 shrink-0 cursor-pointer rounded-full bg-[var(--surface-alt)] px-3.5 py-2 text-xs font-extrabold text-[var(--text)] hover:border hover:border-[var(--brand)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]">
               {a.action}
-            </span>
+            </button>
           )}
           <button type="button" onClick={() => dismiss(a.id)}
             aria-label={`Dispensar alerta: ${a.title}`}
