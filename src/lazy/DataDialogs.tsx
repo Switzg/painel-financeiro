@@ -549,7 +549,7 @@ export function StatementImportDialog({ categories, onClose, onImported }: {
                       checked={draft?.checked ?? false}
                       onChange={(e) => setDraft(row.index, { checked: e.target.checked })}
                       aria-label={`Importar ${row.description || "lançamento"} de ${dateBR(row.date)}`}
-                      className="mt-1 h-5 w-5 shrink-0 accent-[var(--brand)]" />
+                      className="mt-1 h-5 w-5 shrink-0" />
                     <div className="min-w-0 flex-1">
                       <p className="flex flex-wrap items-baseline gap-x-2 text-sm">
                         <span className="num text-xs font-bold text-[var(--dim)]">{dateBR(row.date)}</span>
@@ -730,7 +730,7 @@ export function BulkDeleteDialog({ categories, onClose, onDone }: {
     <Modal title="Excluir em massa" onClose={onClose} wide>
       <p className="text-sm text-[var(--dim)]">
         Filtre lançamentos de <strong>todos os meses</strong>, confira a prévia e desmarque
-        o que você quer manter. A exclusão é definitiva e só alcança os seus lançamentos.
+        o que você quer manter. Os excluídos vão para a lixeira por 30 dias (Organização avançada → Lixeira) e só alcançam os seus lançamentos.
       </p>
 
       <div className="mt-4 grid grid-cols-2 gap-3">
@@ -849,14 +849,14 @@ export function BulkDeleteDialog({ categories, onClose, onDone }: {
       {confirming ? (
         <div className="mt-5 rounded-xl border border-[var(--expense)] bg-[var(--surface-alt)] p-4" role="alertdialog" aria-label="Confirmar exclusão em massa">
           <p className="text-sm font-bold">
-            Excluir definitivamente {selectedRows.length} lançamento{selectedRows.length === 1 ? "" : "s"},
+            Excluir {selectedRows.length} lançamento{selectedRows.length === 1 ? "" : "s"},
             no total de <span className="num">{fmt(selectedNet)}</span>? Não dá para desfazer.
           </p>
           <div className="mt-3 flex gap-2">
             <button type="button" disabled={remove.isPending}
               onClick={() => { setError(""); remove.mutate(); }}
               className="inline-flex flex-1 items-center justify-center gap-2 rounded-full bg-[var(--expense)] py-3 text-sm font-black text-[var(--on-expense)] disabled:opacity-60">
-              <Trash2 size={16} /> {remove.isPending ? "Excluindo…" : "Excluir definitivamente"}
+              <Trash2 size={16} /> {remove.isPending ? "Excluindo…" : "Excluir (vai para a lixeira)"}
             </button>
             <button type="button" disabled={remove.isPending} onClick={() => setConfirming(false)}
               className="rounded-full border border-[var(--border)] px-5 py-3 text-sm font-bold">

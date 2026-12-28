@@ -32,7 +32,8 @@ function SectionTitle({ id, icon, children, hint }: {
   return (
     <div id={id} className="scroll-mt-4">
       <h3 className="flex items-center gap-2 text-base font-black tracking-tight">
-        <span className="text-[var(--brand)]" aria-hidden>{icon}</span>{children}
+        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-[var(--brand-soft)] text-[var(--brand)]" aria-hidden>{icon}</span>
+        <span className="min-w-0">{children}</span>
       </h3>
       {hint && <p className="mt-1 text-sm font-semibold text-[var(--dim)]">{hint}</p>}
     </div>
@@ -368,7 +369,7 @@ export function Phase3Dialog({ token, showNotice, onClose, onOpenPlans, onOpenSi
         {data && (
           <>
             <section aria-label="Resumo semanal e mensal" className="space-y-3">
-              <SectionTitle id="fase3-resumo" icon={<Sparkles size={18} />}
+              <SectionTitle id="fase3-resumo" icon={<Sparkles size={16} />}
                 hint="Últimos 7 dias e mês até hoje, comparados com o período anterior equivalente. Só lançamentos realizados entram no resultado; pendentes aparecem à parte.">
                 Resumo automático
               </SectionTitle>
@@ -379,7 +380,7 @@ export function Phase3Dialog({ token, showNotice, onClose, onOpenPlans, onOpenSi
             </section>
 
             <section aria-label="Previsão de saldo" className="space-y-3">
-              <SectionTitle id="fase3-previsao" icon={<Gauge size={18} />}
+              <SectionTitle id="fase3-previsao" icon={<Gauge size={16} />}
                 hint={`Compromissos conhecidos (pendentes, recorrências e parcelas) e, ao lado, o mesmo cenário mantendo seu ritmo recente de gasto variável de ${fmt(data.dailyRhythmCents)}/dia. A fatura aparece como saída de caixa, sem descontar de novo do saldo: as compras já entraram como despesa.`}>
                 Previsão de saldo
               </SectionTitle>
@@ -435,7 +436,7 @@ export function Phase3Dialog({ token, showNotice, onClose, onOpenPlans, onOpenSi
             </section>
 
             <section aria-label="Comparador de meses" className="space-y-3">
-              <SectionTitle id="fase3-comparador" icon={<CalendarRange size={18} />}
+              <SectionTitle id="fase3-comparador" icon={<CalendarRange size={16} />}
                 hint="Dois meses lado a lado, com as categorias que mais explicam a diferença.">
                 Comparador de meses
               </SectionTitle>
@@ -506,7 +507,7 @@ export function Phase3Dialog({ token, showNotice, onClose, onOpenPlans, onOpenSi
             </section>
 
             <section aria-label="Mapa do dinheiro" className="space-y-3">
-              <SectionTitle id="fase3-mapa" icon={<Landmark size={18} />}
+              <SectionTitle id="fase3-mapa" icon={<Landmark size={16} />}
                 hint={`Fluxo realizado de ${monthLabel(data.moneyMap.month).toLowerCase()}: de onde veio, para onde foi, quanto foi guardado e quanto sobrou.`}>
                 Mapa do dinheiro
               </SectionTitle>
@@ -573,7 +574,7 @@ export function Phase3Dialog({ token, showNotice, onClose, onOpenPlans, onOpenSi
             </section>
 
             <section aria-label="Orçamento inteligente" className="space-y-3">
-              <SectionTitle id="fase3-orcamento" icon={<Target size={18} />}
+              <SectionTitle id="fase3-orcamento" icon={<Target size={16} />}
                 hint="Sugestão pela mediana dos meses fechados, com ajuste manual antes de aplicar. Nada muda sem você tocar em aplicar.">
                 Orçamento inteligente
               </SectionTitle>
@@ -652,7 +653,7 @@ export function Phase3Dialog({ token, showNotice, onClose, onOpenPlans, onOpenSi
             </section>
 
             <section aria-label="Metas com marcos" className="space-y-3">
-              <SectionTitle id="fase3-metas" icon={<Trophy size={18} />}
+              <SectionTitle id="fase3-metas" icon={<Trophy size={16} />}
                 hint="Marcos de 25%, 50%, 75% e 100%, próximo marco e quanto guardar por mês para chegar no prazo.">
                 Metas com marcos
               </SectionTitle>
@@ -730,7 +731,7 @@ export function Phase3Dialog({ token, showNotice, onClose, onOpenPlans, onOpenSi
             </section>
 
             <section aria-label="Radar de assinaturas" className="space-y-3">
-              <SectionTitle id="fase3-radar" icon={<Repeat size={18} />}
+              <SectionTitle id="fase3-radar" icon={<Repeat size={16} />}
                 hint="Recorrências detectadas, aumento de preço, próximas cobranças e ajuda para cancelar ou lembrar.">
                 Radar de assinaturas
               </SectionTitle>
@@ -840,14 +841,16 @@ export function Phase3Dialog({ token, showNotice, onClose, onOpenPlans, onOpenSi
             </section>
 
             <section aria-label="Alertas proativos" className="space-y-3">
-              <SectionTitle id="fase3-alertas" icon={<Bell size={18} />}
+              <SectionTitle id="fase3-alertas" icon={<Bell size={16} />}
                 hint="Fatura perto, gasto fora do padrão, orçamento no limite, saldo apertado, meta atrasada e assinatura subindo — antes de virar problema.">
                 Alertas proativos
               </SectionTitle>
               {data.alerts.length === 0 ? (
-                <p className="rounded-2xl border border-[var(--border)] p-4 text-sm font-semibold text-[var(--dim)]">
-                  <Check size={16} className="mr-1.5 inline text-[var(--income)]" />
-                  Nenhum alerta ativo agora. Quando algo sair do padrão, aparece aqui e no painel.
+                <p className="flex items-start gap-2 rounded-2xl border border-[var(--border)] p-4 text-sm font-semibold text-[var(--dim)]">
+                  <Check size={16} className="mt-0.5 shrink-0 text-[var(--income)]" aria-hidden />
+                  <span className="min-w-0">
+                    Nenhum alerta ativo agora. Quando algo sair do padrão, aparece aqui e no painel.
+                  </span>
                 </p>
               ) : (
                 <ul className="space-y-2">
