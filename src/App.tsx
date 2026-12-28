@@ -2091,33 +2091,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
       <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg)]/92 backdrop-blur pt-safe">
         <div className="mx-auto flex max-w-[88rem] flex-wrap items-center gap-2 px-3 py-3 sm:px-6">
           <BrandName size={40} name={site?.siteName ?? "Meryw"} className="shrink-0" />
-          <div className="flex min-w-0 flex-1 items-center justify-center gap-1 sm:flex-none sm:justify-start" aria-label="Navegação de mês">
-            <button type="button" aria-label="Mês anterior" onClick={() => changeMonth(shiftMonth(month, -1))}
-              className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface)]">
-              <ChevronLeft size={18} />
-            </button>
-            <div className="min-w-0 text-center min-[420px]:min-w-[9.5rem]">
-              <p className="truncate text-base font-black capitalize leading-tight tracking-tight sm:text-lg">{monthLabel(month)}</p>
-              <p className="text-[11px] font-semibold text-[var(--dim)]">
-                {readOnly
-                  ? data?.ownerName
-                    ? `finanças de ${data.ownerName}${data.ownerUsername ? ` (@${data.ownerUsername})` : ""} · gastos públicos, somente leitura`
-                    : "gastos públicos · somente leitura"
-                  : "suas finanças pessoais"}
-              </p>
-            </div>
-            <button type="button" aria-label="Próximo mês" onClick={() => changeMonth(shiftMonth(month, 1))}
-              className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface)]">
-              <ChevronRight size={18} />
-            </button>
-            {month !== currentMonth() && (
-              <button type="button" onClick={() => changeMonth(currentMonth())}
-                className="min-h-11 rounded-full border border-[var(--brand)] px-3 py-2 text-xs font-bold text-[var(--brand)]">
-                Hoje
-              </button>
-            )}
-          </div>
-          <div className="flex w-full flex-wrap items-center gap-2 sm:ml-auto sm:w-auto">
+          <div className="flex w-full flex-wrap items-center gap-2 sm:ml-auto sm:w-auto sm:justify-end">
             {!user && (
               <button type="button" onClick={requireLogin}
                 className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-full border border-[var(--brand)] bg-[var(--brand-soft)] px-4 py-2 text-sm font-extrabold sm:flex-none">
@@ -2199,7 +2173,8 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
         )}
         {/* Abas principais: painel do mês e caixinhas guardadas no banco. */}
         {!isAdminView && (
-        <nav data-tour="abas" aria-label="Seções do painel" className="mb-5 hidden w-max max-w-full gap-0 overflow-x-auto rounded-full border border-[var(--border)] bg-[var(--surface)] p-1 text-sm font-bold sm:flex">
+        <div className="mb-5 flex flex-wrap items-center gap-3">
+        <nav data-tour="abas" aria-label="Seções do painel" className="hidden w-max max-w-full gap-0 overflow-x-auto rounded-full border border-[var(--border)] bg-[var(--surface)] p-1 text-sm font-bold sm:flex">
           {([
             ["painel", Wallet, "Painel"],
             ["lancamentos", Receipt, "Lançamentos"],
@@ -2215,6 +2190,36 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
             </button>
           ))}
         </nav>
+        {/* Seletor de mês fora do cabeçalho: no topo fica só marca +
+            ações; o mês vive junto das abas, como barra do conteúdo.
+            No celular ocupa a largura toda; no PC, à direita das abas. */}
+        <div className="flex w-full items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] p-1 sm:ml-auto sm:w-auto" role="group" aria-label="Navegação de mês">
+          <button type="button" aria-label="Mês anterior" onClick={() => changeMonth(shiftMonth(month, -1))}
+            className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-[var(--brand-soft)] hover:text-[var(--text)]">
+            <ChevronLeft size={18} aria-hidden />
+          </button>
+          <p aria-live="polite" className="min-w-0 flex-1 truncate text-center text-base font-black capitalize leading-tight tracking-tight sm:min-w-[10rem] sm:flex-none">
+            {monthLabel(month)}
+          </p>
+          <button type="button" aria-label="Próximo mês" onClick={() => changeMonth(shiftMonth(month, 1))}
+            className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-[var(--brand-soft)] hover:text-[var(--text)]">
+            <ChevronRight size={18} aria-hidden />
+          </button>
+          {month !== currentMonth() && (
+            <button type="button" onClick={() => changeMonth(currentMonth())}
+              className="min-h-11 shrink-0 rounded-full border border-[var(--brand)] px-3 py-2 text-xs font-bold text-[var(--brand)]">
+              Hoje
+            </button>
+          )}
+        </div>
+        {readOnly && (
+          <p className="w-full text-xs font-semibold text-[var(--dim)]">
+            {data?.ownerName
+              ? `Finanças de ${data.ownerName}${data.ownerUsername ? ` (@${data.ownerUsername})` : ""} · gastos públicos, somente leitura`
+              : "Gastos públicos · somente leitura"}
+          </p>
+        )}
+        </div>
         )}
         <div key={isAdminView ? `admin-${adminSection}-${adminSub}` : view} className="view-enter">
         {user && <LoginAlertBanner showNotice={showNotice} />}
