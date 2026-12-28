@@ -1654,8 +1654,13 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
 
   const openAdmin = () => {
     if (window.matchMedia("(min-width: 640px)").matches) {
-      const opened = window.open(`${window.location.pathname}?view=admin`, "_blank", "noopener");
-      if (!opened) setView("admin");
+      // Sem "noopener" nas features: com ele o navegador devolve null
+      // mesmo tendo aberto a aba, e o fallback abaixo abria o admin
+      // TAMBÉM nesta aba (duplicado). Abrindo sem, dá para distinguir
+      // aba aberta de popup bloqueado; o opener é cortado em seguida.
+      const opened = window.open(`${window.location.pathname}?view=admin`, "_blank");
+      if (opened) opened.opener = null;
+      else setView("admin"); // popup bloqueado: mesma aba, sem duplicar
     } else {
       setView("admin");
     }
