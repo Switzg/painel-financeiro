@@ -143,6 +143,10 @@ const FEATURES = [
     text: "Lixeira de 30 dias, modelos de um toque, regras automáticas de categoria, comprovantes privados, lembretes e assistente que responde com os seus dados.",
   },
   {
+    icon: Sparkles, title: "Expansão Meryw",
+    text: "Juros compostos, SAC x Price, cartões e milhas, compras e preços, carro, casa, desafios, carteira e proventos, IR, MEI, clientes, humor e retrospectiva anual.",
+  },
+  {
     icon: EyeOff, title: "Privado por padrão",
     text: "Ninguém vê suas finanças sem login. Gastos públicos são uma escolha sua, conta por conta — e dá para mascarar os valores.",
   },
@@ -388,6 +392,8 @@ function StatusSection() {
         <article className="card p-5">
           <h3 className="font-black">Novidades recentes</h3>
           <ul className="mt-3 list-disc space-y-1.5 pl-5 text-sm font-semibold">
+            <li>Expansão Meryw: calculadoras, milhas, carro, casa,
+              desafios, carteira, IR, MEI, humor e retrospectiva.</li>
             <li>Organização avançada: lixeira, modelos, regras,
               comprovantes privados e lembretes.</li>
             <li>Família/casal com permissões, grupos com acerto e

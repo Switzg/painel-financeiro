@@ -43,6 +43,7 @@ const GenericImportDialog = lazy(() => import("./Features").then((m) => ({ defau
 const InsightsDialog = lazy(() => import("./Features").then((m) => ({ default: m.InsightsDialog })));
 const Phase3Dialog = lazy(() => import("./lazy/Phase3Dialog").then((m) => ({ default: m.Phase3Dialog })));
 const Phase4Dialog = lazy(() => import("./lazy/Phase4Dialog").then((m) => ({ default: m.Phase4Dialog })));
+const ExpansionDialog = lazy(() => import("./lazy/ExpansionDialog").then((m) => ({ default: m.ExpansionDialog })));
 const PublicSite = lazy(() => import("./PublicSite").then((m) => ({ default: m.PublicSite })));
 const preloadLazy = {
   caixinhas: () => { void import("./lazy/CaixinhasPage"); },
@@ -54,6 +55,7 @@ const preloadLazy = {
     void import("./lazy/ReportDialog");
     void import("./lazy/Phase4Dialog");
     void import("./lazy/Phase3Dialog");
+    void import("./lazy/ExpansionDialog");
   },
 };
 
@@ -1449,7 +1451,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
   const [newsOpen, setNewsOpen] = useState(false);
   const [newsInitialId, setNewsInitialId] = useState<number | null>(null);
   const [achievementsOpen, setAchievementsOpen] = useState(false);
-  const [featureOpen, setFeatureOpen] = useState<null | "split" | "subscriptions" | "simulator" | "trips" | "genericImport" | "insights" | "central" | "organizacao">(null);
+  const [featureOpen, setFeatureOpen] = useState<null | "split" | "subscriptions" | "simulator" | "trips" | "genericImport" | "insights" | "central" | "organizacao" | "expansao">(null);
   const [ticketsInitialId, setTicketsInitialId] = useState<number | null>(null);
   const [adminTicketId, setAdminTicketId] = useState<number | null>(null);
   const [notice, setNotice] = useState("");
@@ -1975,6 +1977,8 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
       run: () => { if (!user) requireLogin(); else setFeatureOpen("central"); } },
     { id: "organizacao", title: "Organização avançada", hint: "Lixeira, modelos, regras, comprovantes, lembretes, família, grupos e objetivos", Icon: Layers,
       run: () => { if (!user) requireLogin(); else setFeatureOpen("organizacao"); } },
+    { id: "expansao", title: "Expansão Meryw", hint: "Calculadoras, milhas, carro, casa, desafios, carteira, IR, MEI e humor", Icon: Sparkles,
+      run: () => { if (!user) requireLogin(); else setFeatureOpen("expansao"); } },
     { id: "simular", title: "Simuladores avançados", hint: "Guardar, compra parcelada, objetivo, dívida e impacto", Icon: TrendingUp,
       run: () => { if (!user) requireLogin(); else setFeatureOpen("simulator"); } },
     { id: "extrato", title: "Extrato", hint: "Filtros salvos, grupos e ações em massa", Icon: Receipt, run: () => goView("lancamentos") },
@@ -1997,6 +2001,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
     { id: "tela-resumo", group: "Tela", title: "Resumo", hint: "Patrimônio, faturas e gráficos", keywords: "graficos fatura cartao", run: () => goView("resumo") },
     { id: "tela-central", group: "Tela", title: "Central financeira", hint: "Previsão, comparador, mapa, orçamento inteligente, metas, radar e alertas", keywords: "resumo semanal previsao saldo comparador mapa dinheiro orcamento inteligente metas marcos radar assinaturas alertas", run: () => { if (!user) requireLogin(); else setFeatureOpen("central"); } },
     { id: "tela-organizacao", group: "Tela", title: "Organização avançada", hint: "Lixeira, modelos, regras, comprovantes, lembretes, família, grupos, objetivos, histórico, ajuda e status", keywords: "lixeira modelo regra comprovante lembrete familia casal grupo acerto objetivo historico assistente ajuda status novidades exportar", run: () => { if (!user) requireLogin(); else setFeatureOpen("organizacao"); } },
+    { id: "tela-expansao", group: "Tela", title: "Expansão Meryw", hint: "Juros compostos, SAC Price, cartões, milhas, viagem, compras, preços, carro, casa, desafios, arredondamento, patrimônio, carteira, dividendos, IR, MEI, clientes, humor e retrospectiva", keywords: "juros compostos financiamento sac price cartao milhas viagem compras precos combustivel manutencao contas casa desafio arredondamento patrimonio carteira dividendos imposto renda mei cliente recebivel recibo humor retrospectiva", run: () => { if (!user) requireLogin(); else setFeatureOpen("expansao"); } },
     { id: "tela-caixinhas", group: "Tela", title: "Caixinhas", hint: "Reservas, rendimento e metas", keywords: "guardado investimento reserva", run: () => goView("caixinhas") },
     { id: "tela-ano", group: "Tela", title: "Ano em revista", hint: "Fechamento do ano mês a mês", keywords: "anual retrospectiva", run: () => goView("ano") },
     { id: "tela-conta", group: "Tela", title: "Configurações da conta", hint: "Senha, 2FA, sessões, passkey e perfil", keywords: "seguranca senha perfil", run: () => { if (!user) requireLogin(); else setAccountOpen(true); } },
@@ -2766,6 +2771,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
           {featureOpen === "insights" && <InsightsDialog token={token} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} />}
           {featureOpen === "central" && <Phase3Dialog token={token} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} onOpenSimulator={() => setFeatureOpen("simulator")} />}
           {featureOpen === "organizacao" && <Phase4Dialog token={token} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} onOpenAccount={() => { setFeatureOpen(null); setAccountOpen(true); }} onOpenTickets={() => { setFeatureOpen(null); setTicketsOpen(true); }} />}
+          {featureOpen === "expansao" && <ExpansionDialog token={token} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} />}
           {featureOpen === "genericImport" && <GenericImportDialog token={token} categories={data?.categories} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onImported={() => invalidate()} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} />}
         </Suspense>
       )}
@@ -5100,7 +5106,7 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
   onAdmin: () => void; onTickets: () => void; onPlan: () => void;
   onProfile: () => void; onAccount: () => void;
   onNews: () => void; onAchievements: () => void; onLogout: () => void;
-  onFeature: (f: "split" | "subscriptions" | "simulator" | "trips" | "genericImport" | "insights" | "central" | "organizacao") => void;
+  onFeature: (f: "split" | "subscriptions" | "simulator" | "trips" | "genericImport" | "insights" | "central" | "organizacao" | "expansao") => void;
   onCommand: () => void; onQuickActions: () => void; onTour: () => void;
   onAppearance: () => void; onFocus: () => void; focusMode: boolean;
   onCustomize: () => void;
@@ -5155,6 +5161,10 @@ function ActionsModal({ user, view, onClose, onNavigate, onQuick, onReport, onIm
           <button type="button" onClick={() => onFeature("organizacao")} className={item}>
             <Layers size={18} className="shrink-0 text-[var(--brand)]" />
             <span>Organização avançada<span className={hint}>Lixeira de 30 dias, modelos, regras automáticas, comprovantes privados, lembretes, família/casal, grupos com acerto, objetivos a dois, histórico, assistente, ajuda, status e exportação premium</span></span>
+          </button>
+          <button type="button" onClick={() => onFeature("expansao")} className={item}>
+            <Sparkles size={18} className="shrink-0 text-[var(--brand)]" />
+            <span>Expansão Meryw<span className={hint}>Calculadoras, cartões e milhas, viagem, compras e preços, carro, casa, desafios, patrimônio, carteira e proventos, IR, MEI, clientes, humor e retrospectiva</span></span>
           </button>
           <button type="button" onClick={() => onFeature("subscriptions")} className={item}>
             <Repeat size={18} className="shrink-0 text-[var(--brand)]" />
@@ -8050,6 +8060,7 @@ const ENTITLEMENT_LABELS: { key: EntitlementKey; label: string }[] = [
   { key: "perfil_publico", label: "Perfil público de membro" },
   { key: "central_financeira", label: "Central financeira" },
   { key: "organizacao", label: "Organização avançada" },
+  { key: "expansao", label: "Expansão Meryw" },
 ];
 const emptyEntitlements = (): Record<EntitlementKey, boolean> =>
   Object.fromEntries(ENTITLEMENT_LABELS.map((e) => [e.key, false])) as Record<EntitlementKey, boolean>;
@@ -8060,7 +8071,7 @@ const defaultEntitlements = (priceCents: number): Record<EntitlementKey, boolean
     for (const k of ["dividir_conta", "simulador", "importar_extrato", "termometro",
       "cofre_quase", "vazamentos", "capsula_tempo", "modo_salario", "dia_perfeito",
       "horas_vida", "arvore_patrimonio", "orcamentos", "metas", "calendario",
-      "parcelamentos", "perfil_publico", "central_financeira", "organizacao"] as EntitlementKey[]) out[k] = true;
+      "parcelamentos", "perfil_publico", "central_financeira", "organizacao", "expansao"] as EntitlementKey[]) out[k] = true;
     return out;
   }
   for (const e of ENTITLEMENT_LABELS) out[e.key] = true;

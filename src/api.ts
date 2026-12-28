@@ -10,6 +10,13 @@
 // servidor o transforma em cookie. O cabeçalho x-csrf-token repete o
 // cookie pf_csrf (double-submit contra CSRF).
 
+import type {
+  ExpansionKind, ExpansionMeta, ExpansionRecord,
+  annualRetrospective, carStats, challengesAndRoundups, expansionAlerts,
+  houseBills, moodStats, shoppingAndPrices, spendingPatterns, taxAndMei,
+  tripDailyBudget, walletAndDividends, wealthAndInflation,
+} from "../server/phase5";
+
 type TxType = "receita" | "despesa";
 type TxStatus = "pago" | "pendente";
 type Role = "admin" | "user";
@@ -31,7 +38,7 @@ export type EntitlementKey =
   | "desafio_dois" | "capsula_tempo" | "modo_salario" | "dia_perfeito"
   | "horas_vida" | "arvore_patrimonio"
   | "orcamentos" | "metas" | "calendario" | "parcelamentos" | "perfil_publico"
-  | "central_financeira" | "organizacao";
+  | "central_financeira" | "organizacao" | "expansao";
 
 /** Item do catálogo de recursos (rótulo/descrição vindos do servidor). */
 export type EntitlementCatalogItem = {
@@ -298,6 +305,51 @@ export type Phase4ExportOut = {
     description: string; amountCents: number; status: string;
     paymentMethod: string | null; cardLabel: string | null;
     installmentCurrent: number | null; installmentTotal: number | null }[];
+};
+
+/** Expansão Meryw: sugestões aprovadas 1–15, 18–30, 33–47, 98–100. */
+export type { ExpansionKind, ExpansionMeta, ExpansionRecord };
+export type ExpansionOut = {
+  locked: boolean; today: string; ownerName: string;
+  records: ExpansionRecord[];
+  categories: Phase4Category[];
+  cards: { id: number; name: string; closingDay: number; dueDay: number;
+    limitCents: number | null }[];
+  caixinhas: { id: number; name: string; kind: string; netCents: number;
+    grossKnown: boolean; goalCents: number | null;
+    maturityDate: string | null }[];
+  trips: { id: number; name: string; destination: string;
+    budgetCents: number; startDate: string; endDate: string;
+    spentCents: number; pendingCents: number; remainingCents: number;
+    daily: ReturnType<typeof tripDailyBudget> }[];
+  goals: GoalOut[];
+  attachments: { id: number; filename: string; byteSize: number;
+    createdAt: string }[];
+  balanceCents: number; caixinhasCents: number;
+  monthlyCardSpendCents: number;
+  cardOffers: { id: number; title: string; annualFeeCents: number;
+    cashbackCents: number; points: number; pointsValueCents: number;
+    benefitsCents: number; grossBenefitCents: number;
+    netBenefitCents: number; effectiveReturnPercent: number }[];
+  miles: { id: number; title: string; quantity: number;
+    dueDate: string | null; status: string; daysLeft: number | null;
+    estimatedValueCents: number }[];
+  shopping: ReturnType<typeof shoppingAndPrices>;
+  car: ReturnType<typeof carStats>;
+  house: ReturnType<typeof houseBills>;
+  patterns: ReturnType<typeof spendingPatterns>;
+  habits: ReturnType<typeof challengesAndRoundups>;
+  wealth: ReturnType<typeof wealthAndInflation>;
+  wallet: ReturnType<typeof walletAndDividends>;
+  taxMei: ReturnType<typeof taxAndMei>;
+  mood: ReturnType<typeof moodStats>;
+  retrospectiveYears: string[];
+  retrospective: ReturnType<typeof annualRetrospective>;
+  alerts: ReturnType<typeof expansionAlerts>;
+};
+export type ExpansionReceiptOut = {
+  number: string; issuer: string; payer: string; service: string;
+  amountCents: number; date: string;
 };
 
 /** Central financeira (fase 3): resumos, previsão, comparador, mapa,
@@ -1986,6 +2038,26 @@ export interface Actions {
       facts: { label: string; value: string }[] } };
   phase4Export: { args: { token: string; period: string; month?: string;
       year?: number }; result: Phase4ExportOut };
+  expansionOverview: { args: { token: string }; result: ExpansionOut };
+  expansionSave: { args: { token: string; id?: number | null;
+      kind: ExpansionKind; title?: string;
+      amountCents?: number | null; secondaryCents?: number | null;
+      quantity?: number | null; date?: string | null;
+      dueDate?: string | null; status?: string | null;
+      category?: string | null; note?: string | null;
+      meta?: ExpansionMeta | null };
+    result: { ok: boolean; id: number; record: ExpansionRecord | null } };
+  expansionDelete: { args: { token: string; id: number };
+    result: { ok: boolean } };
+  expansionAction: { args: { token: string; id?: number | null;
+      operation: "toggle" | "contribute" | "increment" | "apply_roundup"
+        | "snapshot" | "receipt";
+      amountCents?: number; person?: string; note?: string };
+    result: { ok: boolean; id?: number; status?: string;
+      amountCents?: number; totalCents?: number; updated?: boolean;
+      receipt?: ExpansionReceiptOut } };
+  expansionRetrospective: { args: { token: string; year: string };
+    result: ReturnType<typeof annualRetrospective> };
   adminPaymentsList: {
     args: { token: string; userId?: number | null };
     result: { payments: SubscriptionPaymentOut[] };
