@@ -8,9 +8,9 @@
  * texto foi apresentado. Este arquivo é puro (sem dependências)
  * para poder ser importado tanto pelo servidor quanto pela página. */
 
-export const PRIVACY_POLICY_VERSION = "1.20";
+export const PRIVACY_POLICY_VERSION = "1.21";
 export const COOKIES_POLICY_VERSION = "1.4";
-export const LEGAL_EFFECTIVE_DATE = "27 de dezembro de 2026";
+export const LEGAL_EFFECTIVE_DATE = "28 de dezembro de 2026";
 export const PRIVACY_EFFECTIVE_DATE = LEGAL_EFFECTIVE_DATE;
 /* Cookies v1.4 entrou em 27/12/2026 (preferências da fase 2 e
    pf-update-reload): data própria. */
@@ -27,6 +27,15 @@ export type LegalChange = {
    primeiro. Cada revisão diária que mudar o tratamento de dados
    deve ganhar uma entrada aqui, mesmo que pequena. */
 export const LEGAL_CHANGELOG: LegalChange[] = [
+  {
+    date: "28 de dezembro de 2026",
+    privacyVersion: "1.21",
+    cookiesVersion: "1.4",
+    summary: [
+      "Expansão Meryw: a conta passou a guardar os registros que você criar nela — cartões em comparação e milhas/pontos, cofrinho de viagem e contribuições anotadas, lista de compras e preços anotados, abastecimentos e manutenção do carro, contas da casa e quem divide, desafios, arredondamentos e metas de sonho, fotos do patrimônio, carteira manual de investimentos e proventos, documentos e deduções do IR, perfil/faturamento MEI, clientes, recebíveis e recibos emitidos, e gastos anotados com humor e teto por humor. Tudo fica só na sua conta; contribuir, aplicar arredondamento e emitir recibo são registros de organização e não movimentam dinheiro de verdade.",
+      "Calculadoras (juros compostos, SAC/Price, poder de compra, renda passiva e comparação de IR), gasto por dia da semana/hora, detector de impulsos, linha do tempo, inflação pessoal pela sua cesta de preços e retrospectiva anual são cálculos sobre dados que você já tem; a retrospectiva só sai do painel se você copiar, baixar ou compartilhar. A lista de recursos por plano passou a incluir a Expansão Meryw. A Política de Cookies não mudou: nenhum cookie ou armazenamento novo no seu aparelho.",
+    ],
+  },
   {
     date: "27 de dezembro de 2026",
     privacyVersion: "1.20",

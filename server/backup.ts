@@ -758,6 +758,13 @@ const BACKUP_TABLES: BackupTable[] = [
     responded_at:int?`),
   spec("shared_goal_contributions", `id:int goal_id:int user_id:int
     amount_cents:int note:text? date:text created_at:int`),
+  // Expansão Meryw (schema v34): registros tipados das sugestões
+  // aprovadas; meta é JSON validado na escrita e na restauração
+  // continua texto limitado pela validação geral do backup.
+  spec("expansion_records", `id:int user_id:int kind:text title:text
+    amount_cents:int secondary_cents:int quantity:real date:text?
+    due_date:text? status:text category:text note:text meta:text
+    created_at:int updated_at:int`),
 ];
 
 /** Tabelas efêmeras apagadas numa restauração completa (nenhuma
@@ -1272,6 +1279,7 @@ const BACKUP_REFS: Record<string, Record<string, string>> = {
   split_group_settlements: { group_id: "split_groups", from_member_id: "split_group_members", to_member_id: "split_group_members", created_by: "users" },
   shared_goals: { creator_id: "users", partner_id: "users" },
   shared_goal_contributions: { goal_id: "shared_goals", user_id: "users" },
+  expansion_records: { user_id: "users" },
 };
 
 /** Chaves únicas além do id (colunas compostas com "+"). */
@@ -1420,7 +1428,9 @@ async function validatePayloadV2(
         "reminders", "family_spaces", "family_members", "family_entries",
         "split_groups", "split_group_members", "split_group_expenses",
         "split_group_shares", "split_group_settlements", "shared_goals",
-        "shared_goal_contributions"]
+        "shared_goal_contributions",
+        // Expansão Meryw (schema v34).
+        "expansion_records"]
         .includes(table.name) ? [] : undefined);
     if (!Array.isArray(rawRows) || rawRows.length > MAX_ROWS_PER_TABLE) {
       throw invalidBackup();

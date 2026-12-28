@@ -250,6 +250,17 @@ export function answerAssistantQuestion(
 
 export const PRODUCT_UPDATES = [
   {
+    date: "2026-12-28", title: "Expansão Meryw",
+    items: [
+      "Calculadoras de juros compostos, financiamento SAC x Price, poder de compra e renda passiva.",
+      "Comparador de cartões, milhas com alerta de vencimento, viagem por dia e cofrinho compartilhado.",
+      "Lista de compras, preços anotados, carro (consumo, custo/km e manutenção) e contas da casa divididas.",
+      "Padrões de gasto, detector de impulsos, desafios, arredondamento para meta e metas de sonho.",
+      "Patrimônio, carteira manual com rebalanceamento, proventos, IR, MEI, clientes e recibos.",
+      "Humor x gasto com teto por humor e retrospectiva anual compartilhável.",
+    ],
+  },
+  {
     date: "2026-12-26", title: "Organização avançada",
     items: [
       "Lixeira de 30 dias para lançamentos excluídos, com restauração.",
@@ -295,6 +306,8 @@ export const HELP_TOPICS = [
     body: "Em Configurações da conta você registra passkey/biometria, liga o 2FA, guarda códigos de recuperação e esquece aparelhos." },
   { id: "exportar", screen: "organizacao", title: "Exportar bonito",
     body: "A exportação premium gera planilha formatada com resumo do período e relatório anual pronto para imprimir." },
+  { id: "expansao", screen: "expansao", title: "Expansão Meryw",
+    body: "Em Mais ações → Expansão Meryw ficam calculadoras, cartões e milhas, viagem, compras e preços, carro, casa, desafios, patrimônio, carteira, IR, MEI, clientes, humor e retrospectiva. Contribuir e aplicar arredondamento são registros de organização: não movimentam dinheiro de verdade." },
   { id: "suporte", screen: "geral", title: "Falar com o suporte",
     body: "Em Mais ações → Suporte você abre um ticket. A prioridade é automática, pela categoria e pelo plano — você não precisa escolher." },
 ] as const;

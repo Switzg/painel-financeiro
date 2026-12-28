@@ -26,6 +26,15 @@ import {
   normalizePhase4, suggestSettlements, HELP_TOPICS, PRODUCT_UPDATES,
   type CategoryRule,
 } from "./phase4.js";
+import {
+  annualRetrospective, cardOfferScore, challengesAndRoundups, carStats,
+  EXPANSION_KINDS,
+  expansionAlerts, houseBills, isExpansionKind, moodStats,
+  normalizeExpansionRecord, shoppingAndPrices, spendingPatterns,
+  taxAndMei, tripDailyBudget, walletAndDividends, wealthAndInflation,
+  type ExpansionKind, type ExpansionMeta, type ExpansionRecord,
+  type ExpansionTx,
+} from "./phase5.js";
 
 // Ações do Meryw (antes Painel Financeiro) (mesma semântica da versão original):
 // - primeira conta registrada vira admin e assume lançamentos sem dono;
@@ -2878,6 +2887,8 @@ const ENTITLEMENT_KEYS = [
   "central_financeira",
   // Fase 4: organização avançada.
   "organizacao",
+  // Expansão Meryw: sugestões aprovadas 1–15, 18–30, 33–47, 98–100.
+  "expansao",
 ] as const;
 type EntitlementKey = (typeof ENTITLEMENT_KEYS)[number];
 type Entitlements = Record<EntitlementKey, boolean>;
@@ -2910,6 +2921,7 @@ const ENTITLEMENT_CATALOG: { key: EntitlementKey; label: string; description: st
   { key: "perfil_publico", label: "Perfil público de membro", description: "Aparecer na busca de membros com nome, @ e bio (sem finanças)." },
   { key: "central_financeira", label: "Central financeira", description: "Resumo semanal/mensal, previsão de saldo 30/60/90, comparador de meses, mapa do dinheiro, orçamento inteligente, metas com marcos e alertas proativos." },
   { key: "organizacao", label: "Organização avançada", description: "Lixeira de 30 dias, modelos, regras automáticas, comprovantes privados, lembretes, família/casal, grupos com acerto, objetivos a dois, histórico, assistente, ajuda, novidades, status e exportação premium." },
+  { key: "expansao", label: "Expansão Meryw", description: "Calculadoras, cartões e milhas, viagem, compras e preços, carro, casa, hábitos, desafios, patrimônio, carteira e proventos, IR, MEI, clientes, humor e retrospectiva." },
 ];
 const entitlementLabel = (key: EntitlementKey): string =>
   ENTITLEMENT_CATALOG.find((c) => c.key === key)?.label ?? key;
@@ -2925,7 +2937,7 @@ function defaultEntitlementsForPrice(priceCents: number): Entitlements {
     out.horas_vida = true; out.arvore_patrimonio = true;
     out.orcamentos = true; out.metas = true; out.calendario = true;
     out.parcelamentos = true; out.perfil_publico = true;
-    out.central_financeira = true; out.organizacao = true;
+    out.central_financeira = true; out.organizacao = true; out.expansao = true;
     return out;
   }
   for (const k of ENTITLEMENT_KEYS) out[k] = true;
@@ -4361,6 +4373,8 @@ async function deleteUserCascade(target: UserRow) {
             OR goal_id IN (SELECT id FROM shared_goals
                            WHERE creator_id = ? OR partner_id = ?)`, [id, id, id]),
     stmt("DELETE FROM shared_goals WHERE creator_id = ? OR partner_id = ?", [id, id]),
+    // Expansão Meryw: todos os registros são da própria conta.
+    stmt("DELETE FROM expansion_records WHERE user_id = ?"),
     stmt("DELETE FROM oauth_states WHERE admin_user_id = ?"),
     stmt("DELETE FROM users WHERE id = ?"),
   ];
@@ -4558,6 +4572,220 @@ const ACTIVITY_LABELS: Record<string, string> = {
   objetivo_dois_criado: "Objetivo a dois criado",
   exportacao_premium: "Exportação premium gerada",
 };
+
+
+/* ---------------- Expansão Meryw ----------------
+   Sugestões aprovadas 1–15, 18–30, 33–47 e 98–100. Registros
+   tipados da própria conta em expansion_records; leitura do que já
+   existe nunca é barrada por plano, criar/usar exige "expansao".
+   Nenhuma operação movimenta dinheiro de verdade: contribuir,
+   aplicar arredondamento e receber são registros de organização. */
+
+const EXPANSION_MAX_PER_USER = 2000;
+const EXPANSION_MAX_PER_KIND = 500;
+
+async function expansionGate(user: UserRow) {
+  await assertEntitlement(user, "expansao");
+}
+
+function toExpansionRecord(r: Record<string, unknown>): ExpansionRecord {
+  let meta: ExpansionMeta = {};
+  try {
+    const parsed = JSON.parse(String(r.meta ?? "{}")) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      meta = parsed as ExpansionMeta;
+    }
+  } catch { meta = {}; }
+  const kind = String(r.kind);
+  return {
+    id: num(r.id),
+    kind: (isExpansionKind(kind) ? kind : "shopping_item") as ExpansionKind,
+    title: String(r.title ?? ""),
+    amountCents: num(r.amount_cents),
+    secondaryCents: num(r.secondary_cents),
+    quantity: Number(r.quantity ?? 0),
+    date: r.date ? String(r.date) : null,
+    dueDate: r.due_date ? String(r.due_date) : null,
+    status: String(r.status ?? "ativo"),
+    category: String(r.category ?? ""),
+    note: String(r.note ?? ""),
+    meta,
+    createdAt: new Date(num(r.created_at)).toISOString(),
+    updatedAt: new Date(num(r.updated_at)).toISOString(),
+  };
+}
+
+async function loadExpansionRecords(userId: number): Promise<ExpansionRecord[]> {
+  return query(
+    `SELECT * FROM expansion_records WHERE user_id = ?
+     ORDER BY kind ASC, COALESCE(due_date, date, '9999-12-31') ASC, id DESC
+     LIMIT ?`,
+    [userId, EXPANSION_MAX_PER_USER], toExpansionRecord,
+    LARGE_QUERY_TIMEOUT_MS,
+  );
+}
+
+async function loadExpansionContext(user: UserRow) {
+  const today = saoPauloDateKey(Date.now());
+  const [records, cats, txRows, caixinhaRows, cardRows, tripRows,
+    goalRows, attachmentRows] = await Promise.all([
+    loadExpansionRecords(user.id),
+    query("SELECT * FROM categories WHERE user_id = ? ORDER BY type, sort, id",
+      [user.id], toCatRow),
+    query(
+      `SELECT * FROM transactions WHERE user_id = ?
+       ORDER BY date ASC, id ASC LIMIT 20000`,
+      [user.id], toTxRow, LARGE_QUERY_TIMEOUT_MS,
+    ),
+    query("SELECT * FROM caixinhas WHERE user_id = ? ORDER BY id ASC",
+      [user.id], toCaixinhaRow),
+    query("SELECT * FROM cards WHERE user_id = ? ORDER BY id ASC",
+      [user.id], (r) => ({
+        id: num(r.id), name: String(r.name),
+        closingDay: num(r.closing_day), dueDay: num(r.due_day),
+        limitCents: numOrNull(r.limit_cents),
+      })),
+    query("SELECT * FROM trips WHERE user_id = ? ORDER BY start_date DESC, id DESC LIMIT 50",
+      [user.id], (r) => ({
+        id: num(r.id), name: String(r.name),
+        destination: r.destination ? String(r.destination) : "",
+        budgetCents: num(r.budget_cents),
+        startDate: r.start_date ? String(r.start_date) : today,
+        endDate: r.end_date ? String(r.end_date) : today,
+      })),
+    query("SELECT * FROM user_goals WHERE user_id = ? ORDER BY id ASC LIMIT 100",
+      [user.id], goalOut),
+    query(
+      `SELECT id, filename, byte_size, created_at FROM attachments
+       WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 200`,
+      [user.id], (r) => ({
+        id: num(r.id), filename: String(r.filename),
+        byteSize: num(r.byte_size),
+        createdAt: new Date(num(r.created_at)).toISOString(),
+      }),
+    ),
+  ]);
+  const catById = new Map(cats.map((c) => [c.id, c]));
+  // created_at do lançamento: toTxRow não o expõe; buscar à parte
+  // só id+created_at para a hora do registro (sugestão 19).
+  const createdRows = await query(
+    "SELECT id, created_at FROM transactions WHERE user_id = ? LIMIT 20000",
+    [user.id], (r) => ({ id: num(r.id), createdAt: num(r.created_at) }),
+    LARGE_QUERY_TIMEOUT_MS,
+  );
+  const createdById = new Map(createdRows.map((r) => [r.id, r.createdAt]));
+  const transactions: ExpansionTx[] = txRows.map((t) => ({
+    id: t.id, type: t.type, amountCents: t.amountCents, date: t.date,
+    categoryName: catById.get(t.categoryId)?.name ?? "Sem categoria",
+    description: t.description, status: t.status,
+    paymentMethod: t.paymentMethod,
+    createdAt: createdById.get(t.id) ?? Date.now(),
+  }));
+  const balanceCents = transactions
+    .filter((t) => t.status === "pago")
+    .reduce((s, t) => s + (t.type === "receita"
+      ? t.amountCents : -t.amountCents), 0);
+  const caixinhasCents = caixinhaRows.reduce((s, c) => s + c.netCents, 0);
+  const trips = tripRows.map((trip) => {
+    const linked = txRows.filter((t) => t.tripId === trip.id);
+    const spentCents = linked
+      .filter((t) => t.type === "despesa" && t.status === "pago")
+      .reduce((s, t) => s + t.amountCents, 0);
+    const pendingCents = linked
+      .filter((t) => t.type === "despesa" && t.status === "pendente")
+      .reduce((s, t) => s + t.amountCents, 0);
+    return {
+      ...trip, spentCents, pendingCents,
+      remainingCents: trip.budgetCents - spentCents - pendingCents,
+      daily: tripDailyBudget({
+        budgetCents: trip.budgetCents, spentCents, pendingCents,
+        startDate: trip.startDate, endDate: trip.endDate, today,
+      }),
+    };
+  });
+  return {
+    today, records, cats, transactions, balanceCents, caixinhasCents,
+    caixinhas: caixinhaRows.map((c) => ({
+      id: c.id, name: c.name, kind: c.kind, netCents: c.netCents,
+      grossKnown: !c.grossUnknown, goalCents: c.goalCents,
+      maturityDate: c.maturityDate,
+    })),
+    cards: cardRows, trips, goals: goalRows, attachments: attachmentRows,
+  };
+}
+
+function expansionOverviewData(
+  user: UserRow,
+  ctx: Awaited<ReturnType<typeof loadExpansionContext>>,
+  locked: boolean,
+) {
+  const { today, records, transactions } = ctx;
+  const monthlyCardSpend = (() => {
+    const cutoff = addDaysKey(today, -90);
+    const rows = transactions.filter((t) => t.type === "despesa"
+      && t.status === "pago" && t.date >= cutoff
+      && /cart[aã]o de cr[eé]dito/i.test(t.paymentMethod ?? ""));
+    return Math.round(rows.reduce((s, t) => s + t.amountCents, 0) / 3);
+  })();
+  const car = carStats(records, today);
+  const taxMei = taxAndMei(records, transactions, today);
+  const mood = moodStats(records, today);
+  const wallet = walletAndDividends(records, ctx.caixinhasCents, today);
+  const years = [...new Set(transactions.map((t) => t.date.slice(0, 4)))]
+    .filter((y) => /^\d{4}$/.test(y)).sort().reverse();
+  const currentYear = today.slice(0, 4);
+  return {
+    locked,
+    today,
+    ownerName: user.name,
+    records,
+    categories: ctx.cats.map((c) => ({
+      id: c.id, name: c.name, type: c.type, color: c.color,
+    })),
+    cards: ctx.cards,
+    caixinhas: ctx.caixinhas,
+    trips: ctx.trips,
+    goals: ctx.goals,
+    attachments: ctx.attachments,
+    balanceCents: ctx.balanceCents,
+    caixinhasCents: ctx.caixinhasCents,
+    monthlyCardSpendCents: monthlyCardSpend,
+    cardOffers: records.filter((r) => r.kind === "card_offer")
+      .map((r) => cardOfferScore(r, monthlyCardSpend))
+      .sort((a, b) => b.netBenefitCents - a.netBenefitCents),
+    miles: records.filter((r) => r.kind === "miles").map((r) => ({
+      id: r.id, title: r.title, quantity: r.quantity,
+      dueDate: r.dueDate, status: r.status,
+      daysLeft: r.dueDate
+        ? Math.round((Date.parse(r.dueDate) - Date.parse(today)) / 86_400_000)
+        : null,
+      estimatedValueCents: Math.round(
+        r.quantity / 1000
+        * (typeof r.meta.valuePerThousandCents === "number"
+          ? r.meta.valuePerThousandCents : 0)),
+    })),
+    shopping: shoppingAndPrices(records),
+    car,
+    house: houseBills(records, today),
+    patterns: spendingPatterns(transactions, today),
+    habits: challengesAndRoundups(records, transactions, today),
+    wealth: wealthAndInflation(records, transactions, {
+      balanceCents: ctx.balanceCents,
+      caixinhasCents: ctx.caixinhasCents,
+      walletCents: wallet.walletCents,
+    }),
+    wallet,
+    taxMei,
+    mood,
+    retrospectiveYears: years.length ? years : [currentYear],
+    retrospective: annualRetrospective(transactions, currentYear, {
+      caixinhasCents: ctx.caixinhasCents,
+      walletCents: wallet.walletCents,
+    }),
+    alerts: expansionAlerts(records, today, { car, taxMei, mood }),
+  };
+}
+
 
 export const actions: Record<string, Handler> = {
   /* ---------- Conta e acesso ---------- */
@@ -14321,6 +14549,433 @@ export const actions: Record<string, Handler> = {
       };
     },
   ),
+
+  /* ---------- Expansão Meryw ---------- */
+
+  expansionOverview: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      await ensureDefaults(user.id);
+      const { entitlements } = await effectiveEntitlements(user);
+      const locked = user.role !== "admin" && !entitlements.expansao;
+      const ctx = await loadExpansionContext(user);
+      return expansionOverviewData(user, ctx, locked);
+    },
+  ),
+
+  expansionSave: defineAction(
+    z.object({
+      token: tokenField,
+      id: z.number().int().positive().nullable().optional(),
+      kind: z.enum(EXPANSION_KINDS),
+      title: z.string().max(200).optional(),
+      amountCents: z.number().int().min(0).max(MAX_CENTS).nullable().optional(),
+      secondaryCents: z.number().int().min(0).max(MAX_CENTS).nullable().optional(),
+      quantity: z.number().min(0).max(1_000_000_000).nullable().optional(),
+      date: z.string().max(10).nullable().optional(),
+      dueDate: z.string().max(10).nullable().optional(),
+      status: z.string().max(30).nullable().optional(),
+      category: z.string().max(120).nullable().optional(),
+      note: z.string().max(800).nullable().optional(),
+      meta: z.record(z.string(), z.unknown()).nullable().optional(),
+    }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      await expansionGate(user);
+      const kind = args.kind as ExpansionKind;
+      const data = normalizeExpansionRecord(kind, {
+        title: args.title,
+        amountCents: args.amountCents,
+        secondaryCents: args.secondaryCents,
+        quantity: args.quantity,
+        date: args.date,
+        dueDate: args.dueDate,
+        status: args.status,
+        category: args.category,
+        note: args.note,
+        meta: (args.meta ?? {}) as ExpansionMeta,
+      });
+      // Referências dentro do meta precisam ser da própria conta.
+      const attachmentId = typeof data.meta.attachmentId === "number"
+        ? data.meta.attachmentId : null;
+      if (attachmentId) {
+        const found = await count(
+          "SELECT count(*) AS n FROM attachments WHERE id = ? AND user_id = ?",
+          [attachmentId, user.id],
+        );
+        if (!found) throw new Error("Comprovante não encontrado na sua conta.");
+      }
+      const clientId = typeof data.meta.clientId === "number"
+        ? data.meta.clientId : null;
+      if (clientId) {
+        const found = await count(
+          `SELECT count(*) AS n FROM expansion_records
+           WHERE id = ? AND user_id = ? AND kind = 'client'`,
+          [clientId, user.id],
+        );
+        if (!found) throw new Error("Cliente não encontrado na sua conta.");
+      }
+      const now = Date.now();
+      let id = args.id ?? null;
+      if (!id && (kind === "roundup_setting" || kind === "mei_profile")) {
+        id = await queryOne(
+          `SELECT id FROM expansion_records
+           WHERE user_id = ? AND kind = ? ORDER BY id ASC LIMIT 1`,
+          [user.id, kind], (r) => num(r.id),
+        );
+      }
+      if (!id && kind === "mood_budget") {
+        const mood = typeof data.meta.mood === "string" ? data.meta.mood : "";
+        const rows = await loadExpansionRecords(user.id);
+        id = rows.find((r) => r.kind === "mood_budget"
+          && r.meta.mood === mood)?.id ?? null;
+      }
+      if (id) {
+        const existing = await queryOne(
+          "SELECT kind FROM expansion_records WHERE id = ? AND user_id = ?",
+          [id, user.id], (r) => String(r.kind),
+        );
+        if (!existing) throw new Error("Registro não encontrado.");
+        if (existing !== kind) {
+          throw new Error("Este registro é de outro tipo e não pode mudar de tipo.");
+        }
+        await exec(
+          `UPDATE expansion_records SET title = ?, amount_cents = ?,
+             secondary_cents = ?, quantity = ?, date = ?, due_date = ?,
+             status = ?, category = ?, note = ?, meta = ?, updated_at = ?
+           WHERE id = ? AND user_id = ?`,
+          [data.title, data.amountCents, data.secondaryCents,
+           data.quantity, data.date, data.dueDate, data.status,
+           data.category, data.note, JSON.stringify(data.meta), now,
+           id, user.id],
+        );
+      } else {
+        const total = await count(
+          "SELECT count(*) AS n FROM expansion_records WHERE user_id = ?",
+          [user.id],
+        );
+        if (total >= EXPANSION_MAX_PER_USER) {
+          throw new Error("Você atingiu o limite de registros da Expansão Meryw. Apague algum registro antigo para continuar.");
+        }
+        const sameKind = await count(
+          `SELECT count(*) AS n FROM expansion_records
+           WHERE user_id = ? AND kind = ?`,
+          [user.id, kind],
+        );
+        if (sameKind >= EXPANSION_MAX_PER_KIND) {
+          throw new Error("Você atingiu o limite deste tipo de registro. Apague algum antigo para continuar.");
+        }
+        const inserted = await exec(
+          `INSERT INTO expansion_records
+             (user_id, kind, title, amount_cents, secondary_cents, quantity,
+              date, due_date, status, category, note, meta, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           RETURNING id`,
+          [user.id, kind, data.title, data.amountCents,
+           data.secondaryCents, data.quantity, data.date, data.dueDate,
+           data.status, data.category, data.note,
+           JSON.stringify(data.meta), now, now],
+        );
+        id = num(inserted.rows[0]?.id);
+      }
+      await logAudit(user, "expansao_salvar", `${kind}:${data.title}`, ctx);
+      const record = await queryOne(
+        "SELECT * FROM expansion_records WHERE id = ? AND user_id = ?",
+        [id, user.id], toExpansionRecord,
+      );
+      return { ok: true, id, record };
+    },
+  ),
+
+  expansionDelete: defineAction(
+    z.object({ token: tokenField, id: z.number().int().positive() }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      // Apagar o que já existe nunca é barrado por plano.
+      const deleted = await exec(
+        `DELETE FROM expansion_records WHERE id = ? AND user_id = ?
+         RETURNING id`,
+        [args.id, user.id],
+      );
+      if (!deleted.rows.length) throw new Error("Registro não encontrado.");
+      await logAudit(user, "expansao_excluir", String(args.id), ctx);
+      return { ok: true };
+    },
+  ),
+
+  expansionAction: defineAction(
+    z.object({
+      token: tokenField,
+      id: z.number().int().positive().nullable().optional(),
+      operation: z.enum([
+        "toggle", "contribute", "increment", "apply_roundup",
+        "snapshot", "receipt",
+      ]),
+      amountCents: z.number().int().positive().max(MAX_CENTS).optional(),
+      person: z.string().max(80).optional(),
+      note: z.string().max(300).optional(),
+    }),
+    async (args, ctx) => {
+      const user = await requireUser(args.token);
+      await expansionGate(user);
+      const today = saoPauloDateKey(Date.now());
+      const now = Date.now();
+
+      if (args.operation === "snapshot") {
+        const context = await loadExpansionContext(user);
+        const walletCents = context.records
+          .filter((r) => r.kind === "wallet_asset")
+          .reduce((s, r) => s + r.amountCents, 0);
+        const totalCents = context.balanceCents
+          + context.caixinhasCents + walletCents;
+        const existing = context.records.find((r) =>
+          r.kind === "wealth_snapshot" && r.date === today);
+        const meta = {
+          balanceCents: context.balanceCents,
+          caixinhasCents: context.caixinhasCents,
+          walletCents,
+        };
+        if (existing) {
+          await exec(
+            `UPDATE expansion_records SET amount_cents = ?, meta = ?,
+               updated_at = ? WHERE id = ? AND user_id = ?`,
+            [totalCents, JSON.stringify(meta), now, existing.id, user.id],
+          );
+          return { ok: true, id: existing.id, totalCents, updated: true };
+        }
+        const inserted = await exec(
+          `INSERT INTO expansion_records
+             (user_id, kind, title, amount_cents, secondary_cents, quantity,
+              date, due_date, status, category, note, meta, created_at, updated_at)
+           VALUES (?, 'wealth_snapshot', ?, ?, 0, 0, ?, NULL, 'ativo', '', '', ?, ?, ?)
+           RETURNING id`,
+          [user.id, `Foto de ${today.split("-").reverse().join("/")}`,
+           totalCents, today, JSON.stringify(meta), now, now],
+        );
+        await logAudit(user, "expansao_foto_patrimonio", today, ctx);
+        return { ok: true, id: num(inserted.rows[0]?.id), totalCents };
+      }
+
+      if (args.operation === "apply_roundup") {
+        const context = await loadExpansionContext(user);
+        const habits = challengesAndRoundups(
+          context.records, context.transactions, today);
+        if (!habits.roundup.enabled) {
+          throw new Error("O arredondamento automático está desligado.");
+        }
+        if (habits.roundup.appliedThisMonth) {
+          throw new Error("O arredondamento deste mês já foi aplicado ao cofre.");
+        }
+        if (habits.roundup.potentialCents <= 0) {
+          throw new Error("Ainda não há troco para arredondar neste mês.");
+        }
+        const setting = context.records.find((r) =>
+          r.kind === "roundup_setting");
+        const goalRecordId = typeof setting?.meta.goalRecordId === "number"
+          ? setting.meta.goalRecordId : null;
+        const inserted = await exec(
+          `INSERT INTO expansion_records
+             (user_id, kind, title, amount_cents, secondary_cents, quantity,
+              date, due_date, status, category, note, meta, created_at, updated_at)
+           VALUES (?, 'roundup_entry', ?, ?, 0, 0, ?, NULL, 'ativo', ?, '', ?, ?, ?)
+           RETURNING id`,
+          [user.id, `Arredondamentos de ${habits.roundup.month}`,
+           habits.roundup.potentialCents, today,
+           habits.roundup.goalTitle,
+           JSON.stringify({
+             month: habits.roundup.month,
+             stepCents: habits.roundup.stepCents,
+             goalRecordId,
+           }), now, now],
+        );
+        if (goalRecordId) {
+          const goal = context.records.find((r) =>
+            r.id === goalRecordId && r.kind === "dream_goal");
+          if (goal) {
+            const current = (typeof goal.meta.currentCents === "number"
+              ? goal.meta.currentCents : 0) + habits.roundup.potentialCents;
+            await exec(
+              `UPDATE expansion_records SET meta = ?, updated_at = ?
+               WHERE id = ? AND user_id = ?`,
+              [JSON.stringify({ ...goal.meta, currentCents: current }),
+               now, goal.id, user.id],
+            );
+          }
+        }
+        await logAudit(user, "expansao_arredondamento",
+          habits.roundup.month, ctx);
+        return {
+          ok: true, id: num(inserted.rows[0]?.id),
+          amountCents: habits.roundup.potentialCents,
+        };
+      }
+
+      if (!args.id) throw new Error("Escolha o registro.");
+      const record = await queryOne(
+        "SELECT * FROM expansion_records WHERE id = ? AND user_id = ?",
+        [args.id, user.id], toExpansionRecord,
+      );
+      if (!record) throw new Error("Registro não encontrado.");
+
+      if (args.operation === "receipt") {
+        if (record.kind !== "receivable" && record.kind !== "client") {
+          throw new Error("O recibo nasce de um recebível ou cliente.");
+        }
+        const year = today.slice(0, 4);
+        const countYear = await count(
+          `SELECT count(*) AS n FROM expansion_records
+           WHERE user_id = ? AND kind = 'receipt' AND date LIKE ?`,
+          [user.id, `${year}-%`],
+        );
+        const number = `${year}-${String(countYear + 1).padStart(4, "0")}`;
+        const amountCents = args.amountCents ?? record.amountCents;
+        if (!amountCents || amountCents <= 0) {
+          throw new Error("Informe o valor do recibo.");
+        }
+        const payer = record.kind === "client"
+          ? record.title
+          : (typeof record.meta.clientName === "string"
+            && record.meta.clientName
+            ? record.meta.clientName : record.title);
+        const service = record.kind === "receivable"
+          ? record.title : (args.note?.trim() || "Serviço prestado");
+        const inserted = await exec(
+          `INSERT INTO expansion_records
+             (user_id, kind, title, amount_cents, secondary_cents, quantity,
+              date, due_date, status, category, note, meta, created_at, updated_at)
+           VALUES (?, 'receipt', ?, ?, 0, 0, ?, NULL, 'ativo', ?, ?, ?, ?, ?)
+           RETURNING id`,
+          [user.id, `Recibo ${number}`, amountCents, today, payer,
+           service,
+           JSON.stringify({
+             number, payer, service, sourceRecordId: record.id,
+             issuer: user.name,
+           }), now, now],
+        );
+        await logAudit(user, "expansao_recibo", number, ctx);
+        return {
+          ok: true, id: num(inserted.rows[0]?.id),
+          receipt: {
+            number, issuer: user.name, payer, service,
+            amountCents, date: today,
+          },
+        };
+      }
+
+      const meta: ExpansionMeta = { ...record.meta };
+      let status = record.status;
+      let date = record.date;
+      if (args.operation === "toggle") {
+        const toggles: Partial<Record<ExpansionKind, [string, string]>> = {
+          shopping_item: ["pendente", "comprado"],
+          maintenance: ["pendente", "feito"],
+          house_bill: ["ativa", "pausada"],
+          challenge: ["ativo", "concluido"],
+          dream_goal: ["ativo", "concluido"],
+          dividend: ["previsto", "recebido"],
+          ir_doc: ["pendente", "guardado"],
+          receivable: ["aberto", "recebido"],
+          client: ["ativo", "inativo"],
+          miles: ["ativo", "usado"],
+          travel_pot: ["ativo", "concluido"],
+        };
+        const pair = toggles[record.kind];
+        if (!pair) throw new Error("Este registro não tem concluir/reabrir.");
+        status = status === pair[1] ? pair[0] : pair[1];
+        if (record.kind === "receivable" && status === "recebido") {
+          date = today;
+        }
+        if (record.kind === "maintenance" && status === "feito") {
+          date = today;
+        }
+      } else if (args.operation === "contribute") {
+        const amount = args.amountCents ?? 0;
+        if (amount <= 0) throw new Error("Informe quanto entrou.");
+        if (record.kind === "travel_pot") {
+          const contributions = Array.isArray(meta.contributions)
+            ? meta.contributions : [];
+          contributions.push({
+            person: (args.person ?? user.name).trim().slice(0, 80) || user.name,
+            amountCents: amount, date: today,
+          });
+          meta.contributions = contributions.slice(-200);
+          const total = contributions.reduce<number>((sum, item) => {
+            const row = item as { amountCents?: unknown };
+            return sum + (typeof row.amountCents === "number"
+              ? row.amountCents : 0);
+          }, 0);
+          if (record.amountCents > 0 && total >= record.amountCents) {
+            status = "concluido";
+          }
+        } else if (record.kind === "dream_goal") {
+          const current = (typeof meta.currentCents === "number"
+            ? meta.currentCents : 0) + amount;
+          meta.currentCents = current;
+          if (record.amountCents > 0 && current >= record.amountCents) {
+            status = "concluido";
+          }
+        } else if (record.kind === "challenge") {
+          const progress = (typeof meta.progressCents === "number"
+            ? meta.progressCents : 0) + amount;
+          meta.progressCents = progress;
+          if (record.amountCents > 0 && progress >= record.amountCents) {
+            status = "concluido";
+          }
+        } else {
+          throw new Error("Contribuir vale para cofrinho de viagem, meta de sonho ou desafio.");
+        }
+      } else if (args.operation === "increment") {
+        if (record.kind !== "challenge") {
+          throw new Error("Avançar vale para desafios.");
+        }
+        const completed = (typeof meta.completedUnits === "number"
+          ? meta.completedUnits : 0) + 1;
+        meta.completedUnits = completed;
+        if (meta.challengeKind === "52_semanas") {
+          meta.progressCents = (typeof meta.progressCents === "number"
+            ? meta.progressCents : 0) + Math.min(52, completed) * 100;
+          if (completed >= 52) status = "concluido";
+        } else if (args.amountCents) {
+          meta.progressCents = (typeof meta.progressCents === "number"
+            ? meta.progressCents : 0) + args.amountCents;
+        }
+        const targetUnits = typeof meta.targetUnits === "number"
+          ? meta.targetUnits : 30;
+        if (meta.challengeKind !== "52_semanas"
+          && completed >= targetUnits) {
+          status = "concluido";
+        }
+      }
+      await exec(
+        `UPDATE expansion_records SET status = ?, date = ?, meta = ?,
+           updated_at = ? WHERE id = ? AND user_id = ?`,
+        [status, date, JSON.stringify(meta), now, record.id, user.id],
+      );
+      await logAudit(user, `expansao_${args.operation}`,
+        `${record.kind}:${record.title}`, ctx);
+      return { ok: true, id: record.id, status };
+    },
+  ),
+
+  expansionRetrospective: defineAction(
+    z.object({
+      token: tokenField,
+      year: z.string().regex(/^\d{4}$/, "Ano inválido."),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const ctx = await loadExpansionContext(user);
+      const walletCents = ctx.records
+        .filter((r) => r.kind === "wallet_asset")
+        .reduce((s, r) => s + r.amountCents, 0);
+      return annualRetrospective(ctx.transactions, args.year, {
+        caixinhasCents: ctx.caixinhasCents,
+        walletCents,
+      });
+    },
+  ),
+
 };
 
 /** Executa uma ação pelo nome, garantindo o schema antes. O token da

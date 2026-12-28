@@ -915,6 +915,29 @@ const SCHEMA_STATEMENTS = [
     created_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_shared_contrib_goal ON shared_goal_contributions(goal_id, created_at)`,
+  // Expansão Meryw (schema v34): registros das sugestões aprovadas
+  // 1–15, 18–30, 33–47 e 98–100 numa tabela única tipada. Campos
+  // comuns ficam em colunas; detalhes próprios de cada tipo vão em
+  // meta (JSON validado no servidor, nunca SQL nem HTML).
+  `CREATE TABLE IF NOT EXISTS expansion_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    amount_cents INTEGER NOT NULL DEFAULT 0,
+    secondary_cents INTEGER NOT NULL DEFAULT 0,
+    quantity REAL NOT NULL DEFAULT 0,
+    date TEXT,
+    due_date TEXT,
+    status TEXT NOT NULL DEFAULT 'ativo',
+    category TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    meta TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_expansion_user_kind ON expansion_records(user_id, kind, id)`,
+  `CREATE INDEX IF NOT EXISTS idx_expansion_user_due ON expansion_records(user_id, due_date)`,
 ];
 
 
@@ -1069,7 +1092,7 @@ const ENTITLEMENTS_FREE_JSON = JSON.stringify({
   horas_vida: true, arvore_patrimonio: true,
   orcamentos: true, metas: true, calendario: true,
   parcelamentos: true, perfil_publico: true, central_financeira: true,
-  organizacao: true,
+  organizacao: true, expansao: true,
 });
 const ENTITLEMENTS_MID_JSON = JSON.stringify({
   exportacao: true, relatorios: true, caixinhas: true, faturas: true,
@@ -1082,7 +1105,7 @@ const ENTITLEMENTS_MID_JSON = JSON.stringify({
   horas_vida: true, arvore_patrimonio: true,
   orcamentos: true, metas: true, calendario: true,
   parcelamentos: true, perfil_publico: true, central_financeira: true,
-  organizacao: true,
+  organizacao: true, expansao: true,
 });
 const ENTITLEMENTS_ALL_JSON = JSON.stringify({
   exportacao: true, relatorios: true, caixinhas: true, faturas: true,
@@ -1095,7 +1118,7 @@ const ENTITLEMENTS_ALL_JSON = JSON.stringify({
   horas_vida: true, arvore_patrimonio: true,
   orcamentos: true, metas: true, calendario: true,
   parcelamentos: true, perfil_publico: true, central_financeira: true,
-  organizacao: true,
+  organizacao: true, expansao: true,
 });
 
 /** Migra a configuração antiga de fatura única (card_configs) para a
@@ -1387,7 +1410,8 @@ async function finishSchemaSetup() {
 // preparação completa não rodaria de novo em produção e o backup
 // continuaria falhando.
 // v33: coluna caixinhas.gross_unknown (bruto opcional, só líquido).
-const SCHEMA_MARKER = "schema_ready_v33";
+// v34: tabela expansion_records (Expansão Meryw).
+const SCHEMA_MARKER = "schema_ready_v34";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {
