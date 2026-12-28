@@ -2,7 +2,7 @@
    mensal, previsão de saldo, comparador de meses, mapa do dinheiro,
    orçamento inteligente, metas com marcos, radar de assinaturas e
    alertas proativos. Carrega sob demanda (React.lazy). */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDownRight, ArrowUpRight, Bell, CalendarRange, Check, Crown,
@@ -149,12 +149,17 @@ function MonthSide({ side }: { side: Phase3MonthOut }) {
   );
 }
 
-export function Phase3Dialog({ token, showNotice, onClose, onOpenPlans, onOpenSimulator }: {
+export function Phase3Dialog({ token, showNotice, onClose, onOpenPlans, onOpenSimulator, onNavigate, initialSection }: {
   token: string;
   showNotice?: (msg: string) => void;
   onClose: () => void;
   onOpenPlans?: () => void;
   onOpenSimulator?: () => void;
+  /* Alertas de conta/fatura levam para fora da central: lançamentos ou
+     resumo (onde ficam os cartões). Sem isto, fecha a central. */
+  onNavigate?: (view: "lancamentos" | "resumo") => void;
+  /* Seção para abrir já rolada (ex.: alerta "Ver comparador" do painel). */
+  initialSection?: string;
 }) {
   usePrivacy();
   const queryClient = useQueryClient();
@@ -260,6 +265,43 @@ export function Phase3Dialog({ token, showNotice, onClose, onOpenPlans, onOpenSi
     ["fase3-radar", "Radar"], ["fase3-alertas", "Alertas"],
   ] as const;
 
+  const scrollToSection = (id: string) => {
+    document.getElementById(id)
+      ?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
+  useEffect(() => {
+    if (!data || !initialSection) return;
+    const timer = window.setTimeout(() => scrollToSection(initialSection), 60);
+    return () => window.clearTimeout(timer);
+    // Só na abertura com seção pedida; data muda a cada refresh.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [Boolean(data), initialSection]);
+
+  /* O botão de cada alerta leva à seção que trata dele. Antes a ação
+     era só um selo de texto (span), sem clique — por isso "Ver
+     comparador" não fazia nada. */
+  const openAlertAction = (alert: { kind: string; action: string }) => {
+    const sectionByKind: Record<string, string> = {
+      orcamento: "fase3-orcamento",
+      "gasto-fora-padrao": "fase3-comparador",
+      saldo: "fase3-previsao",
+      meta: "fase3-metas",
+      assinatura: "fase3-radar",
+    };
+    const section = sectionByKind[alert.kind];
+    if (section) { scrollToSection(section); return; }
+    if (alert.kind === "a-pagar") {
+      if (onNavigate) onNavigate("lancamentos"); else onClose();
+      return;
+    }
+    if (alert.kind === "fatura") {
+      if (onNavigate) onNavigate("resumo"); else onClose();
+      return;
+    }
+    scrollToSection("fase3-alertas");
+  };
+
   return (
     <Modal title="Central financeira" onClose={onClose} widthClass="sm:max-w-5xl">
       <div className="space-y-8">
@@ -292,8 +334,7 @@ export function Phase3Dialog({ token, showNotice, onClose, onOpenPlans, onOpenSi
           className="flex gap-1.5 overflow-x-auto pb-1">
           {nav.map(([id, label]) => (
             <button key={id} type="button"
-              onClick={() => document.getElementById(id)
-                ?.scrollIntoView({ behavior: "smooth", block: "start" })}
+              onClick={() => scrollToSection(id)}
               className="min-h-10 shrink-0 rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold hover:border-[var(--brand)]">
               {label}
             </button>
@@ -830,9 +871,10 @@ export function Phase3Dialog({ token, showNotice, onClose, onOpenPlans, onOpenSi
                           )}
                         </p>
                       </div>
-                      <span className="shrink-0 rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-[11px] font-extrabold text-[var(--dim)]">
+                      <button type="button" onClick={() => openAlertAction(alert)}
+                        className="min-h-10 shrink-0 cursor-pointer rounded-full bg-[var(--surface-alt)] px-3.5 py-2 text-xs font-extrabold text-[var(--text)] hover:border hover:border-[var(--brand)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]">
                         {alert.action}
-                      </span>
+                      </button>
                     </li>
                   ))}
                 </ul>
