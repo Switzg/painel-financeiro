@@ -137,6 +137,8 @@ export type UserOut = {
   legalAcceptedAt: string | null;
   privacyPolicyVersion: string | null;
   cookiesPolicyVersion: string | null;
+  /** Tour guiado já concluído/pulado nesta conta (null = ainda não). */
+  tourSeenAt: string | null;
 };
 export type MemberProfileOut = {
   name: string; username: string | null; bio: string | null;
@@ -942,6 +944,10 @@ export interface Actions {
       publicViewEnabled: boolean; maintenanceEnabled: boolean;
       site: SiteSettingsOut;
     };
+  };
+  markTourSeen: {
+    args: { token: string };
+    result: { ok: boolean; tourSeenAt: string | null };
   };
   register: {
     args: {

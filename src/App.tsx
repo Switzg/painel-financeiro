@@ -1491,6 +1491,26 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
   const [bulkConfirmDelete, setBulkConfirmDelete] = useState(false);
   const [bulkBusy, setBulkBusy] = useState(false);
   const phase2LoadedFor = useRef("");
+  /* Tour guiado: concluir/pular registra NA CONTA (servidor), não só
+     neste aparelho — aparelho novo/navegação anônima não mostra de
+     novo. A cópia local continua como cache rápido e, em conta que
+     já tinha o registro local de antes desta correção, ele é
+     migrado para o servidor no primeiro login (sem mostrar o tour).
+     Se a chamada falhar, a cópia local segura neste aparelho e a
+     migração tenta de novo no próximo login. */
+  const tourHandledForRef = useRef<number | null>(null);
+  const tourStepRef = useRef<number | null>(null);
+  useEffect(() => { tourStepRef.current = tourStep; }, [tourStep]);
+  const markTourSeen = () => {
+    writeLocalJson(phase2Key("tour-visto"), true);
+    if (!user) return;
+    tourHandledForRef.current = user.id;
+    void api.markTourSeen({ token }).catch(() => { /* tenta no próximo login */ });
+  };
+  // O popstate (botão voltar) é registrado uma vez só, com a conta do
+  // primeiro render; o ref entrega sempre a versão atual da função.
+  const markTourSeenRef = useRef(markTourSeen);
+  markTourSeenRef.current = markTourSeen;
   useEffect(() => { applyAppearance(appearance); }, [appearance]);
   useEffect(() => {
     if (phase2LoadedFor.current === accountKey) return;
@@ -1597,6 +1617,11 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
       setCommandOpen(target.commandOpen ?? false);
       setQuickActionsOpen(target.quickActionsOpen ?? false);
       setAppearanceOpen(target.appearanceOpen ?? false);
+      // Voltar fechando o tour = pulou: registra na conta igual ao
+      // botão "Pular tour", senão ele reaparece no próximo login.
+      if (tourStepRef.current !== null && (target.tourStep ?? null) === null) {
+        markTourSeenRef.current();
+      }
       setTourStep(target.tourStep ?? null);
       setFocusMode(target.focusMode ?? false);
       setCustomizing(target.customizing ?? false);
@@ -1816,7 +1841,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
     goView(TOUR_STEPS[0]!.view);
   };
   const closeTour = (finished = false) => {
-    writeLocalJson(phase2Key("tour-visto"), true);
+    markTourSeen();
     setTourStep(null);
     if (finished) showNotice("Tour concluído. Você pode rever nas ações rápidas.");
   };
@@ -1849,14 +1874,28 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
   }, [tourStep, view, data, appearance.reduceMotion]);
   useEffect(() => {
     if (!user || !data || isAdminView) return;
-    if (readLocalJson<boolean>(phase2Key("tour-visto"), false) === true) return;
+    if (tourHandledForRef.current === user.id) return;
+    if (user.tourSeenAt) {
+      // Conta já fez/pulou (em qualquer aparelho): não abre e deixa
+      // a cópia local alinhada para os primeiros passos.
+      tourHandledForRef.current = user.id;
+      writeLocalJson(phase2Key("tour-visto"), true);
+      return;
+    }
+    if (readLocalJson<boolean>(phase2Key("tour-visto"), false) === true) {
+      // Já fez/pulou neste aparelho antes do registro na conta:
+      // migra para o servidor em silêncio, sem mostrar de novo.
+      markTourSeen();
+      return;
+    }
     const timer = window.setTimeout(() => {
-      if (!formOpen && !actionsOpen && !commandOpen) startTour();
+      if (tourStepRef.current === null
+        && !formOpen && !actionsOpen && !commandOpen) startTour();
     }, 900);
     return () => window.clearTimeout(timer);
-    // Só na primeira entrada depois da fase 2; fechar grava "visto".
+    // Só na primeira entrada da conta; fechar/pular grava na conta.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.id, Boolean(data)]);
+  }, [user?.id, user?.tourSeenAt, Boolean(data)]);
 
   const rescheduleTx = async (tx: Tx, date: string) => {
     if (readOnly) { requireLogin(); return; }
@@ -2068,7 +2107,8 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
       run: () => goView("lancamentos") },
     { id: "tour", title: "Fazer o tour guiado",
       hint: "Conhecer busca, calendário, extrato e foco",
-      done: readLocalJson<boolean>(phase2Key("tour-visto"), false) === true,
+      done: Boolean(user?.tourSeenAt)
+        || readLocalJson<boolean>(phase2Key("tour-visto"), false) === true,
       run: startTour },
   ] : [];
   const showOnboarding = Boolean(user && data && phase2Caixinhas.isSuccess && !onboardingHidden
