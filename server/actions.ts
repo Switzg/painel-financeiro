@@ -214,6 +214,8 @@ type UserRow = {
   legalAcceptedAt: number | null;
   privacyPolicyVersion: string | null;
   cookiesPolicyVersion: string | null;
+  /** Tour guiado concluído/pulado (schema v35); null = ainda não. */
+  tourSeenAt: number | null;
 };
 type CatRow = {
   id: number; userId: number | null; type: "receita" | "despesa"; name: string;
@@ -280,6 +282,7 @@ function toUserRow(r: Record<string, unknown>): UserRow {
       ? String(r.privacy_policy_version) : null,
     cookiesPolicyVersion: r.cookies_policy_version
       ? String(r.cookies_policy_version) : null,
+    tourSeenAt: numOrNull(r.tour_seen_at),
   };
 }
 function toCatRow(r: Record<string, unknown>): CatRow {
@@ -1757,6 +1760,7 @@ async function toUserOut(u: UserRow) {
       ? new Date(u.legalAcceptedAt).toISOString() : null,
     privacyPolicyVersion: u.privacyPolicyVersion,
     cookiesPolicyVersion: u.cookiesPolicyVersion,
+    tourSeenAt: u.tourSeenAt ? new Date(u.tourSeenAt).toISOString() : null,
   };
 }
 
@@ -4807,6 +4811,29 @@ export const actions: Record<string, Handler> = {
         publicViewEnabled: publicView,
         maintenanceEnabled: maintenance,
         site,
+      };
+    },
+  ),
+
+  /* Tour guiado: concluir ou pular registra NA CONTA (schema v35),
+     para não reaparecer em aparelho novo/navegação anônima. Antes o
+     registro era só localStorage do aparelho. Idempotente: a
+     primeira data fica (COALESCE), rever o tour não muda nada. */
+  markTourSeen: defineAction(
+    z.object({ token: tokenField }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      await exec(
+        "UPDATE users SET tour_seen_at = COALESCE(tour_seen_at, ?) WHERE id = ?",
+        [Date.now(), user.id],
+      );
+      const seenAt = await queryOne(
+        "SELECT tour_seen_at FROM users WHERE id = ?", [user.id],
+        (r) => numOrNull(r.tour_seen_at),
+      );
+      return {
+        ok: true,
+        tourSeenAt: seenAt ? new Date(seenAt).toISOString() : null,
       };
     },
   ),

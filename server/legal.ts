@@ -8,13 +8,13 @@
  * texto foi apresentado. Este arquivo é puro (sem dependências)
  * para poder ser importado tanto pelo servidor quanto pela página. */
 
-export const PRIVACY_POLICY_VERSION = "1.22";
-export const COOKIES_POLICY_VERSION = "1.4";
+export const PRIVACY_POLICY_VERSION = "1.23";
+export const COOKIES_POLICY_VERSION = "1.5";
 export const LEGAL_EFFECTIVE_DATE = "28 de dezembro de 2026";
 export const PRIVACY_EFFECTIVE_DATE = LEGAL_EFFECTIVE_DATE;
-/* Cookies v1.4 entrou em 27/12/2026 (preferências da fase 2 e
-   pf-update-reload): data própria. */
-export const COOKIES_EFFECTIVE_DATE = "27 de dezembro de 2026";
+/* Cookies v1.5 entrou em 28/12/2026 (tour-visto virou cópia local
+   do registro guardado na conta): data própria. */
+export const COOKIES_EFFECTIVE_DATE = "28 de dezembro de 2026";
 
 export type LegalChange = {
   date: string;
@@ -27,6 +27,15 @@ export type LegalChange = {
    primeiro. Cada revisão diária que mudar o tratamento de dados
    deve ganhar uma entrada aqui, mesmo que pequena. */
 export const LEGAL_CHANGELOG: LegalChange[] = [
+  {
+    date: "28 de dezembro de 2026",
+    privacyVersion: "1.23",
+    cookiesVersion: "1.5",
+    summary: [
+      "Tour guiado: concluir ou pular o tour agora fica registrado na sua conta (só a data), para ele não reaparecer a cada login em aparelho novo ou navegação anônima. Antes esse registro ficava só no aparelho. Quem já tinha visto/pulado o tour neste aparelho tem o registro migrado para a conta no próximo login, sem o tour aparecer de novo. O registro fica enquanto a conta existir, entra no backup completo do administrador e é apagado junto com a conta. Rever o tour pelas ações rápidas continua possível e não muda a data guardada.",
+      "A Política de Cookies subiu para a versão 1.5 só para refletir isso: o tour-visto no aparelho passou a ser uma cópia local desse registro da conta; as demais preferências locais continuam só no aparelho, sem envio ao servidor. Nenhum cookie novo.",
+    ],
+  },
   {
     date: "28 de dezembro de 2026",
     privacyVersion: "1.22",

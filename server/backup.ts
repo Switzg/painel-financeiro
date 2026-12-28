@@ -621,6 +621,7 @@ const BACKUP_TABLES: BackupTable[] = [
     totp_last_counter:int? totp_enabled_at:int? profile_visibility:text bio:text?
     verified:int social_links:text? legal_accepted_at:int?
     privacy_policy_version:text? cookies_policy_version:text?
+    tour_seen_at:int?~
     public_expenses:int~ public_expenses_mask_values:int~ created_at:int`),
   spec("app_settings", "key:text value:text"),
   spec("categories", `id:int user_id:int? type:text name:text color:text

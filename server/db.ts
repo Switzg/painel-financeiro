@@ -105,6 +105,10 @@ const SCHEMA_STATEMENTS = [
     legal_accepted_at INTEGER,
     privacy_policy_version TEXT,
     cookies_policy_version TEXT,
+    -- Tour guiado concluído ou pulado (schema v35): registro NA CONTA,
+    -- não só no aparelho — sem isto, aparelho novo/navegação anônima
+    -- mostrava o tour de novo a cada login. NULL = ainda não viu.
+    tour_seen_at INTEGER,
     created_at INTEGER NOT NULL
   )`,
   `CREATE TABLE IF NOT EXISTS sessions (
@@ -1050,6 +1054,8 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   // Bruto opcional da caixinha (schema v33): 1 = só o líquido foi
   // informado (app do banco não mostra mais o bruto).
   { table: "caixinhas", column: "gross_unknown", definition: "INTEGER NOT NULL DEFAULT 0" },
+  // Tour guiado visto/pulado registrado na conta (schema v35).
+  { table: "users", column: "tour_seen_at", definition: "INTEGER" },
 ];
 
 async function addMissingColumns() {
@@ -1411,7 +1417,8 @@ async function finishSchemaSetup() {
 // continuaria falhando.
 // v33: coluna caixinhas.gross_unknown (bruto opcional, só líquido).
 // v34: tabela expansion_records (Expansão Meryw).
-const SCHEMA_MARKER = "schema_ready_v34";
+// v35: coluna users.tour_seen_at (tour visto/pulado na conta).
+const SCHEMA_MARKER = "schema_ready_v35";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {
