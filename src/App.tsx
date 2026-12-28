@@ -2,7 +2,7 @@ import { Suspense, createContext, lazy, useContext, useEffect, useId, useMemo, u
 import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDownRight, ArrowUpRight, Bell, CalendarClock, CalendarRange, Check, ChevronDown, ChevronLeft, ChevronRight, Cloud, Copy, CreditCard, Download, Eye, EyeOff, FileText, Gauge, Landmark, Lock, LogOut, Pencil, PiggyBank, Fingerprint, KeyRound, Layers, MonitorSmartphone, Plus, Receipt, Repeat, Search, Sparkles, Trophy, Zap, LayoutGrid, ShieldCheck, Camera, Plane, SlidersHorizontal, Target, Trash2, TrendingDown, TrendingUp, Upload, UserPlus, Users, Wallet, X, ArrowLeft, BadgeCheck, BarChart3, Crown, ExternalLink, Flag, Image as ImageIcon, Megaphone, MoreHorizontal, Newspaper, Pause, Play, RefreshCw, Send, Star, Tag, Terminal, Ticket, Wrench, AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, Code2, Italic, Link2, List, ListOrdered, Quote, RemoveFormatting, Strikethrough, Underline, Undo2, Redo2, Highlighter, IndentDecrease, IndentIncrease, SeparatorHorizontal, Subscript, Superscript, Accessibility, ArrowDown, ArrowUp, Bookmark, CalendarDays, Command, Contrast, Focus, GripVertical, Keyboard, Moon, RotateCcw, Sun } from "lucide-react";
-import { api, type ApiResponse, type EntitlementKey, type CaixinhaKind, type CardInvoiceOut, type PaymentMethod, type PublicProfileOut, type SubscriptionStatus, type SiteSettingsOut, type TicketOut, type TicketPriority } from "./api";
+import { api, type AccountPrefs, type ApiResponse, type EntitlementKey, type CaixinhaKind, type CardInvoiceOut, type PaymentMethod, type PublicProfileOut, type SubscriptionStatus, type SiteSettingsOut, type TicketOut, type TicketPriority } from "./api";
 import type { QuickEntryResult } from "./quickEntry";
 import { ErrorCard, ErrorScreen, isKnownPath } from "./ErrorPage";
 import { LegalFooter, legalPageFromPath } from "./LegalFooter";
@@ -787,8 +787,10 @@ function PublicProfilesStrip({ profiles, selectedId, onSelect }: {
 
 /* ---------------- Fase 2 das 45 melhorias ----------------
    Busca global, ações rápidas, tour, primeiros passos, dashboard
-   personalizável, modo foco e tema/acessibilidade. Preferências
-   ficam só neste aparelho; nada aqui grava dado financeiro novo. */
+   personalizável, modo foco e tema/acessibilidade. Layout, filtros
+   salvos, primeiros passos e alertas dispensados ficam na conta
+   (schema v36); tema/acessibilidade, olho de privacidade e modo
+   foco ficam só neste aparelho. */
 type PanelView = "painel" | "lancamentos" | "resumo" | "caixinhas" | "ano" | "admin";
 
 type AppearancePrefs = {
@@ -1391,8 +1393,8 @@ function DashboardToolbar({ editing, onToggle, onReset, focusMode, onFocus }: {
     <div className="mb-4 flex flex-wrap items-center gap-2">
       <p className="min-w-0 flex-1 text-xs font-semibold text-[var(--dim)]">
         {editing
-          ? "Arraste pela alça ou use as setas. O olho esconde o bloco; tudo fica salvo neste aparelho."
-          : "Painel do seu jeito: ordem e blocos visíveis ficam salvos neste aparelho."}
+          ? "Arraste pela alça ou use as setas. O olho esconde o bloco; tudo fica salvo na sua conta."
+          : "Painel do seu jeito: ordem e blocos visíveis ficam salvos na sua conta."}
       </p>
       {onFocus && (
         <button type="button" onClick={onFocus} aria-pressed={focusMode} className={btn}>
@@ -1465,8 +1467,10 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
   const [historyVisible, setHistoryVisible] = useState(HISTORY_STEP);
   const historyScrollRef = useRef<HTMLDivElement>(null);
   /* Fase 2: busca global, ações rápidas, tour/onboarding, layout,
-     foco, aparência e extrato avançado. Escolhas da conta ficam no
-     aparelho, separadas por id; visitante usa a chave pública. */
+     foco, aparência e extrato avançado. Layout, filtros salvos,
+     primeiros passos e alertas dispensados ficam NA CONTA (schema
+     v36), com cópia local separada por id; visitante usa só a chave
+     pública local. Foco e aparência continuam no aparelho. */
   const accountKey = user ? `u${user.id}` : "publico";
   const phase2Key = (name: string) => `pf-phase2-${accountKey}-${name}`;
   const PANEL_BLOCKS = ["hero", "alertas", "calendario"] as const;
@@ -1485,6 +1489,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
   const [onboardingHidden, setOnboardingHidden] = useState(false);
   const [groupMode, setGroupMode] = useState<GroupMode>("data");
   const [savedFilters, setSavedFilters] = useState<SavedFilter[]>([]);
+  const [dismissedAlerts, setDismissedAlerts] = useState<string[]>([]);
   const [filterName, setFilterName] = useState("");
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [bulkCategoryId, setBulkCategoryId] = useState(0);
@@ -1512,27 +1517,179 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
   const markTourSeenRef = useRef(markTourSeen);
   markTourSeenRef.current = markTourSeen;
   useEffect(() => { applyAppearance(appearance); }, [appearance]);
+
+  /* Preferências da conta (schema v36): grava no servidor (parcial,
+     só os campos que mudaram) com cópia local separada por conta.
+     Se a chamada falhar, o campo fica em "prefs-pendentes" neste
+     aparelho e é reenviado na próxima mudança/login — sem perder a
+     escolha nem misturar com outra conta. Envios são agrupados
+     (400 ms) para arrastar blocos não virar uma fila de chamadas. */
+  const accountKeyRef = useRef(accountKey);
+  accountKeyRef.current = accountKey;
+  const prefsTimerRef = useRef<number | null>(null);
+  const persistAccountPrefs = (patch: AccountPrefs) => {
+    if (!user || Object.keys(patch).length === 0) return;
+    const pendingKey = phase2Key("prefs-pendentes");
+    const pending: AccountPrefs = {
+      ...readLocalJson<AccountPrefs>(pendingKey, {}), ...patch,
+    };
+    writeLocalJson(pendingKey, pending);
+    if (prefsTimerRef.current !== null) {
+      window.clearTimeout(prefsTimerRef.current);
+    }
+    const scheduledFor = accountKey;
+    prefsTimerRef.current = window.setTimeout(() => {
+      prefsTimerRef.current = null;
+      // Conta trocou antes do envio: não grava na conta errada; o
+      // pendente fica guardado e sobe no próximo login dela.
+      if (accountKeyRef.current !== scheduledFor) return;
+      const toSend = readLocalJson<AccountPrefs>(pendingKey, {});
+      if (Object.keys(toSend).length === 0) return;
+      void api.saveAccountPrefs({ token, prefs: toSend }).then(() => {
+        const current = readLocalJson<AccountPrefs>(pendingKey, {});
+        const rest: AccountPrefs = { ...current };
+        for (const key of Object.keys(toSend) as (keyof AccountPrefs)[]) {
+          if (JSON.stringify(rest[key]) === JSON.stringify(toSend[key])) {
+            delete rest[key];
+          }
+        }
+        writeLocalJson(pendingKey, rest);
+      }).catch(() => { /* fica pendente; tenta de novo depois */ });
+    }, 400);
+  };
+
   useEffect(() => {
     if (phase2LoadedFor.current === accountKey) return;
     phase2LoadedFor.current = accountKey;
-    setPanelLayout(normalizeLayout(
-      readLocalJson(phase2Key("layout-painel"), null), PANEL_BLOCKS));
-    setResumoLayout(normalizeLayout(
-      readLocalJson(phase2Key("layout-resumo"), null), RESUMO_BLOCKS));
-    setSavedFilters(parseSavedFilters(readLocalJson(phase2Key("filtros"), [])));
-    setOnboardingHidden(readLocalJson<boolean>(phase2Key("onboarding-escondido"), false) === true);
     setFocusMode(readLocalJson<boolean>(phase2Key("foco"), false) === true);
     setSelectedIds([]);
     setCustomizing(false);
+
+    /* Cópias locais antigas (antes da v36 eram a única fonte).
+       null = nunca existiu neste aparelho; não migrar padrão, para
+       aparelho novo não bloquear a migração do aparelho antigo. */
+    const localPanel = readLocalJson<unknown>(phase2Key("layout-painel"), null);
+    const localResumo = readLocalJson<unknown>(phase2Key("layout-resumo"), null);
+    const localFilters = readLocalJson<unknown>(phase2Key("filtros"), null);
+    const localOnboarding = readLocalJson<unknown>(
+      phase2Key("onboarding-escondido"), null);
+    let localAlerts = readLocalJson<unknown>(
+      phase2Key("alertas-dispensados"), null);
+
+    if (!user) {
+      // Visitante (gastos públicos): só cópia local pública, sem
+      // tocar na chave antiga global de alertas.
+      setPanelLayout(normalizeLayout(localPanel, PANEL_BLOCKS));
+      setResumoLayout(normalizeLayout(localResumo, RESUMO_BLOCKS));
+      setSavedFilters(parseSavedFilters(localFilters ?? []));
+      setOnboardingHidden(localOnboarding === true);
+      setDismissedAlerts(Array.isArray(localAlerts)
+        ? localAlerts.filter((x): x is string => typeof x === "string")
+        : []);
+      return;
+    }
+
+    /* Alertas dispensados antigos ficavam numa chave global, sem
+       separar por conta. Na primeira conta que entra neste aparelho
+       ela migra para essa conta e a chave global é apagada, para
+       nenhuma outra conta herdar as dispensas. */
+    const legacyAlerts = readLocalJson<unknown>("pf-alerts-dismissed", null);
+    if (legacyAlerts !== null) {
+      try { localStorage.removeItem("pf-alerts-dismissed"); } catch { /* ok */ }
+      if (localAlerts === null
+        && user.accountPrefs?.dismissedAlerts === undefined) {
+        localAlerts = legacyAlerts;
+      }
+    }
+
+    const server: AccountPrefs = user.accountPrefs ?? {};
+    const pending = readLocalJson<AccountPrefs>(
+      phase2Key("prefs-pendentes"), {});
+    // Prioridade: pendente (escolha nova ainda não confirmada) >
+    // conta (servidor) > cópia local antiga deste aparelho.
+    const panel = pending.panelLayout ?? server.panelLayout ?? localPanel;
+    const resumo = pending.resumoLayout ?? server.resumoLayout ?? localResumo;
+    const filters = pending.savedFilters ?? server.savedFilters ?? localFilters;
+    const onboarding = pending.onboardingHidden ?? server.onboardingHidden
+      ?? (localOnboarding === null ? undefined : localOnboarding === true);
+    const alerts = pending.dismissedAlerts ?? server.dismissedAlerts
+      ?? (Array.isArray(localAlerts)
+        ? [...new Set(localAlerts.filter(
+            (x): x is string => typeof x === "string"))].slice(-100)
+        : undefined);
+
+    const appliedPanel = normalizeLayout(panel, PANEL_BLOCKS);
+    const appliedResumo = normalizeLayout(resumo, RESUMO_BLOCKS);
+    const appliedFilters = parseSavedFilters(filters ?? []);
+    const appliedOnboarding = onboarding === true;
+    const appliedAlerts = alerts ?? [];
+    setPanelLayout(appliedPanel);
+    setResumoLayout(appliedResumo);
+    setSavedFilters(appliedFilters);
+    setOnboardingHidden(appliedOnboarding);
+    setDismissedAlerts(appliedAlerts);
+    /* Cópia local alinhada (cache rápido) só do que veio de alguma
+       fonte real: gravar o padrão aqui criaria uma "escolha local"
+       falsa que, no próximo login, migraria e bloquearia a migração
+       verdadeira do aparelho antigo. */
+    if (panel != null) writeLocalJson(phase2Key("layout-painel"), appliedPanel);
+    if (resumo != null) writeLocalJson(phase2Key("layout-resumo"), appliedResumo);
+    if (filters != null) writeLocalJson(phase2Key("filtros"), appliedFilters);
+    if (onboarding !== undefined) {
+      writeLocalJson(phase2Key("onboarding-escondido"), appliedOnboarding);
+    }
+    if (alerts !== undefined) {
+      writeLocalJson(phase2Key("alertas-dispensados"), appliedAlerts);
+    }
+
+    /* Migração: campo que a conta ainda não tem sobe da cópia local
+       antiga (se existia) ou do pendente. Campo já registrado na
+       conta não é sobrescrito pela cópia velha de outro aparelho. */
+    const patch: AccountPrefs = {};
+    if (server.panelLayout === undefined
+      && (pending.panelLayout !== undefined || localPanel !== null)) {
+      patch.panelLayout = appliedPanel;
+    }
+    if (server.resumoLayout === undefined
+      && (pending.resumoLayout !== undefined || localResumo !== null)) {
+      patch.resumoLayout = appliedResumo;
+    }
+    if (server.savedFilters === undefined
+      && (pending.savedFilters !== undefined || localFilters !== null)) {
+      patch.savedFilters = appliedFilters;
+    }
+    if (server.onboardingHidden === undefined
+      && (pending.onboardingHidden !== undefined || localOnboarding !== null)) {
+      patch.onboardingHidden = appliedOnboarding;
+    }
+    if (server.dismissedAlerts === undefined
+      && (pending.dismissedAlerts !== undefined || localAlerts !== null)) {
+      patch.dismissedAlerts = appliedAlerts;
+    }
+    // Pendente de campo que a conta já tem também precisa subir.
+    for (const key of Object.keys(pending) as (keyof AccountPrefs)[]) {
+      if (patch[key] === undefined) {
+        (patch as Record<string, unknown>)[key] = pending[key];
+      }
+    }
+    persistAccountPrefs(patch);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accountKey]);
   const savePanelLayout = (layout: DashboardLayout) => {
     setPanelLayout(layout);
     writeLocalJson(phase2Key("layout-painel"), layout);
+    persistAccountPrefs({ panelLayout: layout });
   };
   const saveResumoLayout = (layout: DashboardLayout) => {
     setResumoLayout(layout);
     writeLocalJson(phase2Key("layout-resumo"), layout);
+    persistAccountPrefs({ resumoLayout: layout });
+  };
+  const dismissAlert = (id: string) => {
+    const next = [...dismissedAlerts, id].slice(-100);
+    setDismissedAlerts(next);
+    writeLocalJson(phase2Key("alertas-dispensados"), next);
+    persistAccountPrefs({ dismissedAlerts: next });
   };
   const saveFocusMode = (value: boolean) => {
     setFocusMode(value);
@@ -1999,13 +2156,17 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
       normalizeSearch(f.name) !== normalizeSearch(name))].slice(0, 24);
     setSavedFilters(next);
     writeLocalJson(phase2Key("filtros"), next);
+    persistAccountPrefs({ savedFilters: next });
     setFilterName("");
-    showNotice(`Filtro “${name}” salvo neste aparelho.`);
+    showNotice(user
+      ? `Filtro “${name}” salvo na sua conta.`
+      : `Filtro “${name}” salvo neste aparelho.`);
   };
   const removeSavedFilter = (id: string) => {
     const next = savedFilters.filter((f) => f.id !== id);
     setSavedFilters(next);
     writeLocalJson(phase2Key("filtros"), next);
+    persistAccountPrefs({ savedFilters: next });
   };
 
   const quickActions: QuickAction[] = [
@@ -2304,6 +2465,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
                       onDismiss={() => {
                         setOnboardingHidden(true);
                         writeLocalJson(phase2Key("onboarding-escondido"), true);
+                        persistAccountPrefs({ onboardingHidden: true });
                       }} />
                   </div>
                 )}
@@ -2318,7 +2480,9 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
                       <div data-tour="hero">
                         <SummaryHero data={data} month={month} onAdd={openAdd} readOnly={readOnly} />
                       </div>) },
-                    { key: "alertas", label: "Alertas", node: <AlertsStrip data={data} onAction={(kind) => {
+                    { key: "alertas", label: "Alertas", node: <AlertsStrip data={data}
+                      dismissed={dismissedAlerts} onDismiss={dismissAlert}
+                      onAction={(kind) => {
                       if (kind === "a-pagar") { setView("lancamentos"); return; }
                       if (kind === "fatura") { setView("resumo"); return; }
                       const section: Record<string, string> = {
@@ -2487,7 +2651,9 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
                     </button>
                   </form>
                   <p className="mt-1.5 text-[11px] font-semibold text-[var(--dim)]">
-                    Filtros salvos ficam só neste aparelho, separados por conta.
+                    {user
+                      ? "Filtros salvos ficam na sua conta e valem em qualquer aparelho."
+                      : "Filtros salvos ficam só neste aparelho."}
                   </p>
                 </div>
 
@@ -2941,25 +3107,16 @@ function Phase3SummaryCard({ onOpen }: { onOpen: () => void }) {
 }
 
 /* Alertas ativos do servidor (orçamento, vencimento de RDB, contas a
-   pagar, fatura fechando), dispensáveis um a um — a dispensa fica no
-   navegador e vale para aquele alerta específico. */
-function AlertsStrip({ data, onAction }: {
+   pagar, fatura fechando), dispensáveis um a um — a dispensa fica
+   registrada na conta (schema v36; visitante, só no aparelho) e vale
+   para aquele alerta específico, sem vazar entre contas. */
+function AlertsStrip({ data, onAction, dismissed, onDismiss }: {
   data: Dashboard; onAction?: (kind: string) => void;
+  dismissed: string[]; onDismiss: (id: string) => void;
 }) {
-  const [dismissed, setDismissed] = useState<string[]>(() => {
-    try {
-      const raw = localStorage.getItem("pf-alerts-dismissed");
-      const parsed = raw ? JSON.parse(raw) as unknown : [];
-      return Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : [];
-    } catch { return []; }
-  });
   const visible = data.alerts.filter((a) => !dismissed.includes(a.id));
   if (visible.length === 0) return null;
-  const dismiss = (id: string) => {
-    const next = [...dismissed, id].slice(-100);
-    setDismissed(next);
-    try { localStorage.setItem("pf-alerts-dismissed", JSON.stringify(next)); } catch { /* ok */ }
-  };
+  const dismiss = onDismiss;
   const styles = {
     danger: "border-[var(--expense)] text-[var(--expense)]",
     warn: "border-[var(--amber)] text-[var(--warn)]",

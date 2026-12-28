@@ -16,6 +16,9 @@ import type {
   houseBills, moodStats, shoppingAndPrices, spendingPatterns, taxAndMei,
   tripDailyBudget, walletAndDividends, wealthAndInflation,
 } from "../server/phase5";
+import type { AccountPrefs } from "../server/accountPrefs";
+
+export type { AccountPrefs };
 
 type TxType = "receita" | "despesa";
 type TxStatus = "pago" | "pendente";
@@ -139,6 +142,9 @@ export type UserOut = {
   cookiesPolicyVersion: string | null;
   /** Tour guiado já concluído/pulado nesta conta (null = ainda não). */
   tourSeenAt: string | null;
+  /** Preferências da conta (layout, filtros salvos, primeiros passos
+      e alertas dispensados); null = ainda não migradas do aparelho. */
+  accountPrefs: AccountPrefs | null;
 };
 export type MemberProfileOut = {
   name: string; username: string | null; bio: string | null;
@@ -948,6 +954,10 @@ export interface Actions {
   markTourSeen: {
     args: { token: string };
     result: { ok: boolean; tourSeenAt: string | null };
+  };
+  saveAccountPrefs: {
+    args: { token: string; prefs: AccountPrefs };
+    result: { ok: boolean; accountPrefs: AccountPrefs };
   };
   register: {
     args: {

@@ -1,22 +1,19 @@
 /* Fase 2 das 45 melhorias: lógica pura (testável sem navegador) de
    busca global, dashboard personalizável, filtros salvos, extrato
-   agrupado e calendário semanal. Preferências ficam só no aparelho
-   (localStorage), separadas por conta quando contêm escolhas dela. */
+   agrupado e calendário semanal. Layout, filtros salvos, primeiros
+   passos e alertas dispensados ficam registrados NA CONTA
+   (server/accountPrefs.ts), com cópia local separada por conta;
+   tema/acessibilidade, olho de privacidade e modo foco continuam
+   só no aparelho. */
+import {
+  normalizeSavedFilters, type AccountSavedFilter,
+} from "../server/accountPrefs";
 
 export type ThemeChoice = "auto" | "claro" | "escuro";
 export type TextScale = "normal" | "grande" | "extra";
 export type GroupMode = "data" | "categoria" | "pagamento" | "tipo" | "situacao";
 
-export type SavedFilter = {
-  id: string;
-  name: string;
-  search: string;
-  type: "todos" | "receita" | "despesa";
-  status: "todos" | "pago" | "pendente";
-  categoryId: number;
-  sort: "data" | "maior" | "menor";
-  group: GroupMode;
-};
+export type SavedFilter = AccountSavedFilter;
 
 export type DashboardLayout = {
   order: string[];
@@ -87,30 +84,9 @@ export function reorderLayoutItem(
   return { ...layout, order };
 }
 
-const GROUP_MODES: GroupMode[] = ["data", "categoria", "pagamento", "tipo", "situacao"];
-
-/** Valida filtros vindos do localStorage; lixo vira lista vazia. */
+/** Valida filtros salvos (conta ou cópia local); lixo vira lista vazia. */
 export function parseSavedFilters(raw: unknown): SavedFilter[] {
-  if (!Array.isArray(raw)) return [];
-  const out: SavedFilter[] = [];
-  for (const item of raw.slice(0, 24)) {
-    if (!item || typeof item !== "object") continue;
-    const f = item as Partial<SavedFilter>;
-    if (typeof f.id !== "string" || !f.id || typeof f.name !== "string"
-      || !f.name.trim()) continue;
-    out.push({
-      id: f.id.slice(0, 80),
-      name: f.name.trim().slice(0, 48),
-      search: typeof f.search === "string" ? f.search.slice(0, 120) : "",
-      type: f.type === "receita" || f.type === "despesa" ? f.type : "todos",
-      status: f.status === "pago" || f.status === "pendente" ? f.status : "todos",
-      categoryId: Number.isSafeInteger(f.categoryId) && (f.categoryId ?? 0) > 0
-        ? f.categoryId! : 0,
-      sort: f.sort === "maior" || f.sort === "menor" ? f.sort : "data",
-      group: GROUP_MODES.includes(f.group as GroupMode) ? f.group! : "data",
-    });
-  }
-  return out;
+  return normalizeSavedFilters(raw);
 }
 
 export type GroupableTx = {
