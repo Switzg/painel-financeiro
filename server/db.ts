@@ -109,6 +109,12 @@ const SCHEMA_STATEMENTS = [
     -- não só no aparelho — sem isto, aparelho novo/navegação anônima
     -- mostrava o tour de novo a cada login. NULL = ainda não viu.
     tour_seen_at INTEGER,
+    -- Preferências da conta (schema v36): JSON com layout do painel/
+    -- resumo, filtros salvos, primeiros passos dispensados e alertas
+    -- dispensados — valem em qualquer aparelho. NULL = ainda não
+    -- migrou (o cliente sobe as cópias locais antigas no 1º login).
+    -- Tema, olho de privacidade e modo foco ficam no aparelho.
+    account_prefs TEXT,
     created_at INTEGER NOT NULL
   )`,
   `CREATE TABLE IF NOT EXISTS sessions (
@@ -1056,6 +1062,8 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: "caixinhas", column: "gross_unknown", definition: "INTEGER NOT NULL DEFAULT 0" },
   // Tour guiado visto/pulado registrado na conta (schema v35).
   { table: "users", column: "tour_seen_at", definition: "INTEGER" },
+  // Preferências da conta em JSON (schema v36).
+  { table: "users", column: "account_prefs", definition: "TEXT" },
 ];
 
 async function addMissingColumns() {
@@ -1418,7 +1426,9 @@ async function finishSchemaSetup() {
 // v33: coluna caixinhas.gross_unknown (bruto opcional, só líquido).
 // v34: tabela expansion_records (Expansão Meryw).
 // v35: coluna users.tour_seen_at (tour visto/pulado na conta).
-const SCHEMA_MARKER = "schema_ready_v35";
+// v36: coluna users.account_prefs (layout/filtros/primeiros passos/
+// alertas dispensados registrados na conta, não só no aparelho).
+const SCHEMA_MARKER = "schema_ready_v36";
 
 export function ensureSchema(): Promise<void> {
   if (!schemaReady) {

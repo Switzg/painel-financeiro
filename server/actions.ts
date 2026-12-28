@@ -6,6 +6,9 @@ import {
   COOKIES_POLICY_VERSION, PRIVACY_POLICY_VERSION,
 } from "./legal.js";
 import {
+  normalizeAccountPrefs, parseAccountPrefs, type AccountPrefs,
+} from "./accountPrefs.js";
+import {
   fetchImageCopy, ImageCopyError, MAX_IMAGE_BYTES, MEDIA_PATH_RE,
   mediaPath, newMediaToken, sniffImageType,
 } from "./media.js";
@@ -216,6 +219,8 @@ type UserRow = {
   cookiesPolicyVersion: string | null;
   /** Tour guiado concluído/pulado (schema v35); null = ainda não. */
   tourSeenAt: number | null;
+  /** Preferências da conta (schema v36); null = ainda não migrou. */
+  accountPrefs: AccountPrefs | null;
 };
 type CatRow = {
   id: number; userId: number | null; type: "receita" | "despesa"; name: string;
@@ -283,6 +288,7 @@ function toUserRow(r: Record<string, unknown>): UserRow {
     cookiesPolicyVersion: r.cookies_policy_version
       ? String(r.cookies_policy_version) : null,
     tourSeenAt: numOrNull(r.tour_seen_at),
+    accountPrefs: parseAccountPrefs(r.account_prefs),
   };
 }
 function toCatRow(r: Record<string, unknown>): CatRow {
@@ -1742,7 +1748,7 @@ async function followCounts(userId: number) {
   return row ?? { followersCount: 0, followingCount: 0 };
 }
 
-async function toUserOut(u: UserRow) {
+async function toUserOut(u: UserRow, includeAccountPrefs = true) {
   const counts = await followCounts(u.id);
   return {
     id: u.id, name: u.name, username: u.username, email: u.email,
@@ -1761,6 +1767,10 @@ async function toUserOut(u: UserRow) {
     privacyPolicyVersion: u.privacyPolicyVersion,
     cookiesPolicyVersion: u.cookiesPolicyVersion,
     tourSeenAt: u.tourSeenAt ? new Date(u.tourSeenAt).toISOString() : null,
+    // Preferências são da própria conta: quando o admin cria/edita
+    // outra conta, elas não vão na resposta (filtros salvos podem
+    // conter termos de busca da pessoa).
+    accountPrefs: includeAccountPrefs ? u.accountPrefs : null,
   };
 }
 
@@ -4835,6 +4845,55 @@ export const actions: Record<string, Handler> = {
         ok: true,
         tourSeenAt: seenAt ? new Date(seenAt).toISOString() : null,
       };
+    },
+  ),
+
+  /* Preferências da conta (schema v36): layout do painel/resumo,
+     filtros salvos, primeiros passos dispensados e alertas
+     dispensados registrados NA CONTA, para valerem em aparelho novo
+     e não vazarem entre contas no mesmo aparelho. Atualização
+     parcial: só os campos enviados mudam (o resto fica como está),
+     com validação/tetos em server/accountPrefs.ts. Tema, olho de
+     privacidade e modo foco continuam só no aparelho. */
+  saveAccountPrefs: defineAction(
+    z.object({
+      token: tokenField,
+      prefs: z.object({
+        panelLayout: z.object({
+          order: z.array(z.string().max(48)).max(24),
+          hidden: z.array(z.string().max(48)).max(24),
+        }).optional(),
+        resumoLayout: z.object({
+          order: z.array(z.string().max(48)).max(24),
+          hidden: z.array(z.string().max(48)).max(24),
+        }).optional(),
+        savedFilters: z.array(z.object({
+          id: z.string().max(80),
+          name: z.string().max(48),
+          search: z.string().max(120),
+          type: z.enum(["todos", "receita", "despesa"]),
+          status: z.enum(["todos", "pago", "pendente"]),
+          categoryId: z.number().int().min(0),
+          sort: z.enum(["data", "maior", "menor"]),
+          group: z.enum(["data", "categoria", "pagamento", "tipo", "situacao"]),
+        })).max(24).optional(),
+        onboardingHidden: z.boolean().optional(),
+        dismissedAlerts: z.array(z.string().max(200)).max(500).optional(),
+      }),
+    }),
+    async (args) => {
+      const user = await requireUser(args.token);
+      const patch = normalizeAccountPrefs(args.prefs);
+      const current = await queryOne(
+        "SELECT account_prefs FROM users WHERE id = ?", [user.id],
+        (r) => parseAccountPrefs(r.account_prefs),
+      );
+      const merged: AccountPrefs = { ...(current ?? {}), ...patch };
+      await exec(
+        "UPDATE users SET account_prefs = ? WHERE id = ?",
+        [JSON.stringify(merged), user.id],
+      );
+      return { ok: true, accountPrefs: merged };
     },
   ),
 
@@ -12429,7 +12488,7 @@ export const actions: Record<string, Handler> = {
       await ensureDefaults(created.id);
       await logAudit(admin, "usuario_criado",
         `${created.email} (${created.role}, ${created.subscriptionStatus})`, ctx);
-      return { ok: true, id: created.id, user: await toUserOut(created) };
+      return { ok: true, id: created.id, user: await toUserOut(created, false) };
     },
   ),
 
@@ -12549,7 +12608,7 @@ export const actions: Record<string, Handler> = {
         "SELECT * FROM users WHERE id = ?", [target.id], toUserRow,
       );
       return {
-        ok: true, user: fresh ? await toUserOut(fresh) : null,
+        ok: true, user: fresh ? await toUserOut(fresh, false) : null,
         suspended,
       };
     },

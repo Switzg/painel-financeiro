@@ -8,12 +8,13 @@
  * texto foi apresentado. Este arquivo é puro (sem dependências)
  * para poder ser importado tanto pelo servidor quanto pela página. */
 
-export const PRIVACY_POLICY_VERSION = "1.23";
-export const COOKIES_POLICY_VERSION = "1.5";
+export const PRIVACY_POLICY_VERSION = "1.24";
+export const COOKIES_POLICY_VERSION = "1.6";
 export const LEGAL_EFFECTIVE_DATE = "28 de dezembro de 2026";
 export const PRIVACY_EFFECTIVE_DATE = LEGAL_EFFECTIVE_DATE;
-/* Cookies v1.5 entrou em 28/12/2026 (tour-visto virou cópia local
-   do registro guardado na conta): data própria. */
+/* Cookies v1.6 entrou em 28/12/2026 (layout, filtros salvos,
+   primeiros passos e alertas dispensados passaram para a conta,
+   com cópia local): data própria. */
 export const COOKIES_EFFECTIVE_DATE = "28 de dezembro de 2026";
 
 export type LegalChange = {
@@ -27,6 +28,15 @@ export type LegalChange = {
    primeiro. Cada revisão diária que mudar o tratamento de dados
    deve ganhar uma entrada aqui, mesmo que pequena. */
 export const LEGAL_CHANGELOG: LegalChange[] = [
+  {
+    date: "28 de dezembro de 2026",
+    privacyVersion: "1.24",
+    cookiesVersion: "1.6",
+    summary: [
+      "Preferências da conta: a ordem e os blocos ocultos do painel personalizável e do resumo, os filtros salvos do extrato (nome, busca, tipo, situação, categoria, ordenação e agrupamento), o registro de que você dispensou os primeiros passos e quais alertas do painel você já dispensou agora ficam registrados na sua conta, para valerem em aparelho novo ou navegação anônima e não vazarem entre contas no mesmo aparelho. Antes ficavam só no aparelho — e os alertas dispensados nem eram separados por conta. Quem já tinha essas escolhas neste aparelho tem cada uma migrada para a conta no próximo login, sem refazer nada; a lista antiga de alertas dispensados, que não separava por conta, migra para a primeira conta que entrar neste aparelho e a chave antiga é apagada. As preferências ficam enquanto a conta existir, entram no backup completo do administrador e são apagadas junto com a conta.",
+      "Tema e acessibilidade, olho de privacidade e modo foco continuam só no aparelho, porque fazem sentido por tela. A Política de Cookies subiu para a versão 1.6 só para refletir isso: as chaves pf-phase2-* no aparelho passaram a ser cópia local dessas preferências da conta (mais o modo foco e a cópia do tour, que continuam locais), e a chave antiga pf-alerts-dismissed deixou de ser usada. Nenhum cookie novo.",
+    ],
+  },
   {
     date: "28 de dezembro de 2026",
     privacyVersion: "1.23",
