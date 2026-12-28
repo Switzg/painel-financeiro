@@ -53,8 +53,19 @@ const preloadLazy = {
     void import("./lazy/QuickEntryDialog");
     void import("./lazy/ReportDialog");
     void import("./lazy/Phase4Dialog");
+    void import("./lazy/Phase3Dialog");
   },
 };
+
+function LazyFallback() {
+  return (
+    <div className="fixed inset-0 z-[80] grid place-items-center bg-black/50 p-4" role="status" aria-label="Carregando">
+      <div className="rounded-3xl bg-[var(--surface)] px-6 py-5 text-sm font-black shadow-2xl">
+        Carregando…
+      </div>
+    </div>
+  );
+}
 
 // Limites dos campos, espelhando a validação do servidor (api/index.ts).
 export const FIELDS = {
@@ -97,6 +108,72 @@ export function useAuth(): Session {
   const ctx = useContext(AuthContext);
   if (!ctx) throw new Error("Sessão não encontrada.");
   return ctx;
+}
+
+/* Gate por plano das telas principais (caixinhas, ano em revista,
+   cartões/faturas, exportar): pergunta ao servidor antes de mostrar
+   a tela, para não parecer que a função existe mas não funciona.
+   Visitante sem login passa direto: vê só o painel público, em
+   leitura, e o login é pedido ao tentar mexer. Leitura do que já
+   existe continua no servidor; aqui só evitamos a tela morta. */
+function PlanGate({ feature, label, onOpenPlans, overlay = false, children }: {
+  feature: EntitlementKey; label: string;
+  onOpenPlans?: () => void; overlay?: boolean; children: ReactNode;
+}) {
+  const { token, user } = useAuth();
+  const gate = useQuery({
+    queryKey: ["feature-access", feature],
+    queryFn: () => api.featureAccess({ token, feature }),
+    enabled: Boolean(user && token),
+    staleTime: 60_000,
+  });
+  if (!user) return <>{children}</>;
+  const box = (inner: ReactNode) => overlay ? (
+    <div className="fixed inset-0 z-[70] grid place-items-center bg-black/50 p-4"
+      role="dialog" aria-modal="true" aria-label={label}>
+      <div className="w-full max-w-md rounded-3xl bg-[var(--surface)] p-5 shadow-2xl">
+        {inner}
+      </div>
+    </div>
+  ) : (
+    <section aria-label={label}
+      className="card min-w-0 p-5 text-center sm:p-6">{inner}</section>
+  );
+  if (gate.isPending) {
+    return box(<p role="status" className="text-sm font-black">
+      Conferindo seu plano…</p>);
+  }
+  if (gate.isError) {
+    return box(<>
+      <p role="alert" className="text-sm font-black text-[var(--expense)]">
+        Não foi possível conferir seu plano agora.
+      </p>
+      <button type="button" onClick={() => void gate.refetch()}
+        className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-full border border-[var(--border)] px-5 py-2 text-sm font-extrabold hover:border-[var(--brand)]">
+        <RefreshCw size={15} /> Tentar de novo
+      </button>
+    </>);
+  }
+  if (!gate.data.allowed) {
+    return box(<>
+      <Lock size={26} className="mx-auto text-[var(--amber)]" aria-hidden />
+      <p className="mt-2 text-base font-black">
+        {label} não está liberado no seu plano atual
+      </p>
+      <p className="mx-auto mt-1 max-w-sm text-sm font-semibold text-[var(--dim)]">
+        A tela existe, mas o seu plano não libera este recurso — por
+        isso ela não abre para mexer. Veja os planos e ative com uma
+        licença ou cupom para usar.
+      </p>
+      {onOpenPlans && (
+        <button type="button" onClick={onOpenPlans}
+          className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-full bg-[var(--accent)] px-5 py-2 text-sm font-black text-[var(--on-accent)]">
+          <Crown size={16} /> Ver planos
+        </button>
+      )}
+    </>);
+  }
+  return <>{children}</>;
 }
 
 /* Remove um parâmetro já processado da barra de endereço sem criar
@@ -1476,12 +1553,16 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
     }
     if (applyingHistoryRef.current) { applyingHistoryRef.current = false; return; }
     if (JSON.stringify(stack[navIndexRef.current]) === key) return;
-    const prev = stack[navIndexRef.current - 1];
-    if (prev && JSON.stringify(prev) === key) {
-      // Fechou/voltou pela interface: consome a entrada em vez de empilhar outra.
-      navIndexRef.current -= 1;
-      window.history.back();
-      return;
+    // Fechou uma cadeia (Mais ações -> item -> fechar = estado inicial):
+    // volta no histórico até esse estado em vez de empilhar de novo,
+    // senão o botão voltar ressuscita o modal fechado.
+    for (let j = navIndexRef.current - 1; j >= 0; j--) {
+      if (JSON.stringify(stack[j]) === key) {
+        const delta = j - navIndexRef.current;
+        navIndexRef.current = j;
+        window.history.go(delta);
+        return;
+      }
     }
     stack.length = navIndexRef.current + 1;
     stack.push(navSnapshot);
@@ -1571,7 +1652,8 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
 
   const openAdmin = () => {
     if (window.matchMedia("(min-width: 640px)").matches) {
-      window.open(`${window.location.pathname}?view=admin`, "_blank", "noopener");
+      const opened = window.open(`${window.location.pathname}?view=admin`, "_blank", "noopener");
+      if (!opened) setView("admin");
     } else {
       setView("admin");
     }
@@ -1671,7 +1753,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
     [visibleTx, groupMode]);
 
   const resetHistory = () => { setHistoryPage(0); setHistoryVisible(HISTORY_STEP); };
-  const changeMonth = (m: string) => { setMonth(m); resetHistory(); };
+  const changeMonth = (m: string) => { setMonth(m); setSelectedIds([]); resetHistory(); };
   const scrollHistoryTop = () => historyScrollRef.current?.scrollTo({ top: 0 });
   const goHistoryPage = (page: number) => {
     setHistoryPage(page);
@@ -1684,23 +1766,32 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
 
   // Escrita exige login: visitante que tenta lançar/editar/excluir/
   // baixar/exportar cai na tela de entrada, sem perder o painel de vista.
-  const openAdd = () => { if (readOnly) { requireLogin(); return; } setEditing(null); setFormInitial(null); setFormOpen(true); };
-  const openQuick = () => { if (readOnly) { requireLogin(); return; } setQuickOpen(true); };
+  const needData = (): boolean => {
+    if (data) return true;
+    showNotice(dash.isError
+      ? "Não foi possível carregar o painel. Tentando de novo…"
+      : "Carregando o painel… tente de novo em instantes.");
+    void dash.refetch();
+    return false;
+  };
+  const openAdd = () => { if (readOnly) { requireLogin(); return; } if (!needData()) return; setEditing(null); setFormInitial(null); setFormOpen(true); };
+  const openQuick = () => { if (readOnly) { requireLogin(); return; } if (!needData()) return; setQuickOpen(true); };
   const openEdit = (tx: Tx) => { if (readOnly) { requireLogin(); return; } setEditing(tx); setFormOpen(true); };
   const openDelete = (tx: Tx) => { if (readOnly) { requireLogin(); return; } setDeleting(tx); };
   const openExport = () => { if (readOnly) { requireLogin(); return; } setExportOpen(true); };
   const openImport = () => { if (readOnly) { requireLogin(); return; } setImportOpen(true); };
-  const openStatement = () => { if (readOnly) { requireLogin(); return; } setStatementOpen(true); };
-  const openBulkDelete = () => { if (readOnly) { requireLogin(); return; } setBulkDeleteOpen(true); };
+  const openStatement = () => { if (readOnly) { requireLogin(); return; } if (!needData()) return; setStatementOpen(true); };
+  const openBulkDelete = () => { if (readOnly) { requireLogin(); return; } if (!needData()) return; setBulkDeleteOpen(true); };
   const toggleTx = (tx: Tx) => { if (readOnly) { requireLogin(); return; } toggleStatus.mutate(tx); };
 
   /* ---- Fase 2: ações, busca, tour, onboarding e massa ---- */
   const openPix = () => {
     if (readOnly) { requireLogin(); return; }
+    if (!needData()) return;
     setEditing(null);
     setFormInitial({
       type: "despesa", amountCents: null, description: "", categoryId: null,
-      paymentMethod: "Pix", cardLabel: null, caixinhaId: null, date: null,
+      paymentMethod: "Pix", cardLabel: null, caixinhaId: null, sourceCaixinhaId: null, date: null,
       status: "pago", installments: null, detected: ["Pix"],
     });
     setFormOpen(true);
@@ -1890,7 +1981,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
     { id: "foco", title: focusMode ? "Sair do modo foco" : "Modo foco", hint: "Saldo, vencimento e meta principal", Icon: Focus,
       run: () => saveFocusMode(!focusMode) },
     { id: "personalizar", title: "Personalizar painel", hint: "Arrastar, esconder e reordenar blocos", Icon: LayoutGrid,
-      run: () => { setFocusMode(false); setCustomizing(true); if (view !== "painel" && view !== "resumo") goView("painel"); } },
+      run: () => { saveFocusMode(false); setCustomizing(true); if (view !== "painel" && view !== "resumo") goView("painel"); } },
     { id: "tour", title: "Ver o tour", hint: "Passeio guiado pelas telas principais", Icon: Play, run: startTour },
     { id: "aparencia", title: "Tema e acessibilidade", hint: "Claro, escuro, texto, contraste e movimento", Icon: Accessibility,
       run: () => setAppearanceOpen(true) },
@@ -1929,7 +2020,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
       id: `cat-${cat.id}`, group: "Categoria", title: cat.name,
       hint: cat.type === "receita" ? "Receitas desta categoria" : "Despesas desta categoria",
       keywords: cat.type,
-      run: () => { setCategoryFilter(cat.id); resetHistory(); goView("lancamentos"); },
+      run: () => { setSearch(""); setTypeFilter("todos"); setStatusFilter("todos"); setCategoryFilter(cat.id); resetHistory(); goView("lancamentos"); },
     })),
     ...(data?.cardInvoices ?? []).map((card) => ({
       id: `card-${card.id}`, group: "Cartão", title: `Fatura ${card.name}`,
@@ -1981,7 +2072,9 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
           bell={user ? (
             <NotificationsBell showNotice={showNotice}
               onOpenTicket={(id) => { setAdminTicketId(id ?? null); goAdmin("tickets", "fila"); }}
-              onOpenNews={(id) => { setNewsInitialId(id); setNewsOpen(true); }} />
+              onOpenNews={(id) => { setNewsInitialId(id); setNewsOpen(true); }}
+              onOpenSplit={() => { setView("painel"); setFeatureOpen("split"); }}
+              onOpenDuo={() => { setView("painel"); setFeatureOpen("insights"); }} />
           ) : undefined} />
       ) : (
       <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg)]/92 backdrop-blur pt-safe">
@@ -2119,15 +2212,21 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
           onSub={(sub) => goAdmin(adminSection, sub)}
           showNotice={showNotice} initialTicketId={adminTicketId} />}
         {view === "caixinhas" && (
-          <Suspense fallback={<PanelSkeleton label="Carregando suas caixinhas" />}>
-            <CaixinhasPage showNotice={showNotice} publicUserId={publicUserId} />
-          </Suspense>
+          <PlanGate feature="caixinhas" label="Caixinhas"
+            onOpenPlans={() => setPlanOpen(true)}>
+            <Suspense fallback={<PanelSkeleton label="Carregando suas caixinhas" />}>
+              <CaixinhasPage showNotice={showNotice} publicUserId={publicUserId} />
+            </Suspense>
+          </PlanGate>
         )}
         {view === "ano" && (
-          <Suspense fallback={<PanelSkeleton label="Montando a revista do ano" />}>
-            <YearReviewPage publicUserId={publicUserId}
-              onPickMonth={(m) => { changeMonth(m); setView("painel"); }} />
-          </Suspense>
+          <PlanGate feature="relatorios" label="Ano em revista"
+            onOpenPlans={() => setPlanOpen(true)}>
+            <Suspense fallback={<PanelSkeleton label="Montando a revista do ano" />}>
+              <YearReviewPage publicUserId={publicUserId}
+                onPickMonth={(m) => { changeMonth(m); setView("painel"); }} />
+            </Suspense>
+          </PlanGate>
         )}
         {(view === "painel" || view === "lancamentos" || view === "resumo") && dash.isPending && <PanelSkeleton label="Carregando seu painel" />}
         {(view === "painel" || view === "lancamentos" || view === "resumo") && dash.error && (
@@ -2189,12 +2288,15 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
                       <div className="grid min-w-0 items-stretch gap-4 sm:gap-6 md:grid-cols-2 xl:grid-cols-3">
                         <MonthSummaryCard data={data} month={month} />
                         <PatrimonyCard data={data} />
-                        <CardsCard data={data} onChanged={invalidate} showNotice={showNotice} />
+                        <PlanGate feature="faturas" label="Cartões e faturas"
+                          onOpenPlans={() => setPlanOpen(true)}>
+                          <CardsCard data={data} onChanged={invalidate} showNotice={showNotice} />
+                        </PlanGate>
                       </div>) },
                     { key: "parcelamentos", label: "Parcelamentos abertos", node: <OpenInstallmentsCard data={data} /> },
                     { key: "graficos", label: "Gráficos do resumo", node: (
                       <div className="grid min-w-0 items-stretch gap-4 sm:gap-6 md:grid-cols-2 lg:grid-cols-3">
-                        <CategoryChart data={data} onPickCategory={(id) => { setCategoryFilter(id); resetHistory(); setView("lancamentos"); }} />
+                        <CategoryChart data={data} onPickCategory={(id) => { setSearch(""); setTypeFilter("todos"); setStatusFilter("todos"); setCategoryFilter(id); resetHistory(); setView("lancamentos"); }} />
                         <EvolutionChart data={data} month={month} onPickMonth={changeMonth} />
                         <YearView data={data} month={month} onPickMonth={changeMonth} />
                       </div>) },
@@ -2568,18 +2670,21 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
           onDone={(msg) => { setDeleting(null); invalidate(); showNotice(msg); }} />
       )}
       {exportOpen && (
-        <Suspense fallback={null}>
-          <ExportDialog month={month} onClose={() => setExportOpen(false)} showNotice={showNotice} />
-        </Suspense>
+        <PlanGate feature="exportacao" label="Exportar planilha" overlay
+          onOpenPlans={() => { setExportOpen(false); setPlanOpen(true); }}>
+          <Suspense fallback={<LazyFallback />}>
+            <ExportDialog month={month} onClose={() => setExportOpen(false)} showNotice={showNotice} />
+          </Suspense>
+        </PlanGate>
       )}
       {importOpen && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<LazyFallback />}>
           <ImportDialog onClose={() => setImportOpen(false)}
             onImported={(msg) => { setImportOpen(false); invalidate(); showNotice(msg); }} />
         </Suspense>
       )}
       {statementOpen && data && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<LazyFallback />}>
           <StatementImportDialog categories={data.categories}
             onClose={() => setStatementOpen(false)}
             onImported={(msg) => { setStatementOpen(false); invalidate(); showNotice(msg); }} />
@@ -2611,11 +2716,11 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
           onAppearance={() => { setActionsOpen(false); setAppearanceOpen(true); }}
           onFocus={() => { setActionsOpen(false); saveFocusMode(!focusMode); }}
           focusMode={focusMode}
-          onCustomize={() => { setActionsOpen(false); setFocusMode(false); setCustomizing(true); if (view !== "painel" && view !== "resumo") goView("painel"); }}
+          onCustomize={() => { setActionsOpen(false); saveFocusMode(false); setCustomizing(true); if (view !== "painel" && view !== "resumo") goView("painel"); }}
         />
       )}
       {quickOpen && data && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<LazyFallback />}>
           <QuickEntryDialog
             categories={data.categories} suggestions={data.descriptionSuggestions}
             onClose={() => setQuickOpen(false)}
@@ -2629,7 +2734,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
         </Suspense>
       )}
       {reportOpen && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<LazyFallback />}>
           <ReportDialog month={month} publicUserId={publicUserId}
             onClose={() => setReportOpen(false)} />
         </Suspense>
@@ -2648,12 +2753,12 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
           showNotice={showNotice} />
       )}
       {planOpen && user && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<LazyFallback />}>
           <PlansDialog token={token} onClose={() => setPlanOpen(false)} showNotice={showNotice} />
         </Suspense>
       )}
       {featureOpen && user && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<LazyFallback />}>
           {featureOpen === "split" && <SplitDialog token={token} categories={data?.categories} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} />}
           {featureOpen === "subscriptions" && <SubscriptionsDialog token={token} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} />}
           {featureOpen === "simulator" && <SimulatorDialog token={token} onClose={() => setFeatureOpen(null)} showNotice={showNotice} onOpenPlans={() => { setFeatureOpen(null); setPlanOpen(true); }} />}
@@ -2672,7 +2777,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
         <AccountSettingsModal onClose={() => setAccountOpen(false)} showNotice={showNotice} />
       )}
       {bulkDeleteOpen && data && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<LazyFallback />}>
           <BulkDeleteDialog categories={data.categories} onClose={() => setBulkDeleteOpen(false)}
             onDone={(msg) => { setBulkDeleteOpen(false); invalidate(); showNotice(msg); }} />
         </Suspense>
@@ -3513,6 +3618,13 @@ function PayInvoiceModal({ inv, onClose, onPaid }: {
     if (cents === null) { setError("Informe o valor pago, por exemplo 850,00."); return; }
     if (cents > inv.approxPayableCents) {
       setError(`O valor passa do restante da fatura (${fmt(inv.approxPayableCents)}).`);
+      return;
+    }
+    if (!caixinhasQuery.isSuccess) {
+      setError(caixinhasQuery.isError
+        ? "Não foi possível carregar suas caixinhas para responder a pergunta. Tente de novo."
+        : "Carregando suas caixinhas… aguarde para responder se saiu de alguma.");
+      if (caixinhasQuery.isError) void caixinhasQuery.refetch();
       return;
     }
     if (caixinhaOptions.length > 0 && caixinhaAnswer === "unanswered") {
@@ -5383,7 +5495,7 @@ function TransactionForm({ month, categories, editing, initial = null, suggestio
   // Pergunta obrigatória sem pré-marcação; editando um lançamento que
   // já tinha caixinha, a resposta dele vem escolhida.
   const [sourceAnswer, setSourceAnswer] = useState<"unanswered" | "nao" | number>(
-    editing?.sourceCaixinhaId ?? "unanswered");
+    editing?.sourceCaixinhaId ?? initial?.sourceCaixinhaId ?? "unanswered");
   const [sourcePartial, setSourcePartial] = useState(
     editing?.sourceCaixinhaCents != null
       ? centsToInput(editing.sourceCaixinhaCents) : "");
@@ -5508,6 +5620,13 @@ function TransactionForm({ month, categories, editing, initial = null, suggestio
     if (cents === null) { setError("Informe um valor válido, por exemplo 250,00."); return; }
     if (!date) { setError("Escolha a data do lançamento."); return; }
     if (selectedCategory === null) { setError("Escolha uma categoria."); return; }
+    if (isPixFromCaixinha && !caixinhasQuery.isSuccess) {
+      setError(caixinhasQuery.isError
+        ? "Não foi possível carregar suas caixinhas para responder a pergunta. Tente de novo."
+        : "Carregando suas caixinhas… aguarde para responder a pergunta.");
+      if (caixinhasQuery.isError) void caixinhasQuery.refetch();
+      return;
+    }
     if (isPixFromCaixinha && caixinhaOptions.length > 0
       && sourceAnswer === "unanswered") {
       setError(type === "despesa"
@@ -6762,6 +6881,7 @@ function TwoFactorSection({ showNotice }: { showNotice?: (m: string) => void }) 
   const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3.5 py-3 text-base font-semibold outline-none focus:border-[var(--brand)]";
   const labelCls = "block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]";
   const enabled = status.data?.enabled ?? false;
+  const statusKnown = status.isSuccess;
 
   return (
     <section aria-label="Verificação em duas etapas" className="card min-w-0 p-4 sm:p-5">
@@ -6769,7 +6889,7 @@ function TwoFactorSection({ showNotice }: { showNotice?: (m: string) => void }) 
         <ShieldCheck size={18} className="text-[var(--brand)]" />
         <h2 className="text-lg font-black tracking-tight">Verificação em duas etapas (2FA)</h2>
         <span className={`ml-auto rounded-full px-2.5 py-1 text-[11px] font-extrabold ${enabled ? "bg-[var(--brand-soft)] text-[var(--brand)]" : "bg-[var(--surface-alt)] text-[var(--dim)]"}`}>
-          {status.isPending ? "…" : enabled ? "ativa" : "desativada"}
+          {status.isPending ? "conferindo…" : status.isError ? "não conferido" : enabled ? "ativa" : "desativada"}
         </span>
       </div>
       <p className="mt-1 text-sm text-[var(--dim)]">
@@ -6780,6 +6900,23 @@ function TwoFactorSection({ showNotice }: { showNotice?: (m: string) => void }) 
         )}
       </p>
       {error && <p role="alert" className="mt-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+      {status.isError && (
+        <div role="alert" className="mt-3 flex flex-wrap items-center gap-2 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">
+          <span className="min-w-0 flex-1">
+            Não foi possível conferir se o 2FA está ativo. Não assuma que
+            está desativado.
+          </span>
+          <button type="button" onClick={() => void status.refetch()}
+            className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-extrabold text-[var(--text)]">
+            Tentar de novo
+          </button>
+        </div>
+      )}
+      {status.isPending && (
+        <p role="status" className="mt-3 text-sm font-semibold text-[var(--dim)]">
+          Conferindo o estado do 2FA…
+        </p>
+      )}
 
       {recoveryCodes && (
         <div className="mt-4 rounded-2xl bg-[var(--amber-soft)] p-4">
@@ -6836,7 +6973,7 @@ function TwoFactorSection({ showNotice }: { showNotice?: (m: string) => void }) 
         </div>
       )}
 
-      {!enabled && !setup && !recoveryCodes && (
+      {statusKnown && !enabled && !setup && !recoveryCodes && (
         <form className="mt-4 space-y-3" onSubmit={(e) => { e.preventDefault(); setError(""); start.mutate(); }}>
           <label className={labelCls}>
             Sua senha, para começar a ativação
@@ -6966,6 +7103,7 @@ function LoginAlertBanner({ showNotice }: { showNotice: (m: string) => void }) {
   const ack = useMutation({
     mutationFn: () => api.ackLoginAlerts({ token }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["login-alerts"] }),
+    onError: (e) => showNotice(e instanceof Error ? e.message : "Não foi possível confirmar o acesso."),
   });
   const revoke = useMutation({
     mutationFn: async () => {
@@ -7577,12 +7715,14 @@ function AuditConsole() {
     });
   };
 
-  useEffect(() => {
-    let alive = true;
+  const loadInitial = () => {
+    setError("");
     api.adminAuditLog({ token, limit: 200 })
-      .then((r) => { if (alive) { append(r.entries); setLoaded(true); } })
-      .catch((e) => { if (alive) setError(e instanceof Error ? e.message : "Não foi possível carregar o console."); });
-    return () => { alive = false; };
+      .then((r) => { append(r.entries); setLoaded(true); })
+      .catch((e) => setError(e instanceof Error ? e.message : "Não foi possível carregar o console."));
+  };
+  useEffect(() => {
+    loadInitial();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
@@ -7651,7 +7791,15 @@ function AuditConsole() {
           <Trash2 size={14} /> Limpar visualização
         </button>
       </div>
-      {error && <p role="alert" className="mt-3 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">{error}</p>}
+      {error && (
+        <p role="alert" className="mt-3 flex flex-wrap items-center gap-2 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">
+          <span className="min-w-0 flex-1">{error}</span>
+          <button type="button" onClick={loadInitial}
+            className="rounded-full border border-current px-3 py-1 text-xs font-extrabold">
+            Tentar de novo
+          </button>
+        </p>
+      )}
       <div ref={scrollRef} role="log" aria-label="Registros de auditoria"
         className="mt-3 h-80 overflow-y-auto overscroll-contain rounded-2xl bg-[#0a0f1a] p-3 font-mono text-[11px] leading-relaxed text-slate-300 sm:text-xs">
         <p className="text-slate-500">$ tail -f auditoria.log{paused ? "  # pausado" : ""}</p>
@@ -9823,7 +9971,7 @@ type ExtraApi = {
     Promise<{ payments: SubscriptionPaymentOut[] }>;
   adminRecordPayment: (a: {
     token: string; userId: number; amountCents: number;
-    method: string; note: string; months: number;
+    method: string; note: string; months: number; planId?: number | null;
   }) => Promise<{ ok: boolean; id?: number }>;
   adminPaymentsList: (a: { token: string }) =>
     Promise<{ payments: SubscriptionPaymentOut[] }>;
@@ -9984,6 +10132,8 @@ function RichTextEditor({ value, onChange }: {
   const [textColor, setTextColor] = useState("#f5b921");
   const [highlight, setHighlight] = useState("#facc15");
   const [active, setActive] = useState<Record<string, boolean>>({});
+  const [panelError, setPanelError] = useState("");
+  const [insertingImage, setInsertingImage] = useState(false);
   const { token } = useAuth();
 
   useEffect(() => {
@@ -10055,6 +10205,7 @@ function RichTextEditor({ value, onChange }: {
 
   const togglePanel = (next: RichPanel) => {
     refreshActive();
+    setPanelError("");
     setHex("");
     setPanel((cur) => (cur === next ? null : next));
   };
@@ -10075,23 +10226,51 @@ function RichTextEditor({ value, onChange }: {
   };
   const applyHex = (kind: "color" | "highlight") => {
     const v = hex.trim().replace(/^#?/, "#");
-    if (/^#[0-9a-fA-F]{6}$/.test(v) || /^#[0-9a-fA-F]{3}$/.test(v)) applyColor(kind, v.toLowerCase());
+    if (/^#[0-9a-fA-F]{6}$/.test(v) || /^#[0-9a-fA-F]{3}$/.test(v)) {
+      setPanelError("");
+      applyColor(kind, v.toLowerCase());
+    } else {
+      setPanelError("Cor inválida. Use um código como #F5B921.");
+    }
   };
 
   const insertLink = () => {
     const url = safeHttpUrl(linkUrl);
-    if (url) exec("createLink", url);
+    if (!url) {
+      setPanelError("Endereço inválido. Cole um link como https://exemplo.com.");
+      return;
+    }
+    exec("createLink", url);
+    setPanelError("");
     setPanel(null); setLinkUrl("");
   };
   const insertImage = () => {
     const url = safeHttpUrl(imageUrl);
-    setPanel(null); setImageUrl("");
-    if (!url) return;
+    if (!url) {
+      setPanelError("Endereço de imagem inválido. Cole um link como https://exemplo.com/foto.jpg.");
+      return;
+    }
+    if (insertingImage) return;
+    setInsertingImage(true);
+    setPanelError("");
     /* Copia para dentro do site antes de inserir; se falhar, não
-       insere imagem externa no texto. */
+       insere imagem externa no texto — e avisa, mantendo o painel
+       aberto para corrigir o endereço. */
     apiX.adminCopyImage({ token, url })
-      .then((r) => { if (r.imageUrl) exec("insertImage", r.imageUrl); })
-      .catch(() => { /* sem cópia, sem imagem externa no aviso */ });
+      .then((r) => {
+        if (r.imageUrl) {
+          exec("insertImage", r.imageUrl);
+          setPanel(null); setImageUrl("");
+        } else {
+          setPanelError("Não foi possível copiar essa imagem para dentro do site. Confira o endereço e tente de novo.");
+        }
+      })
+      .catch((e) => {
+        setPanelError(e instanceof Error && e.message
+          ? e.message
+          : "Não foi possível copiar essa imagem para dentro do site. Confira o endereço e tente de novo.");
+      })
+      .finally(() => setInsertingImage(false));
   };
 
   const plain = richTextPlain(value);
@@ -10160,10 +10339,15 @@ function RichTextEditor({ value, onChange }: {
         <button type="button" title="Remover cor"
           className="ml-auto h-8 min-h-0 rounded-md px-2 text-xs font-bold text-[var(--dim)] hover:bg-[var(--surface-alt)] hover:text-[var(--text)]"
           onMouseDown={(e) => e.preventDefault()}
-          onClick={() => { exec("removeFormat"); setPanel(null); }}>
+          onClick={() => {
+            if (kind === "color") exec("foreColor", "inherit");
+            else { exec("hiliteColor", "transparent"); exec("backColor", "transparent"); }
+            setPanel(null);
+          }}>
           Automático
         </button>
       </div>
+      {panelError && <p role="alert" className="px-1 pt-2 text-xs font-bold text-[var(--expense)]">{panelError}</p>}
     </div>
   );
 
@@ -10242,8 +10426,9 @@ function RichTextEditor({ value, onChange }: {
               <button key={f.label} type="button" role="menuitem" className={menuItem}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
-                  if (f.value) exec("fontName", f.value);
-                  else exec("removeFormat");
+                  /* "Padrão do painel" só troca a fonte de volta;
+                     removeFormat apagaria negrito/cor/tudo junto. */
+                  exec("fontName", f.value || "inherit");
                   setPanel(null);
                 }}>
                 <span className="text-sm font-semibold"
@@ -10274,6 +10459,7 @@ function RichTextEditor({ value, onChange }: {
             placeholder="https://…" inputMode="url" aria-label="Endereço do link" autoFocus
             className={`${X_INPUT} mt-0 min-w-0 flex-1`} />
           <button type="button" className={X_PRIMARY} onClick={insertLink}>Inserir link</button>
+          {panelError && <p role="alert" className="w-full text-sm font-bold text-[var(--expense)]">{panelError}</p>}
         </div>
       )}
       {panel === "image" && (
@@ -10282,7 +10468,9 @@ function RichTextEditor({ value, onChange }: {
             onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); insertImage(); } }}
             placeholder="https://…/imagem.jpg" inputMode="url" aria-label="Endereço da imagem" autoFocus
             className={`${X_INPUT} mt-0 min-w-0 flex-1`} />
-          <button type="button" className={X_PRIMARY} onClick={insertImage}>Inserir imagem</button>
+          <button type="button" className={X_PRIMARY} disabled={insertingImage}
+            onClick={insertImage}>{insertingImage ? "Copiando…" : "Inserir imagem"}</button>
+          {panelError && <p role="alert" className="w-full text-sm font-bold text-[var(--expense)]">{panelError}</p>}
         </div>
       )}
       <div ref={ref} contentEditable suppressContentEditableWarning
@@ -10587,7 +10775,8 @@ function NotificationsBell({ showNotice, onOpenTicket, onOpenNews, onOpenSplit, 
                   <span className="mt-0.5 block break-words text-sm font-semibold text-[var(--dim)]">{n.message}</span>
                   <span className="mt-1 block text-[11px] font-semibold text-[var(--dim)]">
                     {dateTimeLabel(n.createdAt)}
-                    {n.linkId ? " · toque para abrir" : ""}
+                    {n.linkId && /ticket|news|aviso|split|duo/i.test(n.linkKind ?? n.type ?? "")
+                      ? " · toque para abrir" : ""}
                   </span>
                 </button>
                 <button type="button" aria-label={`Excluir notificação ${n.title}`}
@@ -12147,10 +12336,12 @@ function AdminContentSections({ showNotice, sub, onSub }: {
         </div>
       </div>
       {sub === "avisos" && (
-        <AdminNewsSection showNotice={showNotice} createRequest={createRequest} />
+        <AdminNewsSection showNotice={showNotice} createRequest={createRequest}
+          onConsumeCreate={() => setCreateRequest(null)} />
       )}
       {sub === "banners" && (
-        <AdminBannersSection showNotice={showNotice} createRequest={createRequest} />
+        <AdminBannersSection showNotice={showNotice} createRequest={createRequest}
+          onConsumeCreate={() => setCreateRequest(null)} />
       )}
       {sub === "imagens" && (
         <AdminImageLibrarySection showNotice={showNotice} />
@@ -12159,7 +12350,7 @@ function AdminContentSections({ showNotice, sub, onSub }: {
   );
 }
 
-function AdminNewsSection({ showNotice, createRequest }: { showNotice: (m: string) => void; createRequest: { kind: "aviso" | "banner"; nonce: number } | null }) {
+function AdminNewsSection({ showNotice, createRequest, onConsumeCreate }: { showNotice: (m: string) => void; createRequest: { kind: "aviso" | "banner"; nonce: number } | null; onConsumeCreate?: () => void }) {
   const { token } = useAuth();
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState<NewsOut | null>(null);
@@ -12206,6 +12397,7 @@ function AdminNewsSection({ showNotice, createRequest }: { showNotice: (m: strin
   };
   useEffect(() => {
     if (createRequest?.kind !== "aviso") return;
+    onConsumeCreate?.();
     resetForm(); setFormOpen(true);
     sectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -12414,7 +12606,7 @@ function AdminNewsSection({ showNotice, createRequest }: { showNotice: (m: strin
   );
 }
 
-function AdminBannersSection({ showNotice, createRequest }: { showNotice: (m: string) => void; createRequest: { kind: "aviso" | "banner"; nonce: number } | null }) {
+function AdminBannersSection({ showNotice, createRequest, onConsumeCreate }: { showNotice: (m: string) => void; createRequest: { kind: "aviso" | "banner"; nonce: number } | null; onConsumeCreate?: () => void }) {
   const { token } = useAuth();
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState<BannerOut | null>(null);
@@ -12444,6 +12636,7 @@ function AdminBannersSection({ showNotice, createRequest }: { showNotice: (m: st
   };
   useEffect(() => {
     if (createRequest?.kind !== "banner") return;
+    onConsumeCreate?.();
     resetForm(); setFormOpen(true);
     sectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -13072,6 +13265,7 @@ function AdminUserActions({ user: u, showNotice }: {
       return apiX.adminRecordPayment({
         token, userId: u.id, amountCents, method,
         note: note.trim(), months: Math.max(1, Number.parseInt(months, 10) || 1),
+        planId: planId || null,
       });
     },
     onSuccess: () => {
@@ -13208,7 +13402,7 @@ function AdminUserActions({ user: u, showNotice }: {
                 Registra um pagamento recebido no histórico da conta.
               </p>
               <button type="button" className={`${X_GHOST} mt-2.5 bg-[var(--surface)]`}
-                onClick={() => { setError(""); setMode("payment"); }}
+                onClick={() => { setError(""); setPlanId(u.planId ?? 0); setMode("payment"); }}
                 aria-label={`Registrar pagamento de ${u.name}`}>
                 <Receipt size={13} aria-hidden /> Registrar pagamento
               </button>
@@ -13293,8 +13487,13 @@ function AdminUserActions({ user: u, showNotice }: {
             onSubmit={(e) => { e.preventDefault(); recordPayment.mutate(); }}>
             <p className="text-sm font-semibold text-[var(--dim)]">
               Registra o pagamento no histórico da assinatura
-              {u.planName ? ` (plano atual: ${u.planName})` : ""}.
+              {u.planName ? ` (plano atual: ${u.planName})` : " — escolha o plano abaixo para liberar os recursos"}.
             </p>
+            <label className={X_LABEL}>Plano liberado pelo pagamento
+              <Dropdown ariaLabel="Plano liberado pelo pagamento" value={planId}
+                onChange={(v) => setPlanId(Number(v))}
+                className={X_INPUT} options={planOptions} />
+            </label>
             <label className={X_LABEL}>Valor (R$)
               <input value={amount} inputMode="decimal"
                 onChange={(e) => setAmount(e.target.value)}

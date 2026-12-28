@@ -371,7 +371,9 @@ function StatusSection() {
                       ? "text-[var(--income)]" : "text-[var(--amber)]"}>
                       {service.status === "operacional" ? "Operacional"
                         : service.status === "manutencao"
-                          ? "Em manutenção" : "Indisponível"}
+                          ? "Em manutenção"
+                          : service.status === "atencao" ? "Atenção"
+                          : "Indisponível"}
                     </span>
                   </li>
                 ))}

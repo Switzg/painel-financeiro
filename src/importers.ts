@@ -48,6 +48,8 @@ export type ImportParseResult = {
   sourceLabel: string;
   /** Linhas cruas (sem cabeçalho) para reaplicar o mapeamento. */
   table: string[][];
+  /** true = fatura de cartão (positivo é compra, negativo é pagamento). */
+  invoice?: boolean;
 };
 
 export const MAX_IMPORT_FILE_BYTES = 10 * 1024 * 1024;
@@ -292,7 +294,11 @@ export function detectColumns(headers: string[]): ColumnMapping {
       const h = norm(header);
       if ((field === "amount" || field === "credit" || field === "debit")
         && NEVER_AMOUNT.some((w) => h.includes(w))) return;
-      const score = headerScore(header, SYNONYMS[field]);
+      let score = headerScore(header, SYNONYMS[field]);
+      // "Descrição" vence "Histórico" no empate (Inter traz os dois:
+      // histórico é o tipo, descrição é quem recebeu).
+      if (field === "description"
+        && ["descricao", "description", "title"].includes(h)) score += 5;
       if (score > bestScore) { bestScore = score; bestIdx = idx; }
     });
     if (bestIdx >= 0 && bestScore >= 40) {
@@ -330,13 +336,16 @@ function findHeaderRow(table: string[][]): number {
 const typeFromText = (raw: string): ImportTxType | null => {
   const t = norm(raw);
   if (!t) return null;
-  if (/^(c|credito|credit|receita|entrada|recebido)/.test(t)) return "receita";
-  if (/^(d|debito|debit|despesa|saida|pago)/.test(t)) return "despesa";
+  // Só receita/despesa explícito manda. "Crédito/Débito" em CSV de
+  // cartão é a FORMA de pagamento da compra, não o sentido do valor;
+  // quem decide é o sinal (ou a detecção de fatura).
+  if (/^(receita|entrada|recebido)/.test(t) || t === "c") return "receita";
+  if (/^(despesa|saida|pago)/.test(t) || t === "d") return "despesa";
   return null;
 };
 
 /** Tabela + mapeamento -> lançamentos (linhas inválidas são puladas). */
-export function rowsFromTable(table: string[][], mapping: ColumnMapping): ImportRow[] {
+export function rowsFromTable(table: string[][], mapping: ColumnMapping, invoice = false): ImportRow[] {
   const rows: ImportRow[] = [];
   const cell = (row: string[], idx: number): string =>
     idx >= 0 ? (row[idx] ?? "").trim() : "";
@@ -360,7 +369,11 @@ export function rowsFromTable(table: string[][], mapping: ColumnMapping): Import
       const signed = parseMoneyToCents(cell(row, mapping.amount));
       if (signed !== null && signed !== 0) {
         amountCents = Math.abs(signed);
-        type = signed < 0 ? "despesa" : "receita";
+        // Fatura de cartão: positivo é compra (despesa), negativo é
+        // pagamento/estorno (receita). Extrato é o contrário.
+        type = invoice
+          ? (signed < 0 ? "receita" : "despesa")
+          : (signed < 0 ? "despesa" : "receita");
       }
     }
     if (amountCents === null || amountCents === 0) continue;
@@ -382,8 +395,17 @@ export function rowsFromTable(table: string[][], mapping: ColumnMapping): Import
 }
 
 /** Reaplica um mapeamento escolhido na tela sobre a tabela crua. */
-export function applyMapping(table: string[][], mapping: ColumnMapping): ImportRow[] {
-  return rowsFromTable(table, mapping);
+export function applyMapping(
+  table: string[][], mapping: ColumnMapping, invoice = false,
+): ImportRow[] {
+  return rowsFromTable(table, mapping, invoice);
+}
+
+/** Cabeçalho de fatura (Nubank: date,category,title,amount). */
+function looksLikeInvoice(columns: string[]): boolean {
+  const heads = columns.map((c) => norm(c));
+  return heads.includes("title") && heads.includes("amount")
+    && (heads.includes("date") || heads.includes("data"));
 }
 
 function tableToResult(table: string[][], sourceLabel: string): ImportParseResult {
@@ -402,8 +424,10 @@ function tableToResult(table: string[][], sourceLabel: string): ImportParseResul
   const columns = (table[headerIdx] ?? []).map((h, i) => h.trim() || `Coluna ${i + 1}`);
   const data = table.slice(headerIdx + 1);
   const mapping = detectColumns(columns);
+  const invoice = looksLikeInvoice(columns);
   return {
-    rows: rowsFromTable(data, mapping),
+    rows: rowsFromTable(data, mapping, invoice),
+    invoice,
     columns,
     mapping,
     needsMapping: !isMappingComplete(mapping),
@@ -419,7 +443,8 @@ function tableToResult(table: string[][], sourceLabel: string): ImportParseResul
 function ofxTag(block: string, tag: string): string {
   // OFX clássico não fecha tag (<NAME>texto); OFX XML fecha.
   const m = block.match(new RegExp(`<${tag}>([^<\\r\\n]*)`, "i"));
-  return (m?.[1] ?? "").trim();
+  return (m?.[1] ?? "").trim()
+    .replace(/&amp;/gi, "&").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">");
 }
 
 /** OFX -> lançamentos (STMTTRN: DTPOSTED, TRNAMT, NAME/MEMO, TRNTYPE). */
@@ -668,12 +693,26 @@ export async function parseXlsxBuffer(buffer: ArrayBuffer): Promise<string[][]> 
   const sheetNames = [...byName.keys()]
     .filter((n) => /^xl\/worksheets\/sheet\d+\.xml$/.test(n))
     .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-  const sheetEntry = sheetNames[0] ? byName.get(sheetNames[0]) : undefined;
-  if (!sheetEntry) {
+  if (sheetNames.length === 0) {
     throw new Error("Não achei nenhuma planilha dentro do arquivo XLSX. Confira o arquivo e tente de novo.");
   }
-  const xml = decoder.decode(await readZipEntry(view, bytes, sheetEntry));
-  return parseSheetXml(xml, shared);
+  // Nem sempre a primeira aba é a dos dados (pode ser "Instruções"):
+  // lê todas e fica com a que tem cabeçalho reconhecível; sem
+  // cabeçalho em nenhuma, a com mais linhas.
+  let best: string[][] = [];
+  let bestScore = -1;
+  for (const name of sheetNames.slice(0, 20)) {
+    const entry = byName.get(name);
+    if (!entry) continue;
+    const xml = decoder.decode(await readZipEntry(view, bytes, entry));
+    let table: string[][];
+    try { table = parseSheetXml(xml, shared); } catch { continue; }
+    const headerIdx = findHeaderRow(table);
+    const score = (headerIdx >= 0 ? 1_000_000 : 0) + table.length;
+    if (score > bestScore) { bestScore = score; best = table; }
+    if (headerIdx >= 0 && table.length > 1) break;
+  }
+  return best;
 }
 
 /* ------------------------------------------------------------------ */
@@ -721,7 +760,7 @@ function pdfHex(raw: string): string {
 function pdfStreamText(content: string): string {
   let out = "";
   // Tokens: literal (...), hex <...>, número, operador.
-  const tokenRe = /\((?:\\.|[^()\\])*\)|<([0-9a-fA-F\s]+)>|(-?\d+(?:\.\d+)?)|(\[|\]|Tj|TJ|Td|TD|T\*|ET|'|")/g;
+  const tokenRe = /\((?:\\.|[^()\\])*\)|<([0-9a-fA-F\s]+)>|(-?\d+(?:\.\d+)?)|(\[|\]|Tj|TJ|Td|TD|Tm|T\*|ET|'|")/g;
   let pending: string[] = [];
   let inArray = false;
   let m: RegExpExecArray | null;
@@ -739,10 +778,14 @@ function pdfStreamText(content: string): string {
     } else if (tok === "]") {
       inArray = false;
     } else if (tok === "Tj" || tok === "TJ" || tok === "'" || tok === '"') {
-      out += pending.join("");
+      // Fragmentos em Tj separados são colunas/palavras distintas:
+      // sem espaço, "10/12/2026MERCADO-45,90" não casa com nada.
+      const frag = pending.join("");
+      if (frag && out && !/[\s\n]$/.test(out) && !/^\s/.test(frag)) out += " ";
+      out += frag;
       pending = [];
       if (tok === "'" || tok === '"') out += "\n";
-    } else if (tok === "Td" || tok === "TD" || tok === "T*" || tok === "ET") {
+    } else if (tok === "Td" || tok === "TD" || tok === "Tm" || tok === "T*" || tok === "ET") {
       if (out && !out.endsWith("\n")) out += "\n";
       pending = [];
     }
@@ -825,9 +868,10 @@ export function parseStatementLines(text: string): ImportRow[] {
   // Dois valores no fim (lançamento + saldo, comum em extrato PDF):
   // o PRIMEIRO é o lançamento (com D/C dele), o segundo é o saldo
   // depois dele e é ignorado. Com um valor só, ele é o lançamento.
-  const money = String.raw`-?\(?\d{1,3}(?:\.\d{3})*,\d{2}\)?\s*[DC]?|-?\d+\.\d{2}\s*[DC]?`;
+  const money = String.raw`(?:R\$\s*)?-?\(?(?:\d{1,3}(?:\.\d{3})+|\d+)(?:,\d{2})?\)?\s*[DC]?|(?:R\$\s*)?-?\d+\.\d{2}\s*[DC]?`;
   const lineRe = new RegExp(
-    String.raw`(\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4})\s+(.+?)\s+(${money})(?:\s+(?:${money}))?\s*$`,
+    String.raw`(\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}|\d{1,2}\s+(?:jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)[a-z]*(?:\s+de)?\s+\d{4})\s+(.+?)\s+(${money})(?:\s+(?:${money}))?\s*$`,
+    "i",
   );
   for (const line of text.split("\n")) {
     if (rows.length >= MAX_IMPORT_ROWS) break;
@@ -864,34 +908,44 @@ export type ReceiptParse = {
   type: ImportTxType;
 };
 
-const MONEY_RE = /R\$\s*(-?\(?\d{1,3}(?:\.\d{3})*,\d{2}\)?|-?\d+(?:[.,]\d{2})?)/g;
+const MONEY_RE = /R\$\s*(-?\(?\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?\)?|-?\(?\d{1,3}(?:\.\d{3})*,\d{1,2}\)?|-?\d+(?:[.,]\d{1,2})?)/g;
 
 function receiptAmount(lines: string[]): number | null {
-  // 1) Linha de total/valor pago manda.
-  const totalRe = /(valor total|total a pagar|total pago|valor pago|valor da compra|valor do documento|valor transferido|valor enviado|valor recebido|total|valor|amount)/i;
-  let best: number | null = null;
-  for (const line of lines) {
-    if (!totalRe.test(norm(line))) continue;
-    if (/(troco|desconto|juros|multa|taxa|saldo|limite)/i.test(norm(line))) continue;
+  const amountsIn = (line: string): number[] => {
+    const out: number[] = [];
     for (const m of line.matchAll(MONEY_RE)) {
       const cents = parseMoneyToCents(m[1] ?? "");
-      if (cents !== null && cents > 0) best = Math.max(best ?? 0, cents);
+      if (cents !== null && cents > 0) out.push(cents);
     }
-    // Valor sem "R$" na mesma linha do rótulo ("Total 45,90").
-    if (best === null) {
+    if (out.length === 0) {
       const m = line.match(/(\d{1,3}(?:\.\d{3})*,\d{2})\s*$/);
       const cents = m ? parseMoneyToCents(m[1] ?? "") : null;
-      if (cents !== null && cents > 0) best = cents;
+      if (cents !== null && cents > 0) out.push(cents);
     }
-  }
-  if (best !== null) return best;
-  // 2) Senão, o maior valor em R$ do comprovante (itens são menores).
+    return out;
+  };
+  // 1) Rótulo forte (pago/transferido/recebido/total a pagar) manda,
+  //    mesmo que exista "valor original/disponível" maior no papel.
+  const strongRe = /(valor pago|total pago|valor transferido|valor enviado|valor recebido|total a pagar|valor da compra|valor do documento|valor total)/;
+  const ignoreRe = /(troco|desconto|juros|multa|taxa|saldo|limite|disponivel|original)/;
   for (const line of lines) {
-    if (/(troco|saldo|limite|cnpj|cpf)/i.test(norm(line))) continue;
-    for (const m of line.matchAll(MONEY_RE)) {
-      const cents = parseMoneyToCents(m[1] ?? "");
-      if (cents !== null && cents > 0) best = Math.max(best ?? 0, cents);
-    }
+    const n = norm(line);
+    if (!strongRe.test(n) || ignoreRe.test(n)) continue;
+    const found = amountsIn(line);
+    if (found.length) return found[0] ?? null;
+  }
+  // 2) Rótulo genérico "valor/total" (sem original/disponível).
+  for (const line of lines) {
+    const n = norm(line);
+    if (!/(\bvalor\b|\btotal\b|amount)/.test(n) || ignoreRe.test(n)) continue;
+    const found = amountsIn(line);
+    if (found.length) return found[0] ?? null;
+  }
+  // 3) Senão, o maior valor em R$ (itens são menores que o total).
+  let best: number | null = null;
+  for (const line of lines) {
+    if (/(troco|saldo|limite|cnpj|cpf|disponivel|original)/.test(norm(line))) continue;
+    for (const cents of amountsIn(line)) best = Math.max(best ?? 0, cents);
   }
   return best;
 }
@@ -1026,8 +1080,14 @@ async function parseImportFileInner(file: File): Promise<ImportParseResult> {
     throw new Error("Arquivo maior que 10 MB. Exporte um período menor (por exemplo, um mês) e tente de novo.");
   }
   const name = file.name.toLowerCase();
-  const ext = name.match(/\.([a-z0-9]+)$/)?.[1] ?? "";
+  let ext = name.match(/\.([a-z0-9]+)$/)?.[1] ?? "";
   const buffer = await file.arrayBuffer();
+  // Fareja o conteúdo: arquivo renomeado (OFX como .csv etc.) ainda abre.
+  const head = new TextDecoder("latin1")
+    .decode(new Uint8Array(buffer).subarray(0, 4096));
+  if (head.includes("%PDF")) ext = "pdf";
+  else if (/<OFX>|<STMTTRN>|OFXHEADER/i.test(head)) ext = "ofx";
+  else if (head.startsWith("PK\u0003\u0004")) ext = "xlsx";
 
   if (ext === "ofx" || ext === "qfx") {
     const rows = parseOfxText(decodeText(buffer));

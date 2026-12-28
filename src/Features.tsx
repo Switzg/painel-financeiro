@@ -111,8 +111,11 @@ function Shell({ title, onClose, wide = false, children }: {
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
   const idRef = useRef(Symbol("shell"));
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const hasOnClose = Boolean(onClose);
   useEffect(() => {
-    if (!onClose) return;
+    if (!hasOnClose) return;
     const id = idRef.current;
     shellStack.push(id);
     const prevOverflow = document.body.style.overflow;
@@ -121,7 +124,7 @@ function Shell({ title, onClose, wide = false, children }: {
     panelRef.current?.focus({ preventScroll: true });
     const onKey = (e: KeyboardEvent) => {
       if (shellStack[shellStack.length - 1] !== id) return;
-      if (e.key === "Escape") { onClose(); return; }
+      if (e.key === "Escape") { onCloseRef.current?.(); return; }
       if (e.key !== "Tab" || !panelRef.current) return;
       const focusable = [...panelRef.current.querySelectorAll<HTMLElement>(
         'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
@@ -143,7 +146,7 @@ function Shell({ title, onClose, wide = false, children }: {
       window.removeEventListener("keydown", onKey);
       previouslyFocused?.focus?.({ preventScroll: true });
     };
-  }, [onClose]);
+  }, [hasOnClose]);
 
   if (!onClose) {
     return (
@@ -759,12 +762,17 @@ export function SubscriptionsDialog({
     queryKey: ["subscriptions-detected"],
     queryFn: () => apiX.subscriptionsDetected({ token }),
   });
+  const [dismissedKey, setDismissedKey] = useState<string | null>(null);
   const dismiss = useMutation({
-    mutationFn: (key: string) => apiX.subscriptionDismiss({ token, key }),
-    onSuccess: () => {
+    mutationFn: (v: { key: string; restore?: boolean }) =>
+      apiX.subscriptionDismiss({ token, key: v.key, restore: v.restore }),
+    onSuccess: (_r, v) => {
       setError("");
+      setDismissedKey(v.restore ? null : v.key);
       void queryClient.invalidateQueries({ queryKey: ["subscriptions-detected"] });
-      showNotice?.("Removido da lista de assinaturas detectadas.");
+      showNotice?.(v.restore
+        ? "Assinatura de volta ao radar."
+        : "Removido da lista de assinaturas detectadas.");
     },
     onError: (e) => setError(errMsg(e, "Não foi possível dispensar. Tente de novo.")),
   });
@@ -792,6 +800,15 @@ export function SubscriptionsDialog({
             </div>
           )}
           {error && <ErrorBox message={error} />}
+          {dismissedKey && (
+            <div className="flex flex-wrap items-center gap-2 rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-sm font-bold">
+              <span className="min-w-0 flex-1">Tirado do radar. Foi sem querer?</span>
+              <button type="button" className={btnGhost} disabled={dismiss.isPending}
+                onClick={() => dismiss.mutate({ key: dismissedKey, restore: true })}>
+                Desfazer
+              </button>
+            </div>
+          )}
           {detected.data && (
             <>
               <div className="hero-panel rounded-2xl p-4">
@@ -857,7 +874,7 @@ export function SubscriptionsDialog({
                         aria-label={`Não é assinatura: ${s.name}`}
                         title="Não é assinatura (tirar da lista)"
                         className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-[var(--border)] px-3 py-2 text-xs font-extrabold hover:border-[var(--brand)] disabled:opacity-60"
-                        onClick={() => dismiss.mutate(s.key)}>
+                        onClick={() => dismiss.mutate({ key: s.key })}>
                         <EyeOff size={14} /> Não é assinatura
                       </button>
                       {cancelHelpKey === s.key && (
@@ -1984,7 +2001,7 @@ function FileImportTab({ token, categories, showNotice, onImported }: {
       setError("A mesma coluna está escolhida para dois campos. Cada campo precisa da sua própria coluna.");
       return;
     }
-    const mapped = applyMapping(result.table, mapping);
+    const mapped = applyMapping(result.table, mapping, result.invoice);
     setRows(toEditable(mapped));
     setPreviewPage(0);
     setResult({ ...result, rows: mapped, needsMapping: false });
@@ -1996,6 +2013,8 @@ function FileImportTab({ token, categories, showNotice, onImported }: {
   const patchRow = (idx: number, patch: Partial<EditableRow>) =>
     setRows((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
 
+  const mappingDirty = Boolean(result && mapping
+    && JSON.stringify(mapping) !== JSON.stringify(result.mapping));
   const selected = rows.filter((r) => r.include);
   const totals = useMemo(() => ({
     receitas: selected.filter((r) => r.type === "receita")
@@ -2107,6 +2126,8 @@ function FileImportTab({ token, categories, showNotice, onImported }: {
           <p className="mt-2 text-xs font-semibold text-[var(--dim)]">
             * obrigatórias. Informe Valor (com sinal) ou Crédito/Débito
             separados. Depois toque em aplicar para montar a prévia.
+            {mappingDirty && " Você mudou as colunas: aplique o mapeamento antes de importar (a prévia abaixo ainda é a antiga)."}
+            {result.invoice && " Arquivo de fatura detectado: valor positivo é compra e negativo é pagamento."}
           </p>
           <button type="button" className={`${btnGhost} mt-3`}
             disabled={!isMappingComplete(mapping)} onClick={applyChosenMapping}>
@@ -2161,8 +2182,10 @@ function FileImportTab({ token, categories, showNotice, onImported }: {
                         className="h-5 w-5 accent-[var(--brand)]"
                         onChange={(e) => patchRow(idx, { include: e.target.checked })} />
                     </td>
-                    <td className="num whitespace-nowrap px-3 py-2 font-semibold">
-                      {dateLabelBR(row.date)}
+                    <td className="px-3 py-1.5">
+                      <input type="date" aria-label="Data" value={row.date}
+                        onChange={(e) => patchRow(idx, { date: e.target.value })}
+                        className="rounded-lg border border-transparent bg-transparent px-2 py-1.5 font-semibold outline-none focus:border-[var(--brand)] focus:bg-[var(--bg)]" />
                     </td>
                     <td className="px-3 py-1.5">
                       <input aria-label="Descrição" value={row.description}
@@ -2186,8 +2209,17 @@ function FileImportTab({ token, categories, showNotice, onImported }: {
                         <option value="receita">Receita</option>
                       </select>
                     </td>
-                    <td className={`num whitespace-nowrap px-3 py-2 text-right font-black ${row.type === "receita" ? "text-[var(--income)]" : "text-[var(--expense)]"}`}>
-                      {row.type === "receita" ? "+" : "−"} {formatBRL(row.amountCents)}
+                    <td className="px-3 py-1.5 text-right">
+                      <input aria-label="Valor" inputMode="decimal"
+                        defaultValue={(row.amountCents / 100).toFixed(2).replace(".", ",")}
+                        key={`${idx}-${row.amountCents}`}
+                        onBlur={(e) => {
+                          const cents = parseMoneyToCents(e.target.value);
+                          if (cents !== null && cents !== 0) {
+                            patchRow(idx, { amountCents: Math.abs(cents) });
+                          } else e.target.value = (row.amountCents / 100).toFixed(2).replace(".", ",");
+                        }}
+                        className={`num w-28 rounded-lg border border-transparent bg-transparent px-2 py-1.5 text-right font-black outline-none focus:border-[var(--brand)] focus:bg-[var(--bg)] ${row.type === "receita" ? "text-[var(--income)]" : "text-[var(--expense)]"}`} />
                     </td>
                   </tr>
                   );
@@ -2220,7 +2252,7 @@ function FileImportTab({ token, categories, showNotice, onImported }: {
           </datalist>
 
           <button type="button" className={btnPrimary}
-            disabled={selected.length === 0 || importAll.isPending}
+            disabled={selected.length === 0 || importAll.isPending || mappingDirty}
             onClick={() => importAll.mutate()}>
             {importAll.isPending
               ? "Importando…"
@@ -2644,6 +2676,22 @@ export function InsightsDialog({ token, showNotice, onClose, onOpenPlans }:
     <Shell title="Novidades para você" onClose={onClose} wide>
       <div className="space-y-7">
         {error && <ErrorBox message={error} />}
+        {(insights.isError || almost.isError || capsules.isError
+          || duo.isError || perfectDay.isError) && (
+          <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-bold text-[var(--expense)]">
+            <span className="min-w-0 flex-1">
+              Não foi possível carregar parte das novidades.
+            </span>
+            <button type="button" className={btnGhost}
+              onClick={() => {
+                void insights.refetch(); void almost.refetch();
+                void capsules.refetch(); void duo.refetch();
+                void perfectDay.refetch();
+              }}>
+              Tentar de novo
+            </button>
+          </div>
+        )}
         {loading && <Loading label="Carregando suas novidades…" />}
 
         {data && (

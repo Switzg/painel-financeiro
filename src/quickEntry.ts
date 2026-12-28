@@ -21,6 +21,8 @@ export type QuickEntryResult = {
   paymentMethod: PaymentMethod | null;
   cardLabel: string | null;
   caixinhaId: number | null;
+  /** Pix comum pago/recebido com dinheiro da caixinha (origem). */
+  sourceCaixinhaId: number | null;
   /** Data detectada (AAAA-MM-DD) ou null = hoje. */
   date: string | null;
   status: "pago" | "pendente";
@@ -115,7 +117,14 @@ export function parseQuickEntry(
       && dt.getUTCFullYear() === year
       && dt.getUTCMonth() === Number(dateMatch[2]) - 1
       && dt.getUTCDate() === Number(dateMatch[1])) {
-      date = candidate;
+      // Sem ano e muito no passado ("dia 05/01" em dezembro) é o
+      // próximo ano, não janeiro passado.
+      if (!dateMatch[3] && candidate < ctx.today) {
+        const diffDays = (Date.parse(ctx.today) - Date.parse(candidate)) / 86400000;
+        if (diffDays > 180) {
+          date = `${year + 1}-${candidate.slice(5)}`;
+        } else date = candidate;
+      } else date = candidate;
       detected.push("data");
     } else {
       detected.push("data inválida ignorada");
@@ -288,7 +297,7 @@ export function parseQuickEntry(
       c.type === forType && normalize(c.name) === normalize(name)) ?? null;
   let categoryId: number | null = null;
 
-  if (caixinhaId !== null || isAporte || isResgate) {
+  if (isAporte || isResgate) {
     categoryId = categoryByName("Investimentos", type)?.id ?? null;
     if (categoryId !== null) detected.push("categoria Investimentos");
   }
@@ -347,9 +356,13 @@ export function parseQuickEntry(
     }
   }
 
+  if (!description && paymentMethod) description = paymentMethod;
   return {
     type, amountCents, description, categoryId,
-    paymentMethod, cardLabel, caixinhaId, date, status, installments,
+    paymentMethod, cardLabel,
+    caixinhaId: isAporte || isResgate ? caixinhaId : null,
+    sourceCaixinhaId: isAporte || isResgate ? null : caixinhaId,
+    date, status, installments,
     detected,
   };
 }

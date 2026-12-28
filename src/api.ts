@@ -1891,7 +1891,7 @@ export interface Actions {
   adminRecordPayment: {
     args: {
       token: string; userId: number; amountCents: number;
-      method: string; note?: string; months?: number | null;
+      method: string; note?: string; months?: number | null; planId?: number | null;
     };
     result: { ok: boolean; id: number; planExpiresAt: string | null };
   };
