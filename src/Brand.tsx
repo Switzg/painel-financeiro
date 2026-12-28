@@ -9,8 +9,9 @@ export function BrandLogo({ size = 40, className = "" }: {
 }) {
   return (
     <img src="/logo-meryw.png" alt="" aria-hidden width={size} height={size}
-      className={`shrink-0 rounded-[24%] object-cover shadow-[0_8px_20px_-8px_rgb(11_31_58/0.7)] ${className}`}
-      style={{ width: size, height: size }} />
+      decoding="async" draggable={false}
+      className={`aspect-square max-w-full shrink-0 select-none rounded-[24%] object-cover shadow-[0_8px_20px_-8px_rgb(11_31_58/0.7)] ${className}`}
+      style={{ width: size }} />
   );
 }
 
@@ -18,11 +19,11 @@ export function BrandName({ size = 40, name = "Meryw", className = "" }: {
   size?: number; name?: string; className?: string;
 }) {
   return (
-    <span className={`inline-flex items-center gap-2.5 ${className}`}>
+    <span className={`inline-flex max-w-full min-w-0 items-center gap-2.5 ${className}`}>
       <BrandLogo size={size} />
       {/* Nome proporcional à logo: 40px -> 18px (cabeçalho),
           52px -> ~23px (entrada/manutenção), sem ficar miúdo. */}
-      <span className="font-black leading-none tracking-tight"
+      <span className="min-w-0 truncate font-black leading-tight tracking-tight"
         style={{ fontSize: Math.round(size * 0.45) }}>{name}</span>
     </span>
   );

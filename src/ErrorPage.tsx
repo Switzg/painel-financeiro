@@ -48,15 +48,15 @@ function goHome() {
 
 function ErrorActions({ onRetry, onHome }: { onRetry?: () => void; onHome?: () => void }) {
   return (
-    <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
+    <div className="mt-6 flex flex-col items-stretch justify-center gap-2.5 sm:flex-row sm:flex-wrap sm:items-center">
       {onRetry && (
         <button type="button" onClick={onRetry}
-          className="inline-flex min-h-11 items-center gap-2 rounded-full bg-[var(--accent)] px-5 py-2 text-sm font-extrabold text-[var(--on-accent)]">
+          className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-[var(--accent)] px-5 py-2 text-sm font-extrabold text-[var(--on-accent)] sm:w-auto">
           <RefreshCw size={16} /> Tentar de novo
         </button>
       )}
       <button type="button" onClick={onHome ?? goHome}
-        className="inline-flex min-h-11 items-center gap-2 rounded-full border border-[var(--brand)] bg-[var(--brand-soft)] px-5 py-2 text-sm font-extrabold text-[var(--text)]">
+        className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full border border-[var(--brand)] bg-[var(--brand-soft)] px-5 py-2 text-sm font-extrabold text-[var(--text)] sm:w-auto">
         <LayoutGrid size={16} /> Voltar ao painel
       </button>
     </div>
@@ -81,14 +81,16 @@ export function ErrorScreen({ kind, onRetry, onHome }: {
 }) {
   const t = TEXTS[kind];
   return (
-    <div className="grid min-h-screen place-items-center bg-[var(--bg)] px-4 py-10 text-[var(--text)]">
-      <main role="alert" className="hero-panel view-enter w-full max-w-md rounded-[calc(var(--radius)+10px)] px-6 py-10 text-center sm:px-10">
+    <div className="grid min-h-dvh place-items-center bg-[var(--bg)] px-4 py-6 text-[var(--text)] sm:py-10">
+      <main role="alert" className="hero-panel view-enter w-full max-w-md rounded-[calc(var(--radius)+10px)] px-5 py-8 text-center sm:px-10 sm:py-10">
         <ErrorIcon kind={kind} />
-        <p className="eyebrow mt-5 text-[var(--amber)]">{t.eyebrow}</p>
-        <h1 className="mt-2 text-2xl font-black tracking-tight sm:text-3xl">{t.title}</h1>
+        {/* Âmbar claro fixo: o --amber do tema claro é escuro e some
+          sobre o marinho do hero (que é marinho nos dois temas). */}
+        <p className="eyebrow mt-5 text-amber-300">{t.eyebrow}</p>
+        <h1 className="mt-2 text-2xl font-black leading-tight tracking-tight sm:text-3xl">{t.title}</h1>
         <p className="mx-auto mt-3 max-w-sm text-sm font-semibold leading-relaxed opacity-90">{t.message}</p>
         <ErrorActions onRetry={onRetry} onHome={onHome} />
-        <LegalFooter className="mt-8 border-white/15 text-white/75 [&_a]:text-amber-200 [&_span]:text-white/85!" />
+        <LegalFooter className="mt-6 border-white/15 text-white/75 [&>div]:px-0 [&>div]:pb-0 [&>div]:pt-5 [&_a]:text-amber-200 [&_span]:text-white/85!" />
       </main>
     </div>
   );
@@ -102,7 +104,7 @@ export function ErrorCard({ title, onRetry, onHome }: {
   onHome?: () => void;
 }) {
   return (
-    <div role="alert" className="card view-enter mt-6 px-5 py-8 text-center">
+    <div role="alert" className="card view-enter mt-6 px-4 py-7 text-center sm:px-5 sm:py-8">
       <ErrorIcon kind="carregamento" />
       <p className="mt-4 text-base font-black tracking-tight">{title}</p>
       <p className="mx-auto mt-1.5 max-w-sm text-sm font-semibold text-[var(--dim)]">

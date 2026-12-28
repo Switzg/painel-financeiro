@@ -19,9 +19,11 @@ import {
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className="mt-7">
+    <section className="mt-7 first:mt-0">
       <h2 className="text-lg font-black tracking-tight">{title}</h2>
-      <div className="mt-2 space-y-3 text-sm leading-relaxed text-[var(--dim)] [&_strong]:text-[var(--text)]">
+      {/* 15px no celular: text-sm valia só ~12px com o html fluido,
+          miúdo para texto legal longo. */}
+      <div className="mt-2 space-y-3 text-[15px] leading-[1.65] text-[var(--dim)] [&_strong]:text-[var(--text)] sm:text-sm sm:leading-relaxed">
         {children}
       </div>
     </section>
@@ -30,7 +32,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 
 function Bullets({ items }: { items: ReactNode[] }) {
   return (
-    <ul className="list-disc space-y-1.5 pl-5">
+    <ul className="list-disc space-y-2 pl-5 sm:space-y-1.5">
       {items.map((item, i) => <li key={i}>{item}</li>)}
     </ul>
   );
@@ -43,10 +45,10 @@ function ChangeSummary() {
       <div className="mt-3 space-y-4">
         {LEGAL_CHANGELOG.map((change) => (
           <div key={`${change.date}-${change.privacyVersion}-${change.cookiesVersion}`}>
-            <p className="text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
+            <p className="text-xs font-extrabold uppercase leading-relaxed tracking-wide text-[var(--dim)]">
               {change.date} · Privacidade v{change.privacyVersion} · Cookies v{change.cookiesVersion}
             </p>
-            <ul className="mt-1.5 list-disc space-y-1 pl-5 text-sm leading-relaxed text-[var(--dim)]">
+            <ul className="mt-1.5 list-disc space-y-1.5 pl-5 text-[15px] leading-[1.6] text-[var(--dim)] sm:space-y-1 sm:text-sm sm:leading-relaxed">
               {change.summary.map((item) => <li key={item}>{item}</li>)}
             </ul>
           </div>
@@ -279,8 +281,11 @@ function CookiesText() {
       </Section>
 
       <Section title="2. Cookies que o site usa (somente essenciais)">
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[34rem] border-collapse text-left text-sm">
+        {/* No celular a tabela vira blocos empilhados (nome, uso,
+            duração e tipo um embaixo do outro): rolar 34rem de tabela
+            em 360px escondia metade sem nenhuma indicação. */}
+        <div className="overflow-x-auto max-sm:overflow-visible">
+          <table className="w-full border-collapse text-left text-sm max-sm:block sm:min-w-[34rem] [&_tbody]:max-sm:block [&_thead]:max-sm:hidden [&_tbody_tr]:max-sm:block [&_tbody_tr]:max-sm:border-b [&_tbody_tr]:max-sm:border-[var(--border)] [&_tbody_tr]:max-sm:py-3 [&_tbody_tr:last-child]:max-sm:border-b-0 [&_td]:align-top [&_td]:max-sm:block [&_td]:max-sm:py-0.5 [&_td]:sm:border-b [&_td]:sm:border-[var(--border)] [&_td]:sm:py-2.5 [&_td]:sm:pr-3">
             <thead>
               <tr className="border-b border-[var(--border)] text-[var(--text)]">
                 <th className="py-2 pr-3 font-black">Nome</th>
@@ -289,24 +294,24 @@ function CookiesText() {
                 <th className="py-2 font-black">Tipo</th>
               </tr>
             </thead>
-            <tbody className="[&_td]:border-b [&_td]:border-[var(--border)] [&_td]:py-2.5 [&_td]:pr-3 [&_td]:align-top">
+            <tbody>
               <tr>
                 <td className="num font-bold text-[var(--text)]">pf_session</td>
                 <td>Manter você logado com segurança. É <strong>httpOnly</strong>: o código da página não consegue ler o token, o que protege contra roubo de sessão.</td>
-                <td>7 dias, renovado pelo uso</td>
-                <td>Essencial, próprio</td>
+                <td><span className="font-bold text-[var(--text)] sm:hidden">Duração: </span>7 dias, renovado pelo uso</td>
+                <td><span className="font-bold text-[var(--text)] sm:hidden">Tipo: </span>Essencial, próprio</td>
               </tr>
               <tr>
                 <td className="num font-bold text-[var(--text)]">pf_device</td>
                 <td>Reconhecer este celular/PC/navegador como aparelho já conhecido, para o alerta de novo acesso não repetir a cada entrada. Guarda um identificador aleatório (no servidor fica só o hash dele); <strong>não</strong> é senha e não entra sozinho na conta. É <strong>httpOnly</strong>.</td>
-                <td>Até 400 dias, renovado pelo uso; fica mesmo ao sair da conta</td>
-                <td>Essencial, próprio</td>
+                <td><span className="font-bold text-[var(--text)] sm:hidden">Duração: </span>Até 400 dias, renovado pelo uso; fica mesmo ao sair da conta</td>
+                <td><span className="font-bold text-[var(--text)] sm:hidden">Tipo: </span>Essencial, próprio</td>
               </tr>
               <tr>
                 <td className="num font-bold text-[var(--text)]">pf_csrf</td>
                 <td>Proteger contra falsificação de requisições (CSRF): a página repete esse valor em um cabeçalho e o servidor confere se bate.</td>
-                <td>7 dias, renovado pelo uso</td>
-                <td>Essencial, próprio</td>
+                <td><span className="font-bold text-[var(--text)] sm:hidden">Duração: </span>7 dias, renovado pelo uso</td>
+                <td><span className="font-bold text-[var(--text)] sm:hidden">Tipo: </span>Essencial, próprio</td>
               </tr>
             </tbody>
           </table>
@@ -399,13 +404,13 @@ export function LegalPage({ kind }: { kind: LegalPageKind }) {
     document.title = `${title} · Meryw`;
   }, [title]);
   return (
-    <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
-      <main className="mx-auto w-full max-w-3xl px-4 py-8 sm:px-6 sm:py-12">
-        <a href="/" className="inline-flex min-h-11 items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-extrabold">
+    <div className="min-h-dvh bg-[var(--bg)] text-[var(--text)]">
+      <main className="mx-auto w-full max-w-3xl px-4 py-6 sm:px-6 sm:py-12">
+        <a href="/" className="inline-flex min-h-[44px] items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-extrabold">
           <ArrowLeft size={16} aria-hidden /> Voltar ao painel
         </a>
 
-        <section className="hero-panel mt-5 overflow-hidden rounded-[calc(var(--radius)+8px)] px-6 py-7 shadow-lg">
+        <section className="hero-panel mt-5 overflow-hidden rounded-[calc(var(--radius)+8px)] px-5 py-6 shadow-lg sm:px-6 sm:py-7">
           <BrandName size={44} />
           {/* flex (não inline-flex): a marca acima também é inline e
               os dois disputavam a mesma linha. Ícone alinhado à
@@ -414,7 +419,7 @@ export function LegalPage({ kind }: { kind: LegalPageKind }) {
             <Icon size={30} aria-hidden className="mt-[3px] shrink-0" />
             <span className="min-w-0">{title}</span>
           </h1>
-          <p className="mt-2 text-sm opacity-90">
+          <p className="mt-2 text-sm leading-relaxed opacity-90">
             Versão {version} · vigente desde {effectiveDate}.{" "}
             {isPrivacy
               ? "Como seus dados são coletados, usados, compartilhados e protegidos, conforme a LGPD."
@@ -428,7 +433,7 @@ export function LegalPage({ kind }: { kind: LegalPageKind }) {
           {isPrivacy ? <PrivacyText /> : <CookiesText />}
         </article>
 
-        <LegalFooter className="mt-8" />
+        <LegalFooter className="mt-6 sm:mt-8" />
       </main>
     </div>
   );

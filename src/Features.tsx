@@ -74,8 +74,8 @@ const errMsg = (e: unknown, fallback: string): string =>
 
 const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold text-[var(--text)] outline-none focus:border-[var(--brand)]";
 const labelCls = "block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]";
-const btnPrimary = "inline-flex items-center justify-center gap-1.5 rounded-full bg-[var(--accent)] px-5 py-2.5 text-sm font-black text-[var(--on-accent)] disabled:opacity-60";
-const btnGhost = "inline-flex items-center justify-center gap-1.5 rounded-full border border-[var(--border)] px-4 py-2.5 text-sm font-extrabold text-[var(--text)] hover:border-[var(--brand)] disabled:opacity-60";
+const btnPrimary = "inline-flex min-h-11 items-center justify-center gap-1.5 rounded-full bg-[var(--accent)] px-5 py-2.5 text-sm font-black text-[var(--on-accent)] disabled:opacity-60 max-sm:grow lg:min-h-0";
+const btnGhost = "inline-flex min-h-11 items-center justify-center gap-1.5 rounded-full border border-[var(--border)] px-4 py-2.5 text-sm font-extrabold text-[var(--text)] hover:border-[var(--brand)] disabled:opacity-60 max-sm:grow lg:min-h-0";
 
 function ErrorBox({ message }: { message: string }) {
   return (
@@ -677,7 +677,7 @@ export function SplitDialog({
                   className={`${inputCls} num`} />
               </label>
               <button type="button" onClick={half}
-                className="mt-1.5 text-xs font-extrabold text-[var(--brand)] underline underline-offset-2">
+                className="-ml-2 mt-0.5 inline-flex min-h-11 items-center px-2 text-xs font-extrabold text-[var(--brand)] underline underline-offset-2 sm:-ml-0 sm:mt-1.5 sm:px-0 lg:min-h-0">
                 Metade do total
               </button>
             </div>
@@ -870,7 +870,7 @@ export function SubscriptionsDialog({
                       </p>
                       <button type="button"
                         aria-expanded={cancelHelpKey === s.key}
-                        className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-[var(--border)] px-3 py-2 text-xs font-extrabold hover:border-[var(--brand)]"
+                        className="inline-flex min-h-11 flex-1 basis-40 items-center justify-center gap-1.5 rounded-full border border-[var(--border)] px-3 py-2 text-xs font-extrabold hover:border-[var(--brand)] sm:flex-none sm:basis-auto"
                         onClick={() => setCancelHelpKey(
                           cancelHelpKey === s.key ? null : s.key)}>
                         Como cancelar / lembrar
@@ -878,7 +878,7 @@ export function SubscriptionsDialog({
                       <button type="button" disabled={dismiss.isPending}
                         aria-label={`Não é assinatura: ${s.name}`}
                         title="Não é assinatura (tirar da lista)"
-                        className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-[var(--border)] px-3 py-2 text-xs font-extrabold hover:border-[var(--brand)] disabled:opacity-60"
+                        className="inline-flex min-h-11 flex-1 basis-40 items-center justify-center gap-1.5 rounded-full border border-[var(--border)] px-3 py-2 text-xs font-extrabold hover:border-[var(--brand)] disabled:opacity-60 sm:flex-none sm:basis-auto"
                         onClick={() => dismiss.mutate({ key: s.key })}>
                         <EyeOff size={14} /> Não é assinatura
                       </button>
@@ -1043,7 +1043,7 @@ function AdvancedSimulator({ token, tab }: { token: string; tab: Exclude<Simulat
         </div>
         {errors.map((e) => <ErrorBox key={e} message={e} />)}
         {errors.length === 0 && (
-          <div className="grid gap-3 sm:grid-cols-3">
+          <div className="grid gap-3 min-[420px]:grid-cols-2 sm:grid-cols-3">
             {resultCard("Parcela mensal", formatBRL(result.installmentCents),
               `${installments}x · financiado ${formatBRL(result.financedCents)}`, true)}
             {resultCard("Total parcelado", formatBRL(result.totalCents),
@@ -1082,7 +1082,7 @@ function AdvancedSimulator({ token, tab }: { token: string; tab: Exclude<Simulat
         </div>
         {errors.map((e) => <ErrorBox key={e} message={e} />)}
         {errors.length === 0 && (
-          <div className="grid gap-3 sm:grid-cols-3">
+          <div className="grid gap-3 min-[420px]:grid-cols-2 sm:grid-cols-3">
             {resultCard("Falta guardar", formatBRL(result.remainingCents), undefined, true)}
             {resultCard("No seu ritmo",
               result.monthsNeeded === null ? "não chega em 50 anos"
@@ -1124,7 +1124,7 @@ function AdvancedSimulator({ token, tab }: { token: string; tab: Exclude<Simulat
         {errors.length === 0 && (!result.base ? (
           <ErrorBox message="Esse pagamento não cobre os juros mensais: a dívida não diminui. Aumente o pagamento ou renegocie a taxa." />
         ) : (
-          <div className="grid gap-3 sm:grid-cols-3">
+          <div className="grid gap-3 min-[420px]:grid-cols-2 sm:grid-cols-3">
             {resultCard("Quita em", `${result.base.months} ${result.base.months === 1 ? "mês" : "meses"}`,
               `juros totais ${formatBRL(result.base.interestCents)}`, true)}
             {resultCard("Com o extra",
@@ -1171,7 +1171,7 @@ function AdvancedSimulator({ token, tab }: { token: string; tab: Exclude<Simulat
       {errors.map((e) => <ErrorBox key={e} message={e} />)}
       {errors.length === 0 && (
         <>
-          <div className="grid gap-3 sm:grid-cols-3">
+          <div className="grid gap-3 min-[420px]:grid-cols-2 sm:grid-cols-3">
             {resultCard("Parcela mensal", formatBRL(result.monthlyPurchaseCents),
               result.incomeSharePct === null ? undefined
                 : `${result.incomeSharePct.toLocaleString("pt-BR")}% da renda`, true)}
@@ -1269,7 +1269,7 @@ export function SimulatorDialog({
       <GateView token={token} feature="simulador" featureLabel="Simuladores"
         onOpenPlans={onOpenPlans}>
         <div className="space-y-5">
-          <div className="flex gap-1.5 overflow-x-auto pb-1" role="tablist"
+          <div className="flex flex-wrap gap-1.5 pb-1 sm:flex-nowrap sm:overflow-x-auto" role="tablist"
             aria-label="Tipo de simulador">
             {([
               ["guardar", "Guardar / investir"],
@@ -1317,7 +1317,7 @@ export function SimulatorDialog({
                   onChange={(e) => setRate(e.target.value)}
                   className={`${inputCls} num`} />
               </label>
-              <label className={`${labelCls} basis-28`}>
+              <label className={`${labelCls} basis-32 sm:basis-28`}>
                 Período da taxa
                 <select aria-label="Período da taxa" value={ratePeriod}
                   onChange={(e) => setRatePeriod(e.target.value as "mes" | "ano")}
@@ -1334,7 +1334,7 @@ export function SimulatorDialog({
                   onChange={(e) => setPeriod(e.target.value)}
                   className={`${inputCls} num`} />
               </label>
-              <label className={`${labelCls} basis-28`}>
+              <label className={`${labelCls} basis-32 sm:basis-28`}>
                 Unidade
                 <select aria-label="Unidade do tempo" value={periodUnit}
                   onChange={(e) => setPeriodUnit(e.target.value as "anos" | "meses")}
@@ -1370,14 +1370,14 @@ export function SimulatorDialog({
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div className="rounded-2xl bg-[var(--surface-alt)] p-4">
                   <p className="eyebrow text-[var(--dim)]">Você guarda</p>
-                  <p className="num mt-1 text-xl font-black">{formatBRL(calc.savedCents)}</p>
+                  <p className="num mt-1 break-words text-xl font-black">{formatBRL(calc.savedCents)}</p>
                   <p className="text-xs font-semibold text-[var(--dim)]">
                     em {calc.months} {calc.months === 1 ? "mês" : "meses"}
                   </p>
                 </div>
                 <div className="rounded-2xl bg-[var(--surface-alt)] p-4">
                   <p className="eyebrow text-[var(--dim)]">Juros a seu favor</p>
-                  <p className="num mt-1 text-xl font-black text-[var(--income)]">
+                  <p className="num mt-1 break-words text-xl font-black text-[var(--income)]">
                     {formatBRL(calc.interestCents)}
                   </p>
                   <p className="text-xs font-semibold text-[var(--dim)]">
@@ -1388,7 +1388,7 @@ export function SimulatorDialog({
                 </div>
                 <div className="hero-panel rounded-2xl p-4">
                   <p className="eyebrow text-white/70">Total no fim</p>
-                  <p className="num mt-1 text-xl font-black">{formatBRL(calc.finalCents)}</p>
+                  <p className="num mt-1 break-words text-xl font-black">{formatBRL(calc.finalCents)}</p>
                   <p className="text-xs font-semibold text-white/80">
                     guardado + juros
                   </p>
@@ -1404,7 +1404,7 @@ export function SimulatorDialog({
                       style={{ height: `${Math.max(2, (b.cents / maxBar) * 100)}%` }} />
                   ))}
                 </div>
-                <figcaption className="mt-1.5 flex justify-between text-[11px] font-bold text-[var(--dim)]">
+                <figcaption className="mt-1.5 flex flex-wrap justify-between gap-x-3 gap-y-0.5 text-[11px] font-bold text-[var(--dim)]">
                   <span>Ano 1 · {formatBRL(calc.bars[0]?.cents ?? 0)}</span>
                   <span>
                     Ano {calc.bars.length} · {formatBRL(calc.finalCents)}
@@ -1548,7 +1548,7 @@ export function TripsDialog({
                   onChange={(e) => setBudget(e.target.value)}
                   className={`${inputCls} num`} />
               </label>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 gap-2 min-[420px]:grid-cols-2">
                 <label className={labelCls}>
                   Ida
                   <input aria-label="Data de ida" type="date" value={startDate}
@@ -1611,12 +1611,12 @@ export function TripsDialog({
                     </div>
                     <div className="flex gap-1.5">
                       <button type="button" aria-label={`Editar ${trip.name}`}
-                        className="grid h-10 w-10 place-items-center rounded-full bg-[var(--surface-alt)]"
+                        className="grid h-11 w-11 place-items-center rounded-full bg-[var(--surface-alt)] lg:h-10 lg:w-10"
                         onClick={() => openEdit(trip)}>
                         <Pencil size={16} />
                       </button>
                       <button type="button" aria-label={`Excluir ${trip.name}`}
-                        className="grid h-10 w-10 place-items-center rounded-full bg-[var(--surface-alt)] text-[var(--expense)]"
+                        className="grid h-11 w-11 place-items-center rounded-full bg-[var(--surface-alt)] text-[var(--expense)] lg:h-10 lg:w-10"
                         onClick={() => setDeletingId(trip.id)}>
                         <Trash2 size={16} />
                       </button>
@@ -1657,7 +1657,7 @@ export function TripsDialog({
                         continuam no painel, só perdem o vínculo.
                       </p>
                       <button type="button" disabled={remove.isPending}
-                        className="rounded-full bg-[var(--expense)] px-4 py-2.5 text-sm font-black text-[var(--on-expense)] disabled:opacity-60"
+                        className="min-h-11 flex-1 basis-32 rounded-full bg-[var(--expense)] px-4 py-2.5 text-sm font-black text-[var(--on-expense)] disabled:opacity-60 sm:flex-none lg:min-h-0 sm:basis-auto"
                         onClick={() => remove.mutate(trip.id)}>
                         {remove.isPending ? "Excluindo…" : "Excluir"}
                       </button>
@@ -2166,8 +2166,8 @@ function FileImportTab({ token, categories, showNotice, onImported }: {
             </button>
           </div>
 
-          <div className="overflow-x-auto rounded-2xl border border-[var(--border)]">
-            <table className="w-full min-w-[680px] text-sm">
+          <div className="overflow-x-auto overscroll-x-contain rounded-2xl border border-[var(--border)]">
+            <table className="w-full min-w-[600px] text-sm sm:min-w-[680px]">
               <thead>
                 <tr className="bg-[var(--surface-alt)] text-left text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">
                   <th className="px-3 py-2">Importar</th>
@@ -2202,13 +2202,13 @@ function FileImportTab({ token, categories, showNotice, onImported }: {
                       <input aria-label="Descrição" value={row.description}
                         maxLength={140}
                         onChange={(e) => patchRow(idx, { description: e.target.value })}
-                        className="w-full min-w-40 rounded-lg border border-transparent bg-transparent px-2 py-1.5 font-semibold outline-none focus:border-[var(--brand)] focus:bg-[var(--bg)]" />
+                        className="w-full min-w-32 rounded-lg sm:min-w-40 border border-transparent bg-transparent px-2 py-1.5 font-semibold outline-none focus:border-[var(--brand)] focus:bg-[var(--bg)]" />
                     </td>
                     <td className="px-3 py-1.5">
                       <input aria-label="Categoria" value={row.category}
                         maxLength={40} placeholder="Outros" list="import-categories"
                         onChange={(e) => patchRow(idx, { category: e.target.value })}
-                        className="w-full min-w-28 rounded-lg border border-transparent bg-transparent px-2 py-1.5 font-semibold outline-none focus:border-[var(--brand)] focus:bg-[var(--bg)]" />
+                        className="w-full min-w-24 rounded-lg sm:min-w-28 border border-transparent bg-transparent px-2 py-1.5 font-semibold outline-none focus:border-[var(--brand)] focus:bg-[var(--bg)]" />
                     </td>
                     <td className="px-3 py-1.5">
                       <select aria-label="Tipo" value={row.type}
@@ -2230,7 +2230,7 @@ function FileImportTab({ token, categories, showNotice, onImported }: {
                             patchRow(idx, { amountCents: Math.abs(cents) });
                           } else e.target.value = (row.amountCents / 100).toFixed(2).replace(".", ",");
                         }}
-                        className={`num w-28 rounded-lg border border-transparent bg-transparent px-2 py-1.5 text-right font-black outline-none focus:border-[var(--brand)] focus:bg-[var(--bg)] ${row.type === "receita" ? "text-[var(--income)]" : "text-[var(--expense)]"}`} />
+                        className={`num w-24 rounded-lg sm:w-28 border border-transparent bg-transparent px-2 py-1.5 text-right font-black outline-none focus:border-[var(--brand)] focus:bg-[var(--bg)] ${row.type === "receita" ? "text-[var(--income)]" : "text-[var(--expense)]"}`} />
                     </td>
                   </tr>
                   );
@@ -2488,14 +2488,14 @@ function PatrimonioTree({ arvore }: { arvore: ArvoreData }) {
       <p className="text-center text-sm font-semibold text-[var(--dim)]">
         Sua árvore está <strong className="text-[var(--text)]">{healthLabel}</strong>.
       </p>
-      <div className="mt-3 grid grid-cols-3 gap-2 text-center text-sm">
+      <div className="mt-3 grid grid-cols-1 gap-2 text-center text-sm min-[420px]:grid-cols-3">
         <div className="rounded-xl bg-[var(--surface-alt)] p-3">
           <p className="text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">Patrimônio</p>
-          <p className="font-black">{formatBRL(arvore.totalCents)}</p>
+          <p className="num break-words font-black">{formatBRL(arvore.totalCents)}</p>
         </div>
         <div className="rounded-xl bg-[var(--surface-alt)] p-3">
           <p className="text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">Nas caixinhas</p>
-          <p className="font-black">{formatBRL(arvore.caixinhasCents)}</p>
+          <p className="num break-words font-black">{formatBRL(arvore.caixinhasCents)}</p>
         </div>
         <div className="rounded-xl bg-[var(--surface-alt)] p-3">
           <p className="text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">Este mês</p>
@@ -2762,7 +2762,7 @@ export function InsightsDialog({ token, showNotice, onClose, onOpenPlans }:
                 onChange={(e) => setAlmostDesc(e.target.value)}
                 placeholder="Ex.: tênis novo" maxLength={140} />
             </label>
-            <label className="w-32">
+            <label className="flex-1 basis-32 sm:flex-none sm:basis-auto sm:w-32">
               <span className={labelCls}>Custava (R$)</span>
               <input className={inputCls} value={almostAmount}
                 onChange={(e) => setAlmostAmount(e.target.value)}
@@ -2777,9 +2777,9 @@ export function InsightsDialog({ token, showNotice, onClose, onOpenPlans }:
             <div key={i.id}
               className="flex items-center gap-2 rounded-xl border border-[var(--border)] px-3 py-2 text-sm">
               <span className="min-w-0 flex-1 truncate font-bold">{i.description}</span>
-              <span className="font-black text-[var(--brand)]">{formatBRL(i.amountCents)}</span>
+              <span className="num shrink-0 font-black text-[var(--brand)]">{formatBRL(i.amountCents)}</span>
               <button type="button" aria-label={`Apagar ${i.description}`}
-                className="grid h-9 w-9 place-items-center rounded-full bg-[var(--surface-alt)]"
+                className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-[var(--surface-alt)] lg:h-9 lg:w-9"
                 onClick={() => almostDelete.mutate(i.id)}>
                 <Trash2 size={15} />
               </button>
@@ -2834,7 +2834,7 @@ export function InsightsDialog({ token, showNotice, onClose, onOpenPlans }:
                         {v.count}× em 90 dias · média {formatBRL(v.avgCents)}
                       </span>
                     </span>
-                    <span className="font-black text-[var(--expense)]">
+                    <span className="num shrink-0 font-black text-[var(--expense)]">
                       {formatBRL(v.monthlyCents)}/mês
                     </span>
                   </div>
@@ -2846,7 +2846,7 @@ export function InsightsDialog({ token, showNotice, onClose, onOpenPlans }:
           <SectionTitle icon={<Users size={16} aria-hidden />}>Desafio a dois</SectionTitle>
           <form className="flex flex-wrap items-end gap-2"
             onSubmit={(e: FormEvent) => { e.preventDefault(); duoCreate.mutate(); }}>
-            <label className="w-36">
+            <label className="flex-1 basis-36 sm:flex-none sm:basis-auto sm:w-36">
               <span className={labelCls}>@ da pessoa</span>
               <input className={inputCls} value={duoUsername}
                 onChange={(e) => setDuoUsername(e.target.value)}
@@ -2858,13 +2858,13 @@ export function InsightsDialog({ token, showNotice, onClose, onOpenPlans }:
                 onChange={(e) => setDuoTitle(e.target.value)}
                 placeholder="Ex.: viagem de fim de ano" maxLength={120} />
             </label>
-            <label className="w-32">
+            <label className="flex-1 basis-32 sm:flex-none sm:basis-auto sm:w-32">
               <span className={labelCls}>Meta (R$)</span>
               <input className={inputCls} value={duoTarget}
                 onChange={(e) => setDuoTarget(e.target.value)}
                 inputMode="decimal" placeholder="0,00" />
             </label>
-            <label className="w-40">
+            <label className="flex-1 basis-40 sm:flex-none sm:basis-auto sm:w-40">
               <span className={labelCls}>Até quando (opcional)</span>
               <input className={inputCls} type="date" value={duoDeadline}
                 onChange={(e) => setDuoDeadline(e.target.value)} />
@@ -2934,7 +2934,7 @@ export function InsightsDialog({ token, showNotice, onClose, onOpenPlans }:
                     onSubmit={(e: FormEvent) => {
                       e.preventDefault(); duoContribute.mutate(d.id);
                     }}>
-                    <label className="w-36">
+                    <label className="flex-1 basis-36 sm:flex-none sm:basis-auto sm:w-36">
                       <span className={labelCls}>Guardei (R$)</span>
                       <input className={inputCls}
                         value={duoAmounts[d.id] ?? ""}
@@ -2961,13 +2961,13 @@ export function InsightsDialog({ token, showNotice, onClose, onOpenPlans }:
           </p>
           <form className="flex flex-wrap items-end gap-2"
             onSubmit={(e: FormEvent) => { e.preventDefault(); capsuleCreate.mutate(); }}>
-            <label className="w-36">
+            <label className="flex-1 basis-36 sm:flex-none sm:basis-auto sm:w-36">
               <span className={labelCls}>Previsão (R$)</span>
               <input className={inputCls} value={capsuleAmount}
                 onChange={(e) => setCapsuleAmount(e.target.value)}
                 inputMode="decimal" placeholder="0,00" />
             </label>
-            <label className="w-40">
+            <label className="flex-1 basis-40 sm:flex-none sm:basis-auto sm:w-40">
               <span className={labelCls}>Revelar em</span>
               <input className={inputCls} type="date" value={capsuleDate}
                 min={todayStr()}
@@ -3011,7 +3011,7 @@ export function InsightsDialog({ token, showNotice, onClose, onOpenPlans }:
                 )}
               </span>
               <button type="button" aria-label="Apagar cápsula"
-                className="grid h-9 w-9 place-items-center rounded-full bg-[var(--surface-alt)]"
+                className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-[var(--surface-alt)] lg:h-9 lg:w-9"
                 onClick={() => capsuleDelete.mutate(c.id)}>
                 <Trash2 size={15} />
               </button>
@@ -3103,14 +3103,14 @@ export function InsightsDialog({ token, showNotice, onClose, onOpenPlans }:
                         hoursPerMonth: Math.round(hours),
                       });
                     }}>
-                    <label className="w-40">
+                    <label className="flex-1 basis-40 sm:flex-none sm:basis-auto sm:w-40">
                       <span className={labelCls}>Renda mensal (R$)</span>
                       <input name="income" className={inputCls} inputMode="decimal"
                         placeholder="0,00"
                         defaultValue={data.horasVida.monthlyIncomeCents
                           ? centsToInput(data.horasVida.monthlyIncomeCents) : ""} />
                     </label>
-                    <label className="w-40">
+                    <label className="flex-1 basis-40 sm:flex-none sm:basis-auto sm:w-40">
                       <span className={labelCls}>Horas de trabalho/mês</span>
                       <input name="hours" className={inputCls} inputMode="numeric"
                         defaultValue={data.horasVida.hoursPerMonth} />
@@ -3126,7 +3126,7 @@ export function InsightsDialog({ token, showNotice, onClose, onOpenPlans }:
                     horas extras — e o cálculo acompanha.
                   </p>
                   <div className="rounded-2xl bg-[var(--surface-alt)] p-4">
-                    <label className="block max-w-xs">
+                    <label className="block sm:max-w-xs">
                       <span className={labelCls}>Converter um preço (R$)</span>
                       <input className={inputCls} value={priceToConvert}
                         onChange={(e) => setPriceToConvert(e.target.value)}
@@ -3190,7 +3190,7 @@ export function InsightsDialog({ token, showNotice, onClose, onOpenPlans }:
                   onChange={(e) => setDayItems(dayRows.map(
                     (r, j) => j === i ? { ...r, label: e.target.value } : r))} />
               </label>
-              <label className="w-32">
+              <label className="flex-1 basis-32 sm:flex-none sm:basis-auto sm:w-32">
                 <span className={labelCls}>Custa (R$)</span>
                 <input className={inputCls} value={item.amount}
                   inputMode="decimal" placeholder="0,00"
