@@ -115,8 +115,16 @@ export function answerAssistantQuestion(
     }
   }
   const yearMode = /\bano\b|este ano|no ano/.test(q);
+  const explicitYear = q.match(/\b(20\d\d)\b/)?.[1];
+  const targetYear = explicitYear
+    ?? (/ano passado/.test(q)
+      ? String(Number(ctx.today.slice(0, 4)) - 1)
+      : ctx.today.slice(0, 4));
+  if (explicitYear && month.slice(0, 4) !== explicitYear) {
+    month = `${explicitYear}-${month.slice(5, 7)}`;
+  }
   const inPeriod = (r: AssistantTx) => yearMode
-    ? r.date.startsWith(ctx.today.slice(0, 4))
+    ? r.date.startsWith(targetYear)
     : r.date.startsWith(month);
   const paid = ctx.rows.filter((r) => r.status === "pago" && inPeriod(r));
   const expenses = paid.filter((r) => r.type === "despesa");
@@ -204,16 +212,21 @@ export function answerAssistantQuestion(
   const categories = [...new Set(expenses.map((r) => r.categoryName))];
   const hitCategory = categories.find((name) =>
     q.includes(normalizePhase4(name)));
-  const term = q.match(/(?:com|em|no|na)\s+([a-z0-9 ]{2,40})\??$/)?.[1]?.trim();
+  const rawTerm = q.match(/(?:com|em|no|na)\s+([a-z0-9 ]{2,40})\??$/)?.[1]?.trim();
+  // "mercado este mes" -> "mercado": periodo nao faz parte do termo.
+  const term = rawTerm
+    ?.replace(/\b(este|esse|no|do|de)?\s*(mes passado|mes anterior|este mes|esse mes|mes|ano passado|este ano|ano|20\d\d)\b/g, " ")
+    .replace(/\s+/g, " ").trim();
   let filtered = expenses;
   let subject = "no total";
   if (hitCategory) {
     filtered = expenses.filter((r) => r.categoryName === hitCategory);
     subject = `em ${hitCategory}`;
   } else if (term && !/^(total|tudo|mes|ano)$/.test(term)) {
-    const byText = expenses.filter((r) =>
+    // Termo pedido e nao encontrado = R$ 0 naquele termo, nunca o total.
+    filtered = expenses.filter((r) =>
       normalizePhase4(`${r.description} ${r.categoryName}`).includes(term));
-    if (byText.length) { filtered = byText; subject = `com “${term}”`; }
+    subject = `com “${term}”`;
   }
   if (/gastei|gasto|saiu|despesa|comprei/.test(q) || hitCategory) {
     return {

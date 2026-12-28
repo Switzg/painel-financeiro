@@ -4275,6 +4275,8 @@ async function deleteUserCascade(target: UserRow) {
     stmt("UPDATE tickets SET assigned_admin_id = NULL WHERE assigned_admin_id = ?"),
     stmt("DELETE FROM tickets WHERE user_id = ?"),
     stmt("DELETE FROM budgets WHERE category_id IN (SELECT id FROM categories WHERE user_id = ?)"),
+    stmt("DELETE FROM tx_templates WHERE user_id = ?"),
+    stmt("DELETE FROM category_rules WHERE user_id = ?"),
     stmt("DELETE FROM transactions WHERE user_id = ?"),
     stmt("DELETE FROM categories WHERE user_id = ?"),
     stmt("DELETE FROM caixinhas WHERE user_id = ?"),
@@ -4327,8 +4329,6 @@ async function deleteUserCascade(target: UserRow) {
     // Fase 4: organização avançada some com a conta; espaços/grupos
     // de outras pessoas perdem só a participação de quem saiu.
     stmt("DELETE FROM trash_items WHERE user_id = ?"),
-    stmt("DELETE FROM tx_templates WHERE user_id = ?"),
-    stmt("DELETE FROM category_rules WHERE user_id = ?"),
     stmt("DELETE FROM attachments WHERE user_id = ?"),
     stmt("DELETE FROM reminders WHERE user_id = ?"),
     stmt(`DELETE FROM family_entries WHERE space_id IN
@@ -6244,6 +6244,7 @@ export const actions: Record<string, Handler> = {
         );
       }
       await exec("UPDATE coupons SET plan_id = NULL WHERE plan_id = ?", [args.id]);
+      await exec("UPDATE coupon_redemptions SET plan_id = NULL WHERE plan_id = ?", [args.id]);
       await exec("DELETE FROM plans WHERE id = ?", [args.id]);
       await logAudit(admin, "plano_excluido", plan.name, ctx);
       return { ok: true };
@@ -9544,7 +9545,7 @@ export const actions: Record<string, Handler> = {
         cardInvoices,
         calendar: (!sessionUser || sessionUser.id !== user.id
           || (await effectiveEntitlements(sessionUser)).entitlements.calendario)
-          ? calendar : { days: [], events: [] },
+          ? calendar : { month: args.month, days: [], events: [] },
         patrimony,
         alerts,
         descriptionSuggestions,
@@ -9552,7 +9553,7 @@ export const actions: Record<string, Handler> = {
         openInstallments: (!sessionUser || sessionUser.id !== user.id
           || (await effectiveEntitlements(sessionUser)).entitlements.parcelamentos)
           ? buildOpenInstallments(installmentRows, catById, cardRows, todayKey)
-          : [],
+          : buildOpenInstallments([], catById, [], todayKey),
       };
     },
   ),
@@ -10147,6 +10148,13 @@ export const actions: Record<string, Handler> = {
         "SELECT count(*) AS n FROM transactions WHERE category_id = ?", [args.id],
       );
       if (used > 0) throw new Error("Esta categoria tem lançamentos. Mova ou exclua os lançamentos antes.");
+      const [templatesUsed, rulesUsed] = await Promise.all([
+        count("SELECT count(*) AS n FROM tx_templates WHERE category_id = ?", [args.id]),
+        count("SELECT count(*) AS n FROM category_rules WHERE category_id = ?", [args.id]),
+      ]);
+      if (templatesUsed > 0 || rulesUsed > 0) {
+        throw new Error("Esta categoria é usada por modelos ou regras automáticas. Exclua ou troque a categoria deles antes.");
+      }
       await exec("DELETE FROM budgets WHERE category_id = ?", [args.id]);
       await exec(
         "DELETE FROM categories WHERE id = ? AND user_id = ?", [args.id, user.id],
@@ -11132,11 +11140,19 @@ export const actions: Record<string, Handler> = {
           "O valor líquido não pode ser maior que o bruto. Se o app só mostra o líquido, deixe o bruto vazio.",
         );
       }
-      const existingCaixinha = await queryOne(
-        "SELECT maturity_month FROM caixinhas WHERE id = ? AND user_id = ?",
+      const existingRow = await queryOne(
+        `SELECT maturity_month, gross_cents, gross_unknown, net_cents,
+                updated_at FROM caixinhas WHERE id = ? AND user_id = ?`,
         [args.id, user.id],
-        (r) => (r.maturity_month ? String(r.maturity_month) : null),
+        (r) => ({
+          maturity: r.maturity_month ? String(r.maturity_month) : null,
+          grossCents: num(r.gross_cents),
+          grossUnknown: num(r.gross_unknown) === 1,
+          netCents: num(r.net_cents),
+          updatedAt: num(r.updated_at),
+        }),
       );
+      const existingCaixinha = existingRow?.maturity ?? null;
       if (existingCaixinha === null && !(await queryOne(
         "SELECT id FROM caixinhas WHERE id = ? AND user_id = ?",
         [args.id, user.id], (r) => num(r.id),
@@ -11162,7 +11178,15 @@ export const actions: Record<string, Handler> = {
           args.grossCents ?? args.netCents, args.grossCents == null ? 1 : 0,
           args.netCents, args.goalCents ?? null,
           args.maturityDate ?? null,
-          Date.now(), args.id, user.id],
+          // Editar nome/meta/tipo sem mudar os valores NÃO recalibra
+          // a base: updated_at é o início da estimativa de rendimento.
+          existingRow
+            && existingRow.netCents === args.netCents
+            && existingRow.grossUnknown === (args.grossCents == null)
+            && existingRow.grossCents === (args.grossCents ?? args.netCents)
+            ? existingRow.updatedAt
+            : Date.now(),
+          args.id, user.id],
         (r) => num(r.id),
       );
       if (rows.length === 0) throw new Error("Caixinha não encontrada.");
@@ -12546,6 +12570,7 @@ export const actions: Record<string, Handler> = {
       method: z.string().trim().min(2, "Informe a forma de pagamento.").max(40),
       note: z.string().trim().max(300).optional(),
       months: z.number().int().min(1).max(60).nullable().optional(),
+      planId: z.number().int().positive().nullable().optional(),
     }),
     async (args, ctx) => {
       const admin = await requireAdmin(args.token);
@@ -12564,16 +12589,24 @@ export const actions: Record<string, Handler> = {
         (r) => num(r.id),
       );
       if (!id) throw new Error("Não foi possível registrar o pagamento.");
+      const planId = args.planId ?? target.planId;
+      if (args.planId) {
+        const plan = await queryOne(
+          "SELECT id FROM plans WHERE id = ?", [args.planId], (r) => num(r.id),
+        );
+        if (!plan) throw new Error("Plano não encontrado.");
+      }
       let planExpiresAt = target.planExpiresAt;
-      if (months && target.planId) {
+      if (months && planId) {
         const base = planExpiresAt && planExpiresAt > now ? planExpiresAt : now;
         planExpiresAt = addMonthsToTs(base, months);
       }
       await exec(
         `UPDATE users SET subscription_status = 'paga',
-                subscription_updated_at = ?, plan_expires_at = ?
+                subscription_updated_at = ?, plan_expires_at = ?,
+                plan_id = ?
          WHERE id = ?`,
-        [now, planExpiresAt, target.id],
+        [now, planExpiresAt, planId, target.id],
       );
       await logAudit(admin, "pagamento_registrado",
         `${target.email}: ${args.method}`
@@ -12582,7 +12615,7 @@ export const actions: Record<string, Handler> = {
         await notifyUser(target.id, {
           type: "payment", title: "Pagamento confirmado",
           message: "Seu pagamento foi registrado e sua assinatura está em dia."
-            + (months && target.planId
+            + (months && planId
               ? ` Plano válido até ${new Date(planExpiresAt ?? now).toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" })}.`
               : ""),
           linkKind: "plan", linkId: null,
@@ -12624,6 +12657,10 @@ export const actions: Record<string, Handler> = {
         await queryOne("SELECT 1 AS n", [], (r) => num(r.n));
       } catch { database = false; }
       const maintenance = await maintenanceEnabled().catch(() => false);
+      const backup = await getBackupStatus().catch(() => null);
+      const backupOk = Boolean(backup?.connected && backup.passwordSet
+        && backup.clientConfigured && backup.serverKeyConfigured
+        && backup.lastBackupStatus !== "erro");
       return {
         ok: database && !maintenance,
         checkedAt: new Date().toISOString(),
@@ -12636,7 +12673,8 @@ export const actions: Record<string, Handler> = {
           { id: "app", label: "Aplicativo Android",
             status: maintenance ? "manutencao" : "operacional" },
           { id: "backup", label: "Backup criptografado",
-            status: database ? "operacional" : "indisponivel" },
+            status: !database ? "indisponivel"
+              : backupOk ? "operacional" : "atencao" },
         ],
         maintenance,
       };
