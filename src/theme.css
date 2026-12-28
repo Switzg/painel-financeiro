@@ -320,7 +320,7 @@ nav[aria-label="Navegação principal"] button { overflow-wrap: normal; word-bre
 .rich-body pre { background: var(--bg); border: 1px solid var(--border); border-radius: 0.75rem; padding: 0.75rem; overflow-x: auto; margin: 0 0 0.75rem; font-size: 0.8rem; }
 .rich-body code { font-family: var(--font-mono, monospace); font-size: 0.85em; }
 .rich-body a { color: var(--brand); font-weight: 800; text-decoration: underline; text-underline-offset: 2px; }
-.rich-body img { max-width: 100%; height: auto; border-radius: 1rem; margin: 0.5rem 0; }
+.rich-body img { display: block; max-width: 100%; height: auto; border-radius: 1rem; margin: 0.5rem auto; }
 .rich-body hr { border: none; border-top: 1px solid var(--border); margin: 1.25rem 0; }
 .rich-body mark { background: #facc15; color: #0b1f3a; border-radius: 0.2rem; padding: 0 0.15em; }
 .rich-body :not(pre) > code { background: var(--surface-alt); border: 1px solid var(--border); border-radius: 0.35rem; padding: 0.05em 0.35em; }
@@ -453,4 +453,16 @@ html[data-motion="reduzido"] *::after {
 }
 .calendar-drop[data-drop-target="true"] {
   outline: 2px dashed var(--amber); outline-offset: -2px;
+}
+
+/* ---- Alinhamento de ícones e mídias (auditoria 2026-12-28) ----
+   Ícone Lucide dentro de linha flexível nunca encolhe nem deforma
+   quando o texto ao lado é longo (antes só ~15% tinham shrink-0
+   explícito); checkbox/radio idem, e a cor marcada segue o âmbar
+   da marca onde a tela não define outra (perigo continua vermelho
+   pelas classes accent-* próprias, que vencem o :where). */
+svg.lucide { flex-shrink: 0; }
+:where(input[type="checkbox"], input[type="radio"]) {
+  flex-shrink: 0;
+  accent-color: #d97706;
 }

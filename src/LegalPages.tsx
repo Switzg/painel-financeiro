@@ -399,8 +399,12 @@ export function LegalPage({ kind }: { kind: LegalPageKind }) {
 
         <section className="hero-panel mt-5 overflow-hidden rounded-[calc(var(--radius)+8px)] px-6 py-7 shadow-lg">
           <BrandName size={44} />
-          <h1 className="mt-2 inline-flex items-center gap-2.5 text-3xl font-black leading-tight tracking-tight">
-            <Icon size={30} aria-hidden /> {title}
+          {/* flex (não inline-flex): a marca acima também é inline e
+              os dois disputavam a mesma linha. Ícone alinhado à
+              primeira linha quando o título quebra no celular. */}
+          <h1 className="mt-3 flex items-start gap-2.5 text-3xl font-black leading-tight tracking-tight">
+            <Icon size={30} aria-hidden className="mt-[3px] shrink-0" />
+            <span className="min-w-0">{title}</span>
           </h1>
           <p className="mt-2 text-sm opacity-90">
             Versão {version} · vigente desde {effectiveDate}.{" "}

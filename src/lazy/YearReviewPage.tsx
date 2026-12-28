@@ -85,7 +85,11 @@ export function YearReviewPage({ onPickMonth, publicUserId = null }: {
         </label>
       </div>
 
-      {query.isPending && <div className="mt-6"><PanelSkeleton label="Montando a revista do ano" /></div>}
+      {!user && publicUserId === null ? (
+        <p className="card mt-6 p-5 text-sm font-semibold text-[var(--dim)]">
+          Entre na sua conta ou escolha um painel público para ver esta tela.
+        </p>
+      ) : query.isPending && <div className="mt-6"><PanelSkeleton label="Montando a revista do ano" /></div>}
       {query.error && (
         <ErrorCard title="Não foi possível carregar o ano em revista."
           onRetry={() => query.refetch()} />
@@ -212,7 +216,7 @@ export function YearReviewPage({ onPickMonth, publicUserId = null }: {
                   <button key={m.month} type="button" onClick={() => onPickMonth(m.month)}
                     aria-label={`${monthLabel(m.month)}: entrou ${fmt(m.receitas)}, saiu ${fmt(m.despesas)}, saldo ${fmt(m.saldo)}`}
                     className="flex min-w-0 flex-col items-center gap-1.5 rounded-lg px-0.5 pb-1 pt-2 hover:bg-[var(--surface-alt)]">
-                    <span className="flex h-32 items-end gap-0.5 sm:gap-1">
+                    <span className="chart-track flex h-32 items-end gap-0.5 sm:gap-1">
                       <span className="chart-bar w-2 bg-[var(--income)] sm:w-3"
                         style={{ height: `${Math.max(2, (m.receitas / maxBar) * 128)}px` }} />
                       <span className="chart-bar w-2 bg-[var(--expense)] sm:w-3"
@@ -221,7 +225,7 @@ export function YearReviewPage({ onPickMonth, publicUserId = null }: {
                     <span className="text-[11px] font-extrabold capitalize text-[var(--dim)]">
                       {MESES_CURTOS[mm - 1]}
                     </span>
-                    <span className={`num hidden text-[10px] min-[560px]:block ${m.saldo < 0 ? "text-[var(--expense)]" : "text-[var(--income)]"}`}>
+                    <span className={`num hidden whitespace-nowrap text-center text-[10px] min-[560px]:block ${m.saldo < 0 ? "text-[var(--expense)]" : "text-[var(--income)]"}`}>
                       {m.count === 0 ? "—" : fmtShort(m.saldo)}
                     </span>
                   </button>

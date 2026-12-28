@@ -41,10 +41,10 @@ function PeaksLine({ className = "" }: { className?: string }) {
     <svg viewBox="0 0 720 120" preserveAspectRatio="none" aria-hidden
       className={className} focusable="false">
       <polyline points="0,104 90,104 150,44 205,88 275,18 340,78 405,30 470,92 540,52 610,104 720,104"
-        fill="none" stroke="rgb(242 168 29 / 0.55)" strokeWidth="3"
+        fill="none" stroke="rgb(242 168 29 / 0.55)" strokeWidth="3" vectorEffect="non-scaling-stroke"
         strokeLinejoin="round" strokeLinecap="round" />
       <polyline points="0,114 110,114 180,66 240,102 320,42 390,96 460,56 530,106 620,76 720,114"
-        fill="none" stroke="rgb(143 184 232 / 0.35)" strokeWidth="2"
+        fill="none" stroke="rgb(143 184 232 / 0.35)" strokeWidth="2" vectorEffect="non-scaling-stroke"
         strokeLinejoin="round" strokeLinecap="round" />
     </svg>
   );
@@ -68,8 +68,8 @@ function ExamplePanel() {
         </div>
         <p className="eyebrow mt-5 text-sky-200/80">Saldo do mês</p>
         <p className="num mt-1 text-4xl font-black tracking-tight text-white">R$ 3.842,10</p>
-        <p className="mt-1 text-xs font-bold text-emerald-300">
-          ▲ 12% melhor que o mês passado
+        <p className="mt-1 flex items-center gap-1 text-xs font-bold text-emerald-300">
+          <TrendingUp size={13} aria-hidden /> 12% melhor que o mês passado
         </p>
         <div className="mt-5 flex h-24 items-end gap-2" role="presentation">
           {bars.map((h, i) => (

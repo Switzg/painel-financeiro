@@ -756,7 +756,7 @@ function PublicProfilesStrip({ profiles, selectedId, onSelect }: {
                   ? "border-[var(--accent)] bg-[var(--brand-soft)] shadow-[0_10px_24px_-14px_rgb(232_163_23/0.9)]"
                   : "border-[var(--border)] bg-[var(--surface)] hover:border-[var(--brand)]"}`}>
               <span className="flex items-center gap-3">
-                <span aria-hidden className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-[var(--brand)] text-sm font-black text-white">
+                <span aria-hidden className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-[var(--brand)] text-sm font-black text-[var(--on-brand)]">
                   {initials}
                 </span>
                 <span className="min-w-0">
@@ -2353,7 +2353,10 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
                     onChange={(e) => { setSearch(e.target.value); resetHistory(); }}
                     placeholder="Buscar por descrição ou categoria…" className="w-full bg-transparent py-2.5 text-sm outline-none" />
                   {search && (
-                    <button type="button" aria-label="Limpar busca" onClick={() => { setSearch(""); resetHistory(); }}><X size={16} /></button>
+                    <button type="button" aria-label="Limpar busca" onClick={() => { setSearch(""); resetHistory(); }}
+                      className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-[var(--surface-alt)] hover:text-[var(--text)]">
+                      <X size={16} aria-hidden />
+                    </button>
                   )}
                 </label>
 
@@ -3070,7 +3073,7 @@ function PatrimonyCard({ data }: { data: Dashboard }) {
               <span className="text-[10px] font-extrabold capitalize text-[var(--dim)]">
                 {(MESES_CURTOS[m - 1] ?? "").slice(0, 1)}
               </span>
-              <span className="num text-[10px] font-semibold text-[var(--dim)]">{fmtShort(e.totalCents)}</span>
+              <span className="num whitespace-nowrap text-center text-[10px] font-semibold text-[var(--dim)]">{fmtShort(e.totalCents)}</span>
             </div>
           );
         })}
@@ -3156,10 +3159,13 @@ function FinancialCalendar({ data, month, onEdit, onDelete, onToggle, onReschedu
         </h2>
         <ul className="ml-auto flex flex-wrap gap-x-3 gap-y-1 text-[11px] font-bold text-[var(--dim)]"
           aria-label="Legenda do calendário">
-          <li><span aria-hidden className="mr-1 text-[var(--income)]">●</span>entrou</li>
-          <li><span aria-hidden className="mr-1 text-[var(--expense)]">●</span>saiu</li>
-          <li><span aria-hidden className="mr-1 text-[var(--closing)]">●</span>fechamento</li>
-          <li><span aria-hidden className="mr-1 text-[var(--amber)]">●</span>vencimento</li>
+          {([["var(--income)", "entrou"], ["var(--expense)", "saiu"],
+             ["var(--closing)", "fechamento"], ["var(--amber)", "vencimento"]] as const).map(([color, label]) => (
+            <li key={label} className="inline-flex items-center gap-1.5">
+              <span aria-hidden className="h-2 w-2 shrink-0 rounded-full" style={{ background: color }} />
+              {label}
+            </li>
+          ))}
         </ul>
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -3213,6 +3219,7 @@ function FinancialCalendar({ data, month, onEdit, onDelete, onToggle, onReschedu
           const isSelected = day.date === selected;
           const labelParts = [
             dateLabel(day.date),
+            isToday ? "hoje" : "",
             day.incomeCents > 0 ? `entrou ${fmt(day.incomeCents)}` : "",
             day.expenseCents > 0 ? `saiu ${fmt(day.expenseCents)}` : "",
             ...events.map((e) => e.kind === "fechamento"
@@ -3246,8 +3253,14 @@ function FinancialCalendar({ data, month, onEdit, onDelete, onToggle, onReschedu
                   ? "border-[var(--brand)] bg-[var(--brand-soft)]"
                   : "border-[var(--border)] hover:border-[var(--brand)]"
               } ${isToday ? "outline outline-2 outline-[var(--amber)]" : ""}`}>
-              <span className={`num text-xs font-black ${isToday ? "text-[var(--amber)]" : ""}`}>
-                {dayNum}{isToday ? " · hoje" : ""}
+              <span className={`num flex items-center gap-1 text-xs font-black ${isToday ? "text-[var(--amber)]" : ""}`}>
+                {dayNum}
+                {isToday && (
+                  <>
+                    <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--amber)] sm:hidden" />
+                    <span className="hidden sm:inline">· hoje</span>
+                  </>
+                )}
               </span>
               <span className="mt-0.5 block space-y-0.5">
                 {day.incomeCents > 0 && (
@@ -3886,7 +3899,7 @@ function CardFormModal({ editing, onClose, onSaved }: {
           <input type="checkbox" checked={closingDayNextInvoice}
             onChange={(e) => setClosingDayNextInvoice(e.target.checked)}
             aria-label="Compras no dia do fechamento vão para a próxima fatura"
-            className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--brand)]" />
+            className="mt-0.5 h-4 w-4 shrink-0" />
           <span className="text-sm font-bold">
             Compras no dia do fechamento vão para a próxima fatura
             <span className="block text-[11px] font-semibold text-[var(--dim)]">
@@ -4148,7 +4161,7 @@ function TxList({ items, showDate = false, flat = false, onEdit, onDelete, onTog
                   <input type="checkbox" checked={selectedIds?.includes(tx.id) ?? false}
                     onChange={() => onSelect(tx.id)}
                     aria-label={`Selecionar ${tx.description || tx.categoryName}`}
-                    className="h-4 w-4 accent-[var(--accent)]" />
+                    className="h-4 w-4" />
                   selecionar
                 </label>
               )}
@@ -4484,7 +4497,7 @@ function EvolutionChart({ data, month, onPickMonth }: { data: Dashboard; month: 
                 <span className={`text-[11px] font-extrabold capitalize ${selected ? "text-[var(--text)]" : "text-[var(--dim)]"}`}>
                   {MESES_CURTOS[m - 1]}
                 </span>
-                <span className={`num text-[10px] ${e.saldo < 0 ? "text-[var(--expense)]" : "text-[var(--income)]"}`}>
+                <span className={`num whitespace-nowrap text-center text-[10px] ${e.saldo < 0 ? "text-[var(--expense)]" : "text-[var(--income)]"}`}>
                   {e.receitas === 0 && e.despesas === 0 ? "—" : fmtShort(e.saldo)}
                 </span>
               </button>
@@ -7909,8 +7922,8 @@ function StatsSection() {
 
           <h3 className="mt-5 text-sm font-black">Atividade dos últimos 14 dias</h3>
           <p className="text-xs font-semibold text-[var(--dim)]">
-            <span className="text-[var(--brand)]">■</span> logins ·{" "}
-            <span className="text-[var(--accent)]">■</span> lançamentos criados
+            <span aria-hidden className="mr-1 inline-block h-2.5 w-2.5 rounded-sm bg-[var(--brand)] align-[-1px]" />logins ·{" "}
+            <span aria-hidden className="mr-1 inline-block h-2.5 w-2.5 rounded-sm bg-[var(--accent)] align-[-1px]" />lançamentos criados
           </p>
           <div className="mt-2 flex h-28 items-end gap-1 sm:gap-1.5" role="img"
             aria-label="Gráfico de logins e lançamentos por dia nos últimos 14 dias">
@@ -8238,7 +8251,7 @@ function CommerceSections({ showNotice, sub }: { showNotice: (m: string) => void
   const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--brand)]";
   const labelCls = "block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]";
   const btnCls = "rounded-full bg-[var(--accent)] px-5 py-2.5 text-sm font-black text-[var(--on-accent)] disabled:opacity-60";
-  const ghostCls = "rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold hover:border-[var(--brand)] disabled:opacity-60";
+  const ghostCls = "inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold hover:border-[var(--brand)] disabled:opacity-60";
 
   return (
     <>
@@ -8298,7 +8311,7 @@ function CommerceSections({ showNotice, sub }: { showNotice: (m: string) => void
                     setPlanActive(pl.active);
                     setPlanSupport(pl.supportPriority); setPlanEntitlements({ ...emptyEntitlements(), ...pl.entitlements });
                   }}>
-                  <Pencil size={13} className="mr-1 inline" />Editar
+                  <Pencil size={13} aria-hidden />Editar
                 </button>
                 <button type="button" className={`${ghostCls} text-[var(--expense)]`}
                   disabled={deletePlan.isPending}
@@ -8731,7 +8744,7 @@ function TicketDetailView({ ticketId, isAdmin, showNotice, onClosed }: {
   const t = detail.data.ticket;
   const assignedToMe = t.assignedAdminId === user?.id;
   const lockedByOther = isAdmin && t.assignedAdminId !== null && !assignedToMe;
-  const ghostCls = "rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold hover:border-[var(--brand)] disabled:opacity-60";
+  const ghostCls = "inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold hover:border-[var(--brand)] disabled:opacity-60";
   const inputCls = "w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold outline-none focus:border-[var(--brand)]";
 
   return (
@@ -10738,7 +10751,7 @@ function NotificationsBell({ showNotice, onOpenTicket, onOpenNews, onOpenSplit, 
         aria-expanded={open} aria-controls={panelId}
         aria-label={unread > 0 ? `Notificações, ${unread} não lida${unread === 1 ? "" : "s"}` : "Notificações"}
         className="relative grid h-11 w-11 shrink-0 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--brand)]">
-        <Bell size={18} aria-hidden />
+        <Bell size={17} aria-hidden />
         {unread > 0 && (
           <span className="num absolute -right-1 -top-1 grid min-h-5 min-w-5 place-items-center rounded-full bg-[var(--expense)] px-1 text-[11px] font-black text-[var(--on-expense)]">
             {unread > 99 ? "99+" : unread}
@@ -10871,7 +10884,7 @@ function BannersStrip() {
     <>
       {image && (
         <SafeImage src={image} alt=""
-          className="absolute inset-0 h-full w-full object-cover" />
+          className="absolute inset-0 h-full w-full object-cover object-right-bottom" />
       )}
       {image ? (
         <span className="absolute inset-0 bg-gradient-to-r from-[#0e2a47]/95 via-[#0e2a47]/60 via-40% to-transparent to-75%" aria-hidden />
@@ -10977,7 +10990,7 @@ function NewsModal({ initialId, onClose }: {
           {readItem && (
             <article>
               <SafeImage src={readItem.imageUrl} alt=""
-                className="mb-4 max-h-64 w-full rounded-3xl object-cover" />
+                className="mb-4 max-h-64 w-full rounded-3xl object-cover object-center" />
               <p className="flex flex-wrap items-center gap-1.5">
                 {readItem.featured && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-[var(--amber-soft)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--warn)]">
@@ -11020,7 +11033,7 @@ function NewsModal({ initialId, onClose }: {
                 <button type="button" onClick={() => setSelected(n.id)}
                   className="flex w-full items-start gap-3 rounded-2xl border border-[var(--border)] px-4 py-3 text-left hover:border-[var(--brand)]">
                   <SafeImage src={n.imageUrl} alt=""
-                    className="h-14 w-14 shrink-0 rounded-2xl object-cover"
+                    className="h-14 w-14 shrink-0 rounded-2xl object-cover object-center"
                     fallback={(
                       <span className="grid h-14 w-14 shrink-0 place-items-center rounded-2xl bg-[var(--brand-soft)] text-[var(--brand)]">
                         <Newspaper size={22} aria-hidden />
@@ -12020,7 +12033,7 @@ function ImagePickerModal({ purpose, onClose, onPick }: {
               aria-label={`Usar imagem ${img.name}`}
               className="group block w-full overflow-hidden rounded-2xl border border-[var(--border)] text-left transition-colors hover:border-[var(--brand)]">
               <SafeImage src={img.url} alt=""
-                className="h-24 w-full object-cover"
+                className="h-24 w-full bg-[var(--surface-alt)] object-contain object-center"
                 fallback={(
                   <span className="grid h-24 w-full place-items-center bg-[var(--brand-soft)] text-[var(--brand)]">
                     <ImageIcon size={20} aria-hidden />
@@ -12174,7 +12187,7 @@ function AdminImageLibrarySection({ showNotice }: { showNotice: (m: string) => v
             className="grid h-20 w-32 shrink-0 place-items-center overflow-hidden rounded-2xl border border-dashed border-[var(--border)] bg-[var(--bg)] text-[var(--dim)] transition-colors hover:border-[var(--brand)] hover:text-[var(--brand)]"
             aria-label="Escolher imagem do aparelho">
             {uploadPreview
-              ? <img src={uploadPreview} alt="Prévia da imagem escolhida" className="h-full w-full object-cover" />
+              ? <img src={uploadPreview} alt="Prévia da imagem escolhida" className="h-full w-full bg-[var(--surface-alt)] object-contain object-center" />
               : <span className="flex flex-col items-center gap-1 text-xs font-extrabold">
                   <Upload size={18} aria-hidden /> Escolher
                 </span>}
@@ -12253,7 +12266,7 @@ function AdminImageLibrarySection({ showNotice }: { showNotice: (m: string) => v
             <li key={img.id}
               className="min-w-0 overflow-hidden rounded-2xl border border-[var(--border)]">
               <SafeImage src={img.url} alt=""
-                className="h-32 w-full object-cover"
+                className="h-32 w-full bg-[var(--surface-alt)] object-contain object-center"
                 fallback={(
                   <span className="grid h-32 w-full place-items-center bg-[var(--brand-soft)] text-[var(--brand)]">
                     <ImageIcon size={22} aria-hidden />
@@ -12520,7 +12533,7 @@ function AdminNewsSection({ showNotice, createRequest, onConsumeCreate }: { show
                     Pré-visualização · atualização em tempo real
                   </p>
                   <SafeImage src={imageUrl} alt="Prévia da imagem do aviso"
-                    className="mb-3 max-h-48 w-full rounded-2xl object-cover" />
+                    className="mb-3 max-h-48 w-full rounded-2xl object-cover object-center" />
                   {category.trim() && (
                     <span className="rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--brand)]">
                       {category.trim()}
@@ -12585,7 +12598,7 @@ function AdminNewsSection({ showNotice, createRequest, onConsumeCreate }: { show
         {(list.data?.news ?? []).map((n) => (
           <li key={n.id} className="flex flex-wrap items-center gap-x-6 gap-y-3 py-4 sm:gap-x-8">
             <SafeImage src={n.imageUrl} alt=""
-              className="h-12 w-20 shrink-0 rounded-xl object-cover"
+              className="h-12 w-20 shrink-0 rounded-xl bg-[var(--surface-alt)] object-contain object-center"
               fallback={(
                 <span className="grid h-12 w-20 shrink-0 place-items-center rounded-xl bg-[var(--brand-soft)] text-[var(--brand)]">
                   <Newspaper size={18} aria-hidden />
@@ -12787,7 +12800,7 @@ function AdminBannersSection({ showNotice, createRequest, onConsumeCreate }: { s
           </div>
           {safeImageUrl(imageUrl) ? (
             <SafeImage src={imageUrl} alt="Prévia da imagem do banner"
-              className="mt-3 max-h-40 w-full rounded-2xl object-cover"
+              className="mt-3 h-28 w-full rounded-2xl object-cover object-right-bottom sm:h-32"
               fallback={(
                 <p className="mt-3 text-xs font-bold text-[var(--expense)]">
                   Não foi possível carregar esta imagem. Confira se o link é direto
@@ -12818,7 +12831,7 @@ function AdminBannersSection({ showNotice, createRequest, onConsumeCreate }: { s
           .map((b) => (
           <li key={b.id} className="flex flex-wrap items-center gap-x-6 gap-y-3 py-4 sm:gap-x-8">
             <SafeImage src={b.imageUrl} alt=""
-              className="h-12 w-20 shrink-0 rounded-xl object-cover"
+              className="h-12 w-20 shrink-0 rounded-xl bg-[var(--surface-alt)] object-contain object-center"
               fallback={(
                 <span className="grid h-12 w-20 shrink-0 place-items-center rounded-xl bg-[var(--brand-soft)] text-[var(--brand)]">
                   <ImageIcon size={18} aria-hidden />
