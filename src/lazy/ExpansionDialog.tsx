@@ -26,9 +26,9 @@ import {
 
 const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold text-[var(--text)] outline-none focus:border-[var(--brand)]";
 const labelCls = "block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]";
-const btnPrimary = "inline-flex min-h-11 items-center justify-center gap-1.5 rounded-full bg-[var(--accent)] px-5 py-2.5 text-sm font-black text-[var(--on-accent)] disabled:opacity-60";
-const btnGhost = "inline-flex min-h-11 items-center justify-center gap-1.5 rounded-full border border-[var(--border)] px-4 py-2.5 text-sm font-extrabold text-[var(--text)] hover:border-[var(--brand)] disabled:opacity-60";
-const btnSmall = "inline-flex min-h-9 items-center justify-center gap-1 rounded-full border border-[var(--border)] px-3 py-1.5 text-xs font-extrabold hover:border-[var(--brand)] disabled:opacity-60";
+const btnPrimary = "inline-flex min-h-11 items-center justify-center gap-1.5 rounded-full bg-[var(--accent)] px-5 py-2.5 text-sm font-black text-[var(--on-accent)] disabled:opacity-60 max-sm:grow";
+const btnGhost = "inline-flex min-h-11 items-center justify-center gap-1.5 rounded-full border border-[var(--border)] px-4 py-2.5 text-sm font-extrabold text-[var(--text)] hover:border-[var(--brand)] disabled:opacity-60 max-sm:grow";
+const btnSmall = "inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-full border border-[var(--border)] px-3 py-1.5 text-xs font-extrabold hover:border-[var(--brand)] disabled:opacity-60 lg:min-h-9 lg:min-w-0";
 const cardCls = "rounded-2xl border border-[var(--border)] p-4";
 
 type Tab = "inicio" | "diaadia" | "habitos" | "patrimonio" | "trabalho" | "humor";
@@ -326,7 +326,7 @@ function Section({ title, hint, children, action }: {
   return (
     <section className="space-y-3">
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1 basis-56">
           <h3 className="text-base font-black tracking-tight">{title}</h3>
           {hint && <p className="mt-1 text-sm font-semibold text-[var(--dim)]">{hint}</p>}
         </div>
@@ -343,7 +343,7 @@ function Stat({ label, value, hint }: {
   return (
     <div className="rounded-2xl border border-[var(--border)] p-3">
       <p className="text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">{label}</p>
-      <p className="num mt-1 text-lg font-black">{value}</p>
+      <p className="num mt-1 break-words text-lg font-black">{value}</p>
       {hint && <p className="mt-0.5 text-xs font-semibold text-[var(--dim)]">{hint}</p>}
     </div>
   );
@@ -358,13 +358,13 @@ function Bars({ rows, format }: {
     <div className="space-y-1.5" role="img"
       aria-label={rows.map((r) => `${r.label}: ${format(r.value)}`).join("; ")}>
       {rows.map((row) => (
-        <div key={row.label} className="grid grid-cols-[7rem_1fr_auto] items-center gap-2 text-xs font-bold">
+        <div key={row.label} className="grid grid-cols-[5.5rem_minmax(0,1fr)_auto] items-center gap-2 text-xs font-bold sm:grid-cols-[7rem_minmax(0,1fr)_auto]">
           <span className="truncate">{row.label}</span>
           <span className="h-3 overflow-hidden rounded-full bg-[var(--surface-alt)]">
             <span className="block h-full rounded-full bg-[var(--brand)]"
               style={{ width: `${Math.max(2, Math.abs(row.value) / max * 100)}%` }} />
           </span>
-          <span className="num">{format(row.value)}</span>
+          <span className="num shrink-0 text-right">{format(row.value)}</span>
         </div>
       ))}
     </div>
@@ -637,8 +637,8 @@ export function ExpansionDialog({ token, onClose, showNotice, onOpenPlans }: {
         {rows.map((record) => (
           <li key={record.id} className={cardCls}>
             <div className="flex flex-wrap items-start justify-between gap-2">
-              <div className="min-w-0">
-                <p className="font-black">{record.title}</p>
+              <div className="min-w-0 flex-1 basis-48">
+                <p className="break-words font-black">{record.title}</p>
                 <p className="mt-0.5 text-sm font-semibold text-[var(--dim)]">
                   {recordSummary(record)} · {record.status}
                 </p>
@@ -800,11 +800,11 @@ export function ExpansionDialog({ token, onClose, showNotice, onOpenPlans }: {
     <Modal title="Expansão Meryw" onClose={onClose} widthClass="sm:max-w-5xl">
       <div className="space-y-5">
         <nav aria-label="Seções da Expansão Meryw"
-          className="flex gap-2 overflow-x-auto pb-1">
+          className="flex flex-wrap gap-2 pb-1 sm:flex-nowrap sm:overflow-x-auto">
           {TABS.map(({ id, label, Icon }) => (
             <button key={id} type="button" onClick={() => setTab(id)}
               aria-pressed={tab === id}
-              className={`inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-full px-3.5 py-2 text-[13px] font-extrabold ${
+              className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full px-3.5 py-2 text-[13px] font-extrabold lg:min-h-10 ${
                 tab === id
                   ? "bg-[var(--brand)] text-white"
                   : "border border-[var(--border)] hover:border-[var(--brand)]"}`}>
@@ -1012,7 +1012,7 @@ export function ExpansionDialog({ token, onClose, showNotice, onOpenPlans }: {
 
             <Section title="Juros compostos visual"
               hint="Veja a curva ano a ano: o que você colocou e o que o rendimento fez.">
-              <div className="grid gap-3 sm:grid-cols-4">
+              <div className="grid gap-3 min-[420px]:grid-cols-2 sm:grid-cols-4">
                 {([
                   ["initial", "Começo com (R$)"],
                   ["monthly", "Guardo por mês (R$)"],
@@ -1029,7 +1029,7 @@ export function ExpansionDialog({ token, onClose, showNotice, onOpenPlans }: {
               </div>
               {compoundResult && (
                 <>
-                  <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="grid gap-3 min-[420px]:grid-cols-2 sm:grid-cols-3">
                     <Stat label="No fim" value={fmt(compoundResult.finalCents)} />
                     <Stat label="Você colocou" value={fmt(compoundResult.contributedCents)} />
                     <Stat label="Rendimento" value={fmt(compoundResult.gainCents)} />
@@ -1044,7 +1044,7 @@ export function ExpansionDialog({ token, onClose, showNotice, onOpenPlans }: {
 
             <Section title="Financiamento SAC x Price"
               hint="SAC começa com parcela maior e cai; Price mantém a parcela. Compare o total de juros.">
-              <div className="grid gap-3 sm:grid-cols-3">
+              <div className="grid gap-3 min-[420px]:grid-cols-2 sm:grid-cols-3">
                 {([
                   ["principal", "Valor financiado (R$)"],
                   ["rate", "Taxa ao ano (%)"],
@@ -1116,7 +1116,7 @@ export function ExpansionDialog({ token, onClose, showNotice, onOpenPlans }: {
               hint="Saldo, valor estimado e alerta antes de vencer (90 dias)."
               action={addButton("miles", "Adicionar programa")}>
               {data.miles.length > 0 && (
-                <div className="grid gap-3 sm:grid-cols-3">
+                <div className="grid gap-3 min-[420px]:grid-cols-2 sm:grid-cols-3">
                   <Stat label="Programas" value={String(data.miles.length)} />
                   <Stat label="Valor estimado"
                     value={fmt(data.miles.reduce((s, m) =>
@@ -1229,12 +1229,12 @@ export function ExpansionDialog({ token, onClose, showNotice, onOpenPlans }: {
             <Section title="Carro: combustível, custo por km e manutenção"
               hint="Consumo calculado entre tanques cheios; custo por km pelo total abastecido no período."
               action={(
-                <span className="flex flex-wrap gap-2">
+                <span className="flex flex-wrap gap-2 max-sm:w-full">
                   {addButton("fuel", "Abasteci")}
                   {addButton("maintenance", "Nova manutenção")}
                 </span>
               )}>
-              <div className="grid gap-3 sm:grid-cols-4">
+              <div className="grid gap-3 min-[420px]:grid-cols-2 sm:grid-cols-4">
                 <Stat label="Consumo"
                   value={data.car.consumptionKmPerLiter
                     ? `${data.car.consumptionKmPerLiter.toFixed(1).replace(".", ",")} km/L`
@@ -1275,7 +1275,7 @@ export function ExpansionDialog({ token, onClose, showNotice, onOpenPlans }: {
               hint={`Total mensal ${fmt(data.house.monthlyCents)} (${fmt(data.house.annualCents)}/ano), dividido entre quem mora junto.`}
               action={addButton("house_bill", "Nova conta")}>
               {data.house.people.length > 0 && (
-                <div className="grid gap-3 sm:grid-cols-3">
+                <div className="grid gap-3 min-[420px]:grid-cols-2 sm:grid-cols-3">
                   {data.house.people.map((personRow) => (
                     <Stat key={personRow.name} label={personRow.name}
                       value={`${fmt(personRow.amountCents)}/mês`} />
@@ -1400,7 +1400,7 @@ export function ExpansionDialog({ token, onClose, showNotice, onOpenPlans }: {
             <Section title="Arredondamento automático e cofre"
               hint="Cada compra do mês arredondada para cima: o troco vira economia no cofre. Aplicar só registra — não move dinheiro de verdade."
               action={(
-                <span className="flex flex-wrap gap-2">
+                <span className="flex flex-wrap gap-2 max-sm:w-full">
                   {addButton("roundup_setting", "Configurar")}
                   <button type="button" className={btnPrimary}
                     disabled={act.isPending
@@ -1413,7 +1413,7 @@ export function ExpansionDialog({ token, onClose, showNotice, onOpenPlans }: {
                   </button>
                 </span>
               )}>
-              <div className="grid gap-3 sm:grid-cols-3">
+              <div className="grid gap-3 min-[420px]:grid-cols-2 sm:grid-cols-3">
                 <Stat label="Troco deste mês"
                   value={fmt(data.habits.roundup.potentialCents)}
                   hint={`arredondando para ${fmt(data.habits.roundup.stepCents)}`} />
@@ -1474,7 +1474,7 @@ export function ExpansionDialog({ token, onClose, showNotice, onOpenPlans }: {
                   <Target size={15} /> Tirar foto de hoje
                 </button>
               )}>
-              <div className="grid gap-3 sm:grid-cols-4">
+              <div className="grid gap-3 min-[420px]:grid-cols-2 sm:grid-cols-4">
                 <Stat label="Saldo do painel" value={fmt(data.balanceCents)} />
                 <Stat label="Caixinhas (informado)" value={fmt(data.caixinhasCents)} />
                 <Stat label="Carteira manual" value={fmt(data.wallet.walletCents)} />
@@ -1516,7 +1516,7 @@ export function ExpansionDialog({ token, onClose, showNotice, onOpenPlans }: {
                     ? `${data.wealth.basket.length} produto(s) comparados`
                     : "anote o mesmo produto duas vezes"} />
                 <div className={cardCls}>
-                  <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="grid gap-3 min-[420px]:grid-cols-2 sm:grid-cols-3">
                     {([
                       ["amount", "Valor hoje (R$)"],
                       ["inflation", "Inflação ao ano (%)"],
@@ -1545,8 +1545,8 @@ export function ExpansionDialog({ token, onClose, showNotice, onOpenPlans }: {
                 <ul className="space-y-1 text-sm font-semibold">
                   {data.wealth.basket.map((item) => (
                     <li key={item.title} className="flex justify-between gap-2">
-                      <span>{item.title}</span>
-                      <span className="num font-black">
+                      <span className="min-w-0">{item.title}</span>
+                      <span className="num shrink-0 font-black">
                         {item.changePercent >= 0 ? "+" : ""}
                         {item.changePercent.toFixed(1).replace(".", ",")}%
                       </span>
@@ -1573,7 +1573,7 @@ export function ExpansionDialog({ token, onClose, showNotice, onOpenPlans }: {
                 </label>
               </div>
               {passiveResult && (
-                <div className="grid gap-3 sm:grid-cols-3">
+                <div className="grid gap-3 min-[420px]:grid-cols-2 sm:grid-cols-3">
                   <Stat label="Capital necessário"
                     value={fmt(passiveResult.requiredCapitalCents)} />
                   <Stat label="Você já tem (caixinhas + carteira)"
@@ -1589,7 +1589,7 @@ export function ExpansionDialog({ token, onClose, showNotice, onOpenPlans }: {
             <Section title="Carteira de investimentos manual"
               hint="Cadastre onde está cada investimento. Rentabilidade, alocação ideal x atual e rebalanceamento saem daqui."
               action={addButton("wallet_asset", "Adicionar investimento")}>
-              <div className="grid gap-3 sm:grid-cols-4">
+              <div className="grid gap-3 min-[420px]:grid-cols-2 sm:grid-cols-4">
                 <Stat label="Carteira" value={fmt(data.wallet.walletCents)} />
                 <Stat label="Investido" value={fmt(data.wallet.investedCents)} />
                 <Stat label="Ganho"
@@ -1604,7 +1604,7 @@ export function ExpansionDialog({ token, onClose, showNotice, onOpenPlans }: {
                   O rendimento estimado de cada uma fica na tela de Caixinhas.
                 </p>
               )}
-              <label className={`${labelCls} max-w-xs`}>
+              <label className={`${labelCls} sm:max-w-xs`}>
                 Aporte novo para rebalancear (R$, opcional)
                 <input className={inputCls} inputMode="decimal"
                   value={walletContribution}
@@ -1654,7 +1654,7 @@ export function ExpansionDialog({ token, onClose, showNotice, onOpenPlans }: {
             <Section title="Dividendos e proventos"
               hint="Agenda do que vai pingar e quanto já pingou no ano."
               action={addButton("dividend", "Novo provento")}>
-              <div className="grid gap-3 sm:grid-cols-3">
+              <div className="grid gap-3 min-[420px]:grid-cols-2 sm:grid-cols-3">
                 <Stat label="Recebido no ano"
                   value={fmt(data.wallet.dividends.receivedYearCents)}
                   hint={`${data.wallet.dividends.yieldOnWalletPercent.toFixed(2).replace(".", ",")}% da carteira`} />
@@ -1694,12 +1694,12 @@ export function ExpansionDialog({ token, onClose, showNotice, onOpenPlans }: {
             <Section title={`Imposto de renda ${data.taxMei.year}: organizador`}
               hint="Documentos e deduções guardados durante o ano para não caçar papel na declaração. Estimativa de organização — confira as regras oficiais do ano."
               action={(
-                <span className="flex flex-wrap gap-2">
+                <span className="flex flex-wrap gap-2 max-sm:w-full">
                   {addButton("ir_doc", "Documento/informe")}
                   {addButton("ir_deduction", "Dedução")}
                 </span>
               )}>
-              <div className="grid gap-3 sm:grid-cols-4">
+              <div className="grid gap-3 min-[420px]:grid-cols-2 sm:grid-cols-4">
                 <Stat label="Receitas pagas no ano"
                   value={fmt(data.taxMei.incomeYearCents)} />
                 <Stat label="Documentos guardados"
@@ -1725,7 +1725,7 @@ export function ExpansionDialog({ token, onClose, showNotice, onOpenPlans }: {
 
             <Section title="IR: simplificado x completo"
               hint="Comparação com parâmetros editáveis: desconto simplificado (percentual e teto) contra suas deduções anotadas, com alíquota efetiva estimada. Não é apuração oficial.">
-              <div className="grid gap-3 sm:grid-cols-4">
+              <div className="grid gap-3 min-[420px]:grid-cols-2 sm:grid-cols-4">
                 <label className={labelCls}>Renda tributável no ano (R$)
                   <input className={inputCls} inputMode="decimal"
                     placeholder={centsToInput(data.taxMei.incomeYearCents)}
@@ -1753,7 +1753,7 @@ export function ExpansionDialog({ token, onClose, showNotice, onOpenPlans }: {
                 </label>
               </div>
               {irResult && (
-                <div className="grid gap-3 sm:grid-cols-3">
+                <div className="grid gap-3 min-[420px]:grid-cols-2 sm:grid-cols-3">
                   <Stat label="Simplificado"
                     value={fmt(irResult.simplifiedTaxCents)}
                     hint={`base ${fmt(irResult.simplifiedBaseCents)} · desconto ${fmt(irResult.simplifiedDiscountCents)}`} />
@@ -1771,12 +1771,12 @@ export function ExpansionDialog({ token, onClose, showNotice, onOpenPlans }: {
             <Section title="MEI: DAS, limite e faturamento"
               hint="Limite e DAS são editáveis por você — confira os valores oficiais vigentes. Faturamento soma os registros MEI e recebíveis recebidos."
               action={(
-                <span className="flex flex-wrap gap-2">
+                <span className="flex flex-wrap gap-2 max-sm:w-full">
                   {addButton("mei_profile", "Configurar MEI")}
                   {addButton("mei_revenue", "Faturamento")}
                 </span>
               )}>
-              <div className="grid gap-3 sm:grid-cols-4">
+              <div className="grid gap-3 min-[420px]:grid-cols-2 sm:grid-cols-4">
                 <Stat label="Faturado no ano" value={fmt(data.taxMei.mei.revenueCents)}
                   hint={data.taxMei.mei.activity || undefined} />
                 <Stat label="Limite informado"
@@ -1806,12 +1806,12 @@ export function ExpansionDialog({ token, onClose, showNotice, onOpenPlans }: {
             <Section title="Clientes e recebíveis"
               hint="Quem te deve, quanto e desde quando — com recibo simples em um toque."
               action={(
-                <span className="flex flex-wrap gap-2">
+                <span className="flex flex-wrap gap-2 max-sm:w-full">
                   {addButton("client", "Novo cliente")}
                   {addButton("receivable", "Novo recebível")}
                 </span>
               )}>
-              <div className="grid gap-3 sm:grid-cols-4">
+              <div className="grid gap-3 min-[420px]:grid-cols-2 sm:grid-cols-4">
                 <Stat label="Clientes ativos"
                   value={String(data.taxMei.clients.active)} />
                 <Stat label="A receber"
@@ -1898,12 +1898,12 @@ export function ExpansionDialog({ token, onClose, showNotice, onOpenPlans }: {
             <Section title="Humor x gasto"
               hint="Anote como você estava quando gastou. Com o tempo, o padrão aparece: média por humor, impulso e hora."
               action={(
-                <span className="flex flex-wrap gap-2">
+                <span className="flex flex-wrap gap-2 max-sm:w-full">
                   {addButton("mood_entry", "Anotar gasto")}
                   {addButton("mood_budget", "Teto por humor")}
                 </span>
               )}>
-              <div className="grid gap-3 sm:grid-cols-3">
+              <div className="grid gap-3 min-[420px]:grid-cols-2 sm:grid-cols-3">
                 {data.mood.rows.filter((row) => row.count > 0
                   || row.budgetCents > 0).map((row) => (
                   <div key={row.mood} className={cardCls}>
@@ -1983,7 +1983,7 @@ export function ExpansionDialog({ token, onClose, showNotice, onOpenPlans }: {
               </div>
               {retrospective && (
                 <>
-                  <div className="grid gap-3 sm:grid-cols-4">
+                  <div className="grid gap-3 min-[420px]:grid-cols-2 sm:grid-cols-4">
                     <Stat label="Entrou" value={fmt(retrospective.incomeCents)} />
                     <Stat label="Saiu" value={fmt(retrospective.expenseCents)} />
                     <Stat label="Resultado" value={fmt(retrospective.netCents)}
@@ -2003,8 +2003,8 @@ export function ExpansionDialog({ token, onClose, showNotice, onOpenPlans }: {
                       <ul className="mt-2 space-y-1 text-sm font-semibold">
                         {retrospective.topCategories.map((row) => (
                           <li key={row.name} className="flex justify-between gap-2">
-                            <span>{row.name}</span>
-                            <span className="num font-black">{fmt(row.amountCents)}</span>
+                            <span className="min-w-0">{row.name}</span>
+                            <span className="num shrink-0 font-black">{fmt(row.amountCents)}</span>
                           </li>
                         ))}
                       </ul>

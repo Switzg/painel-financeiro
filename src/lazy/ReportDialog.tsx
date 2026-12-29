@@ -67,7 +67,8 @@ export function ReportDialog({ month, publicUserId, onClose }: {
     <div className="print-block">
       <h4>{title}</h4>
       {rows.length === 0 ? <p className="print-dim">Sem lançamentos no período.</p> : (
-        <table>
+        <div className="overflow-x-auto overscroll-x-contain print:overflow-visible">
+        <table className="min-w-[20rem] print:min-w-0">
           <thead><tr><th>Categoria</th><th>Lançamentos</th><th className="print-right">Total</th></tr></thead>
           <tbody>
             {rows.map((r) => (
@@ -78,6 +79,7 @@ export function ReportDialog({ month, publicUserId, onClose }: {
             ))}
           </tbody>
         </table>
+        </div>
       )}
     </div>
   );
@@ -90,7 +92,7 @@ export function ReportDialog({ month, publicUserId, onClose }: {
           Na impressão, escolha "Salvar como PDF" para guardar o arquivo.
         </p>
         <p className="mt-4 text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">Período</p>
-        <div className="mt-1.5 flex gap-2">
+        <div className="mt-1.5 flex flex-col gap-2 min-[420px]:flex-row">
           <button type="button" aria-pressed={period === "mes"} onClick={() => setPeriod("mes")} className={optionCls(period === "mes")}>
             <span className="font-black">{monthLabel(month)}</span>
             <span className="block text-xs text-[var(--dim)]">Só o mês aberto no painel</span>
@@ -137,7 +139,8 @@ export function ReportDialog({ month, publicUserId, onClose }: {
             {period === "ano" && review.data && (
               <div className="print-block">
                 <h4>Mês a mês</h4>
-                <table>
+                <div className="overflow-x-auto overscroll-x-contain print:overflow-visible">
+                <table className="min-w-[26rem] print:min-w-0">
                   <thead>
                     <tr><th>Mês</th><th className="print-right">Entrou</th>
                       <th className="print-right">Saiu</th><th className="print-right">Saldo</th></tr>
@@ -153,6 +156,7 @@ export function ReportDialog({ month, publicUserId, onClose }: {
                     ))}
                   </tbody>
                 </table>
+                </div>
               </div>
             )}
             {table("Despesas por categoria", expenseCats)}
@@ -162,7 +166,8 @@ export function ReportDialog({ month, publicUserId, onClose }: {
               {caixinhas.data.caixinhas.length === 0
                 ? <p className="print-dim">Nenhuma caixinha cadastrada.</p>
                 : (
-                  <table>
+                  <div className="overflow-x-auto overscroll-x-contain print:overflow-visible">
+                  <table className="min-w-[26rem] print:min-w-0">
                     <thead>
                       <tr><th>Caixinha</th><th>Tipo</th>
                         <th className="print-right">Bruto estimado</th>
@@ -185,6 +190,7 @@ export function ReportDialog({ month, publicUserId, onClose }: {
                       </tr>
                     </tbody>
                   </table>
+                  </div>
                 )}
               {caixinhas.data.caixinhas.some((c) => !c.grossKnown) && (
                 <p className="print-dim">— = caixinha só com o líquido informado (sem bruto); o total bruto soma só as que têm bruto.</p>
@@ -195,7 +201,8 @@ export function ReportDialog({ month, publicUserId, onClose }: {
               {dash.data.cardInvoices.length === 0
                 ? <p className="print-dim">Nenhum cartão cadastrado.</p>
                 : (
-                  <table>
+                  <div className="overflow-x-auto overscroll-x-contain print:overflow-visible">
+                  <table className="min-w-[26rem] print:min-w-0">
                     <thead>
                       <tr><th>Cartão</th><th>Fecha</th><th>Vence</th>
                         <th className="print-right">A pagar (aprox.)</th></tr>
@@ -211,6 +218,7 @@ export function ReportDialog({ month, publicUserId, onClose }: {
                       ))}
                     </tbody>
                   </table>
+                  </div>
                 )}
             </div>
             <footer>

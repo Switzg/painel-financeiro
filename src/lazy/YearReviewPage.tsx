@@ -27,9 +27,9 @@ export function YearReviewPage({ onPickMonth, publicUserId = null }: {
   const data: YearReviewOut | undefined = query.data;
   const maxBar = Math.max(1, ...(data?.months.flatMap((m) => [m.receitas, m.despesas]) ?? [1]));
   const stat = (label: string, cents: number, cls = "") => (
-    <div className="min-w-0 rounded-2xl bg-[var(--surface-alt)] px-4 py-3">
+    <div className="min-w-0 rounded-2xl bg-[var(--surface-alt)] px-3 py-3 sm:px-4">
       <p className="text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">{label}</p>
-      <p className={`num mt-0.5 break-words text-xl font-semibold sm:text-2xl ${cls}`}>{fmt(cents)}</p>
+      <p className={`num mt-0.5 break-words text-lg font-semibold min-[420px]:text-xl sm:text-2xl ${cls}`}>{fmt(cents)}</p>
     </div>
   );
   const ranking = (
@@ -48,8 +48,8 @@ export function YearReviewPage({ onPickMonth, publicUserId = null }: {
               <span className="flex items-baseline gap-2 text-sm">
                 <span className="h-2.5 w-2.5 shrink-0 translate-y-px rounded-full" style={{ background: c.color }} aria-hidden />
                 <span className="min-w-0 flex-1 truncate font-bold">{c.name}</span>
-                <span className="num text-xs text-[var(--dim)]">{c.sharePct}% · {c.count}x</span>
-                <span className={`num font-semibold ${cls}`}>{fmt(c.totalCents)}</span>
+                <span className="num shrink-0 text-xs text-[var(--dim)]">{c.sharePct}% · {c.count}x</span>
+                <span className={`num shrink-0 font-semibold ${cls}`}>{fmt(c.totalCents)}</span>
               </span>
               <span className="ml-[18px] mt-1 block h-1.5 overflow-hidden rounded-full bg-[var(--surface-alt)]">
                 <span className="block h-full rounded-full"
@@ -190,8 +190,8 @@ export function YearReviewPage({ onPickMonth, publicUserId = null }: {
               </h3>
               {data.biggestExpense ? (
                 <p className="mt-3 text-sm">
-                  <span className="font-extrabold">{data.biggestExpense.description}</span>
-                  <span className="num block text-2xl font-semibold text-[var(--expense)]">
+                  <span className="break-words font-extrabold">{data.biggestExpense.description}</span>
+                  <span className="num block break-words text-2xl font-semibold text-[var(--expense)]">
                     {fmt(data.biggestExpense.amountCents)}
                   </span>
                   <span className="text-xs font-semibold text-[var(--dim)]">

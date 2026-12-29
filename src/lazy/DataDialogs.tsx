@@ -142,7 +142,7 @@ export function ExportDialog({ month, onClose, showNotice }: {
       </p>
 
       <p className="mt-4 text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">Período</p>
-      <div className="mt-1.5 flex gap-2">
+      <div className="mt-1.5 flex flex-col gap-2 min-[420px]:flex-row">
         <button type="button" aria-pressed={period === "mes"} onClick={() => setPeriod("mes")} className={optionCls(period === "mes")}>
           <span className="font-black">{monthLabel(month)}</span>
           <span className="block text-xs text-[var(--dim)]">Só o mês aberto no painel</span>
@@ -154,7 +154,7 @@ export function ExportDialog({ month, onClose, showNotice }: {
       </div>
 
       <p className="mt-4 text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">Formato</p>
-      <div className="mt-1.5 flex gap-2">
+      <div className="mt-1.5 flex flex-col gap-2 min-[420px]:flex-row">
         <button type="button" aria-pressed={format === "excel"} onClick={() => setFormat("excel")} className={optionCls(format === "excel")}>
           <span className="font-black">Excel (.xls)</span>
           <span className="block text-xs text-[var(--dim)]">Formatada, com totais e saldo</span>
@@ -468,7 +468,7 @@ export function StatementImportDialog({ categories, onClose, onImported }: {
       return { ...prev, [index]: { ...current, ...patch } };
     });
 
-  const inputCls = "min-h-10 min-w-0 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-xs font-bold outline-none focus:border-[var(--brand)]";
+  const inputCls = "min-h-11 min-w-0 rounded-lg lg:min-h-10 border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-xs font-bold outline-none focus:border-[var(--brand)]";
 
   return (
     <Modal title="Importar fatura/extrato (CSV)" onClose={onClose} wide>
@@ -580,7 +580,7 @@ export function StatementImportDialog({ categories, onClose, onImported }: {
                             <Dropdown ariaLabel={`Categoria de ${row.description || "lançamento"}`}
                               value={draft?.category ?? row.category}
                               onChange={(v) => setDraft(row.index, { category: v })}
-                              wrapperClassName="max-w-full flex-1"
+                              wrapperClassName="min-w-0 max-w-full flex-1 basis-40"
                               className={`${inputCls} w-full`}
                               options={[
                                 ...(!catsOfType.some((c) => c.name === (draft?.category ?? row.category))
@@ -593,7 +593,7 @@ export function StatementImportDialog({ categories, onClose, onImported }: {
                               onChange={(v) => setDraft(row.index, {
                                 paymentMethod: v as PaymentMethod | "",
                               })}
-                              wrapperClassName="max-w-full flex-1"
+                              wrapperClassName="min-w-0 max-w-full flex-1 basis-40"
                               className={`${inputCls} w-full`}
                               options={[{ value: "", label: "Sem forma informada" },
                                 ...PAYMENT_METHODS.map((m) => ({ value: m, label: m }))]} />
@@ -602,7 +602,7 @@ export function StatementImportDialog({ categories, onClose, onImported }: {
                                 value={draft?.cardLabel ?? ""}
                                 onChange={(e) => setDraft(row.index, { cardLabel: e.target.value })}
                                 placeholder="Qual cartão/banco?"
-                                className={`${inputCls} max-w-full flex-1`} />
+                                className={`${inputCls} max-w-full flex-1 basis-40`} />
                             )}
                           </div>
                         </>
@@ -733,7 +733,7 @@ export function BulkDeleteDialog({ categories, onClose, onDone }: {
         o que você quer manter. Os excluídos vão para a lixeira por 30 dias (Organização avançada → Lixeira) e só alcançam os seus lançamentos.
       </p>
 
-      <div className="mt-4 grid grid-cols-2 gap-3">
+      <div className="mt-4 grid grid-cols-1 gap-3 min-[480px]:grid-cols-2">
         <label className={labelCls}>
           Categoria
           <Dropdown ariaLabel="Categoria" value={categoryId}
@@ -754,7 +754,7 @@ export function BulkDeleteDialog({ categories, onClose, onDone }: {
               { value: "receita", label: "Só receitas" },
               { value: "despesa", label: "Só despesas" }]} />
         </label>
-        <label className={`${labelCls} col-span-2`}>
+        <label className={`${labelCls} min-[480px]:col-span-2`}>
           Descrição contém
           <input aria-label="Descrição contém" value={description} maxLength={140}
             onChange={(e) => { setDescription(e.target.value); resetPreview(); }}
@@ -799,12 +799,12 @@ export function BulkDeleteDialog({ categories, onClose, onDone }: {
                     </span>
                   )}
                 </p>
-                <span className="ml-auto flex gap-3 text-xs font-extrabold">
-                  <button type="button" className="text-[var(--brand)]"
+                <span className="ml-auto flex flex-wrap gap-1 text-xs font-extrabold">
+                  <button type="button" className="inline-flex min-h-11 items-center px-2 text-[var(--brand)] lg:min-h-0"
                     onClick={() => setSelected(new Set(candidates.map((t) => t.id)))}>
                     Marcar todos
                   </button>
-                  <button type="button" className="text-[var(--dim)]"
+                  <button type="button" className="inline-flex min-h-11 items-center px-2 text-[var(--dim)] lg:min-h-0"
                     onClick={() => setSelected(new Set())}>
                     Desmarcar todos
                   </button>
@@ -819,20 +819,20 @@ export function BulkDeleteDialog({ categories, onClose, onDone }: {
                 className="history-scroll mt-3 max-h-[22rem] divide-y divide-[var(--border)] overflow-y-auto overscroll-contain rounded-xl border border-[var(--border)]">
                 {candidates.map((t) => (
                   <li key={t.id}>
-                    <label className={`flex min-h-12 cursor-pointer items-center gap-2 px-3 py-2.5 text-sm min-[420px]:gap-3 ${selected.has(t.id) ? "" : "opacity-45"}`}>
+                    <label className={`flex min-h-12 cursor-pointer flex-wrap items-center gap-2 px-3 py-2.5 text-sm min-[420px]:gap-3 ${selected.has(t.id) ? "" : "opacity-45"}`}>
                       <input type="checkbox" checked={selected.has(t.id)}
                         onChange={() => toggle(t.id)}
                         aria-label={`Selecionar ${t.description || t.categoryName} de ${dateBR(t.date)}`}
                         className="h-5 w-5 shrink-0 accent-[#BC3F0E]" />
                       <span className="num shrink-0 text-xs font-semibold text-[var(--dim)] min-[420px]:w-[5.5rem]">{dateBR(t.date)}</span>
-                      <span className="min-w-0 flex-1">
+                      <span className="min-w-0 flex-1 basis-28">
                         <span className="block truncate font-bold">{t.description || t.categoryName}</span>
                         <span className="block truncate text-xs text-[var(--dim)]">
                           {t.categoryName}{paymentLabel(t) ? ` · ${paymentLabel(t)}` : ""}
                           {t.status === "pendente" ? " · pendente" : ""}
                         </span>
                       </span>
-                      <span className={`num shrink-0 font-black ${t.type === "receita" ? "text-[var(--income)]" : "text-[var(--expense)]"}`}>
+                      <span className={`num ml-auto shrink-0 font-black ${t.type === "receita" ? "text-[var(--income)]" : "text-[var(--expense)]"}`}>
                         {fmtSigned(t)}
                       </span>
                     </label>
@@ -852,7 +852,7 @@ export function BulkDeleteDialog({ categories, onClose, onDone }: {
             Excluir {selectedRows.length} lançamento{selectedRows.length === 1 ? "" : "s"},
             no total de <span className="num">{fmt(selectedNet)}</span>? Não dá para desfazer.
           </p>
-          <div className="mt-3 flex gap-2">
+          <div className="mt-3 flex flex-col gap-2 min-[420px]:flex-row">
             <button type="button" disabled={remove.isPending}
               onClick={() => { setError(""); remove.mutate(); }}
               className="inline-flex flex-1 items-center justify-center gap-2 rounded-full bg-[var(--expense)] py-3 text-sm font-black text-[var(--on-expense)] disabled:opacity-60">

@@ -119,9 +119,9 @@ export function CaixinhasPage({ showNotice, publicUserId = null }: {
   return (
     <section aria-label="Caixinhas">
       <div className="flex flex-wrap items-center gap-3">
-        <div>
+        <div className="min-w-0 flex-1 basis-64">
           <h2 className="inline-flex min-w-0 items-center gap-2 text-lg font-black sm:text-xl tracking-tight">
-            <PiggyBank size={22} className="text-[var(--brand)]" /> Caixinhas
+            <PiggyBank size={22} className="shrink-0 text-[var(--brand)]" /> Caixinhas
           </h2>
           <p className="text-sm text-[var(--dim)]">
             {readOnly
@@ -130,12 +130,16 @@ export function CaixinhasPage({ showNotice, publicUserId = null }: {
           </p>
         </div>
         <button type="button" onClick={openAdd}
-          className="ml-auto inline-flex min-h-11 items-center gap-2 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-extrabold text-[var(--on-accent)]">
+          className="ml-auto inline-flex min-h-11 items-center justify-center gap-2 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-extrabold text-[var(--on-accent)] max-sm:w-full">
           <Plus size={16} /> {readOnly ? "Entrar para adicionar" : "Nova caixinha"}
         </button>
       </div>
 
-      {query.isPending && <div className="mt-6"><PanelSkeleton label="Carregando suas caixinhas" /></div>}
+      {!user && publicUserId === null ? (
+        <p className="card mt-6 p-5 text-sm font-semibold text-[var(--dim)]">
+          Entre na sua conta ou escolha um painel público para ver esta tela.
+        </p>
+      ) : query.isPending && <div className="mt-6"><PanelSkeleton label="Carregando suas caixinhas" /></div>}
       {query.error && (
         <ErrorCard title="Não foi possível carregar as caixinhas."
           onRetry={() => query.refetch()} />
@@ -303,11 +307,11 @@ export function CaixinhasPage({ showNotice, publicUserId = null }: {
                     </div>
                     <div className="ml-auto flex shrink-0 gap-1">
                       <button type="button" onClick={() => openEdit(c)} aria-label={`Editar caixinha ${c.name}`}
-                        className="grid h-10 w-10 place-items-center rounded-full border border-[var(--border)] hover:border-[var(--brand)]">
+                        className="grid h-11 w-11 place-items-center rounded-full border border-[var(--border)] hover:border-[var(--brand)] lg:h-10 lg:w-10">
                         <Pencil size={15} />
                       </button>
                       <button type="button" onClick={() => openDelete(c)} aria-label={`Excluir caixinha ${c.name}`}
-                        className="grid h-10 w-10 place-items-center rounded-full border border-[var(--border)] hover:border-[var(--expense)] hover:text-[var(--expense)]">
+                        className="grid h-11 w-11 place-items-center rounded-full border border-[var(--border)] hover:border-[var(--expense)] hover:text-[var(--expense)] lg:h-10 lg:w-10">
                         <Trash2 size={15} />
                       </button>
                     </div>
@@ -323,18 +327,18 @@ export function CaixinhasPage({ showNotice, publicUserId = null }: {
                       <>
                         <div className="flex items-baseline justify-between gap-2">
                           <dt className="font-semibold text-[var(--dim)]">Líquido estimado</dt>
-                          <dd className="num font-bold">{fmt(c.estimatedNetCents)}</dd>
+                          <dd className="num shrink-0 text-right font-bold">{fmt(c.estimatedNetCents)}</dd>
                         </div>
                         <div className="flex items-baseline justify-between gap-2">
                           <dt className="font-semibold text-[var(--dim)]">Diferença</dt>
-                          <dd className="num font-semibold">{fmt(c.estimatedGrossCents - c.estimatedNetCents)}</dd>
+                          <dd className="num shrink-0 text-right font-semibold">{fmt(c.estimatedGrossCents - c.estimatedNetCents)}</dd>
                         </div>
                       </>
                     )}
                     {c.estimatedDailyGainCents > 0 && (
                       <div className="flex items-baseline justify-between gap-2">
                         <dt className="font-semibold text-[var(--dim)]">Rendimento</dt>
-                        <dd className="num font-semibold text-[var(--income)]">
+                        <dd className="num shrink-0 text-right font-semibold text-[var(--income)]">
                           ≈ +{fmt(c.estimatedDailyGainCents)}/dia útil
                         </dd>
                       </div>
@@ -481,7 +485,12 @@ function CaixinhaForm({ editing, onClose, onSaved }: {
         // O objetivo só vale para a caixinha de objetivo/meta; nos outros
         // tipos o campo nem aparece e o valor vai limpo.
         goalCents: isGoalKind ? goalCents : null,
-        maturityDate: maturity || null,
+        // Vencimento antigo só com mês (AAAA-MM) não vira dia 1º
+        // se a pessoa não tocou no campo.
+        maturityDate: editing?.maturityDate?.length === 7
+          && maturity === `${editing.maturityDate}-01`
+          ? editing.maturityDate
+          : maturity || null,
       };
       if (editing) {
         await api.updateCaixinha({ token, id: editing.id, ...payload });
@@ -610,11 +619,11 @@ function CaixinhaForm({ editing, onClose, onSaved }: {
         {error && <p role="alert" className="rounded-xl bg-[var(--surface-alt)] px-3.5 py-2.5 text-sm font-semibold text-[var(--expense)]">{error}</p>}
         <div className="flex gap-2 pt-1">
           <button type="button" onClick={onClose}
-            className="flex-1 rounded-full border border-[var(--border)] px-4 py-2.5 text-sm font-bold">
+            className="min-h-11 flex-1 rounded-full border border-[var(--border)] px-4 py-2.5 text-sm font-bold lg:min-h-0">
             Cancelar
           </button>
           <button type="submit" disabled={save.isPending}
-            className="flex-1 rounded-full bg-[var(--accent)] px-4 py-2.5 text-sm font-extrabold text-[var(--on-accent)] disabled:opacity-50">
+            className="min-h-11 flex-1 rounded-full bg-[var(--accent)] px-4 py-2.5 text-sm font-extrabold text-[var(--on-accent)] disabled:opacity-50 lg:min-h-0">
             {save.isPending ? "Salvando…" : editing ? "Salvar alterações" : "Adicionar caixinha"}
           </button>
         </div>
@@ -644,11 +653,11 @@ function CaixinhaDeleteConfirm({ caixinha, onClose, onDone }: {
       {error && <p role="alert" className="mt-3 rounded-xl bg-[var(--surface-alt)] px-3.5 py-2.5 text-sm font-semibold text-[var(--expense)]">{error}</p>}
       <div className="mt-5 flex gap-2">
         <button type="button" onClick={onClose}
-          className="flex-1 rounded-full border border-[var(--border)] px-4 py-2.5 text-sm font-bold">
+          className="min-h-11 flex-1 rounded-full border border-[var(--border)] px-4 py-2.5 text-sm font-bold lg:min-h-0">
           Cancelar
         </button>
         <button type="button" disabled={remove.isPending} onClick={() => remove.mutate()}
-          className="flex-1 rounded-full bg-[var(--expense)] px-4 py-2.5 text-sm font-extrabold text-[var(--on-expense)] disabled:opacity-50">
+          className="min-h-11 flex-1 rounded-full bg-[var(--expense)] px-4 py-2.5 text-sm font-extrabold text-[var(--on-expense)] disabled:opacity-50 lg:min-h-0">
           {remove.isPending ? "Excluindo…" : "Excluir"}
         </button>
       </div>

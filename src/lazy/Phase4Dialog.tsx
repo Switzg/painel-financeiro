@@ -2,7 +2,7 @@
    regras, comprovantes privados, lembretes, família/casal, grupos
    com acerto, objetivos a dois, histórico, assistente, passkey,
    status, novidades, ajuda e exportação premium. Sob demanda. */
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Bell, Bot, Check, Download, FileText, Fingerprint, Heart,
@@ -18,9 +18,9 @@ import {
 
 const inputCls = "mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-sm font-semibold text-[var(--text)] outline-none focus:border-[var(--brand)]";
 const labelCls = "block text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]";
-const btnPrimary = "inline-flex min-h-11 items-center justify-center gap-1.5 rounded-full bg-[var(--accent)] px-5 py-2.5 text-sm font-black text-[var(--on-accent)] disabled:opacity-60";
-const btnGhost = "inline-flex min-h-11 items-center justify-center gap-1.5 rounded-full border border-[var(--border)] px-4 py-2.5 text-sm font-extrabold text-[var(--text)] hover:border-[var(--brand)] disabled:opacity-60";
-const btnSmall = "inline-flex min-h-9 items-center justify-center gap-1 rounded-full border border-[var(--border)] px-3 py-1.5 text-xs font-extrabold hover:border-[var(--brand)] disabled:opacity-60";
+const btnPrimary = "inline-flex min-h-11 items-center justify-center gap-1.5 rounded-full bg-[var(--accent)] px-5 py-2.5 text-sm font-black text-[var(--on-accent)] disabled:opacity-60 max-sm:grow";
+const btnGhost = "inline-flex min-h-11 items-center justify-center gap-1.5 rounded-full border border-[var(--border)] px-4 py-2.5 text-sm font-extrabold text-[var(--text)] hover:border-[var(--brand)] disabled:opacity-60 max-sm:grow";
+const btnSmall = "inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-full border border-[var(--border)] px-3 py-1.5 text-xs font-extrabold hover:border-[var(--brand)] disabled:opacity-60 lg:min-h-9 lg:min-w-0";
 const cardCls = "rounded-2xl border border-[var(--border)] p-4";
 const PAYMENTS = ["Pix", "Transferência bancária", "Cartão de Crédito",
   "Cartão de Débito", "Dinheiro", "Cartão Corp (VR)", "Boleto", "Outro"];
@@ -167,11 +167,24 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
     onError: (e) => setError(e instanceof Error ? e.message
       : "Não foi possível concluir. Tente de novo."),
   });
-  const run = (fn: () => Promise<unknown>, notice?: string) => {
+  const busyRef = useRef(false);
+  const run = (fn: () => Promise<unknown>, notice?: string,
+    after?: () => void, allowLocked = false) => {
+    if (busyRef.current || act.isPending) return;
+    if (data?.locked && !allowLocked) {
+      setError("Organização avançada não está liberada no seu plano. Você pode ver e apagar o que já existe; criar coisas novas precisa do recurso liberado.");
+      return;
+    }
+    busyRef.current = true;
     act.mutate(async () => {
-      const r = await fn();
-      if (notice) showNotice?.(notice);
-      return r;
+      try {
+        const r = await fn();
+        if (notice) showNotice?.(notice);
+        after?.();
+        return r;
+      } finally {
+        busyRef.current = false;
+      }
     });
   };
   const money = (raw: string) => parseMoneyToCents(raw);
@@ -226,6 +239,7 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
   const [groupExpense, setGroupExpense] = useState<Record<number, string>>({});
   const [groupAmount, setGroupAmount] = useState<Record<number, string>>({});
   const [groupPayer, setGroupPayer] = useState<Record<number, string>>({});
+  const [groupNewMember, setGroupNewMember] = useState<Record<number, string>>({});
   const [goalUser, setGoalUser] = useState("");
   const [goalTitle, setGoalTitle] = useState("");
   const [goalTarget, setGoalTarget] = useState("");
@@ -248,6 +262,10 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
 
   const uploadAttachment = async (file: File | null) => {
     if (!file) return;
+    if (data?.locked) {
+      setError("Organização avançada não está liberada no seu plano para enviar comprovantes.");
+      return;
+    }
     if (file.size > 2 * 1024 * 1024) {
       setError("Comprovante grande demais (máximo de 2 MB).");
       return;
@@ -263,7 +281,10 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
     }), "Comprovante guardado, só na sua conta.");
   };
   const downloadAttachment = (id: number) => {
+    if (busyRef.current || act.isPending) return;
+    busyRef.current = true;
     act.mutate(async () => {
+      try {
       const r = await api.attachmentDownload({ token, id });
       const bin = atob(r.base64);
       const bytes = new Uint8Array(bin.length);
@@ -275,10 +296,18 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
       document.body.appendChild(a); a.click(); a.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 4000);
       return r;
+      } finally { busyRef.current = false; }
     });
   };
   const doExport = (kind: "excel" | "relatorio") => {
+    if (data?.locked) {
+      setError("A exportação premium faz parte da Organização avançada, que não está liberada no seu plano.");
+      return;
+    }
+    if (busyRef.current || act.isPending) return;
+    busyRef.current = true;
     act.mutate(async () => {
+      try {
       const r = await api.phase4Export({
         token, period: exportPeriod,
         month: data?.today.slice(0, 7),
@@ -293,6 +322,7 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
       }
       showNotice?.("Exportação premium gerada.");
       return r;
+      } finally { busyRef.current = false; }
     });
   };
 
@@ -301,11 +331,11 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
       widthClass="sm:max-w-4xl">
       <div className="space-y-5">
         <nav aria-label="Seções da organização avançada"
-          className="flex gap-2 overflow-x-auto pb-1">
+          className="flex flex-wrap gap-2 pb-1 sm:flex-nowrap sm:overflow-x-auto">
           {TABS.map(({ id, label, Icon }) => (
             <button key={id} type="button" onClick={() => setTab(id)}
               aria-pressed={tab === id}
-              className={`inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-full px-3.5 py-2 text-[13px] font-extrabold ${
+              className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full px-3.5 py-2 text-[13px] font-extrabold lg:min-h-10 ${
                 tab === id
                   ? "bg-[var(--brand)] text-white"
                   : "border border-[var(--border)] hover:border-[var(--brand)]"}`}>
@@ -314,7 +344,7 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
           ))}
         </nav>
         {error && (
-          <p role="alert" className="rounded-2xl bg-[var(--amber-soft)] p-3 text-sm font-bold">
+          <p role="alert" className="sticky top-2 z-20 rounded-2xl bg-[var(--amber-soft)] p-3 text-sm font-bold shadow-lg">
             {error}
           </p>
         )}
@@ -352,11 +382,11 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
               <form className="flex flex-col gap-2 sm:flex-row"
                 onSubmit={(e) => {
                   e.preventDefault();
-                  if (question.trim()) ask.mutate(question.trim());
+                  if (data?.locked) { setError("O assistente faz parte da Organização avançada, que não está liberada no seu plano."); return; } if (question.trim() && !ask.isPending) ask.mutate(question.trim());
                 }}>
                 <label className="sr-only" htmlFor="phase4-q">Sua pergunta</label>
                 <input id="phase4-q" className={`${inputCls} mt-0 flex-1`}
-                  value={question} onChange={(e) => setQuestion(e.target.value)}
+                  value={question} maxLength={300} onChange={(e) => setQuestion(e.target.value)}
                   placeholder="Quanto gastei com mercado este mês?" />
                 <button type="submit" className={btnPrimary}
                   disabled={ask.isPending}>
@@ -368,7 +398,7 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                   "Quanto tenho nas caixinhas?", "Maior gasto do mês passado?",
                   "Quanto está pendente?"].map((q) => (
                   <button key={q} type="button" className={btnSmall}
-                    onClick={() => { setQuestion(q); ask.mutate(q); }}>
+                    disabled={ask.isPending} onClick={() => { if (data?.locked) { setError("O assistente faz parte da Organização avançada, que não está liberada no seu plano."); return; } setQuestion(q); if (!ask.isPending) ask.mutate(q); }}>
                     {q}
                   </button>
                 ))}
@@ -381,7 +411,7 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                       {answer.facts.map((f) => (
                         <div key={f.label} className="rounded-xl bg-[var(--surface-alt)] p-3">
                           <dt className="text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">{f.label}</dt>
-                          <dd className="num mt-1 font-black">{f.value}</dd>
+                          <dd className="num mt-1 break-words font-black">{f.value}</dd>
                         </div>
                       ))}
                     </dl>
@@ -416,11 +446,10 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                   run(() => api.reminderSave({
                     token, title: remTitle, dueDate: remDate,
                     kind: remKind, repeatKind: remRepeat,
-                  }), "Lembrete criado.");
-                  setRemTitle("");
+                  }), "Lembrete criado.", () => setRemTitle(""));
                 }}>
                 <label className={labelCls}>Título
-                  <input className={inputCls} value={remTitle}
+                  <input className={inputCls} value={remTitle} maxLength={120}
                     onChange={(e) => setRemTitle(e.target.value)}
                     placeholder="Revisar a fatura" required />
                 </label>
@@ -468,16 +497,16 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                     </span>
                     <span className="flex gap-2">
                       {!r.done && (
-                        <button type="button" className={btnSmall}
+                        <button type="button" disabled={act.isPending} className={btnSmall}
                           onClick={() => run(() => api.reminderComplete({ token, id: r.id }),
                             r.repeatKind !== "nenhum"
-                              ? "Feito — próximo lembrete agendado." : "Lembrete concluído.")}>
+                              ? "Feito — próximo lembrete agendado." : "Lembrete concluído.", undefined, true)}>
                           <Check size={14} /> Feito
                         </button>
                       )}
-                      <button type="button" className={btnSmall}
+                      <button type="button" disabled={act.isPending} className={btnSmall}
                         aria-label={`Excluir lembrete ${r.title}`}
-                        onClick={() => run(() => api.reminderDelete({ token, id: r.id }))}>
+                        onClick={() => run(() => api.reminderDelete({ token, id: r.id }), undefined, undefined, true)}>
                         <Trash2 size={14} />
                       </button>
                     </span>
@@ -497,11 +526,11 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
           <Section title="Lixeira (30 dias)"
             hint="Lançamento excluído fica aqui por 30 dias. Restaurar devolve valor, categoria e ajuste de caixinha.">
             {data.trash.length > 0 && (
-              <button type="button" className={btnGhost}
+              <button type="button" disabled={act.isPending} className={btnGhost}
                 onClick={() => {
                   if (window.confirm("Esvaziar a lixeira? Isso apaga de vez, sem volta.")) {
                     run(() => api.trashDeleteForever({ token }),
-                      "Lixeira esvaziada.");
+                      "Lixeira esvaziada.", undefined, true);
                   }
                 }}>
                 <Trash2 size={15} /> Esvaziar lixeira
@@ -519,14 +548,14 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                     </span>
                   </span>
                   <span className="flex gap-2">
-                    <button type="button" className={btnSmall}
+                    <button type="button" disabled={act.isPending} className={btnSmall}
                       onClick={() => run(() => api.trashRestore({ token, id: item.id }),
-                        "Lançamento restaurado.")}>
+                        "Lançamento restaurado.", undefined, true)}>
                       <RotateCcw size={14} /> Restaurar
                     </button>
-                    <button type="button" className={btnSmall}
+                    <button type="button" disabled={act.isPending} className={btnSmall}
                       aria-label={`Excluir de vez ${item.label}`}
-                      onClick={() => run(() => api.trashDeleteForever({ token, id: item.id }))}>
+                      onClick={() => run(() => api.trashDeleteForever({ token, id: item.id }), undefined, undefined, true)}>
                       <X size={14} /> De vez
                     </button>
                   </span>
@@ -557,11 +586,10 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                     categoryId, description: tplDescription,
                     paymentMethod: (tplPayment || null) as PaymentMethod | null,
                     status: "pago",
-                  }), "Modelo criado.");
-                  setTplName(""); setTplAmount(""); setTplDescription("");
+                  }), "Modelo criado.", () => { setTplName(""); setTplAmount(""); setTplDescription(""); });
                 }}>
                 <label className={labelCls}>Nome do modelo
-                  <input className={inputCls} value={tplName}
+                  <input className={inputCls} value={tplName} maxLength={60}
                     onChange={(e) => setTplName(e.target.value)}
                     placeholder="Mercado no Pix" required />
                 </label>
@@ -586,7 +614,7 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                     options={categoryOptions(tplType)} />
                 </div>
                 <label className={labelCls}>Descrição
-                  <input className={inputCls} value={tplDescription}
+                  <input className={inputCls} value={tplDescription} maxLength={140}
                     onChange={(e) => setTplDescription(e.target.value)}
                     placeholder="Mercado" />
                 </label>
@@ -614,9 +642,9 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                           {tpl.paymentMethod ? ` · ${tpl.paymentMethod}` : ""}
                         </span>
                       </span>
-                      <button type="button" className={btnSmall}
+                      <button type="button" disabled={act.isPending} className={btnSmall}
                         aria-label={`Excluir modelo ${tpl.name}`}
-                        onClick={() => run(() => api.templateDelete({ token, id: tpl.id }))}>
+                        onClick={() => run(() => api.templateDelete({ token, id: tpl.id }), undefined, undefined, true)}>
                         <Trash2 size={14} />
                       </button>
                     </div>
@@ -690,11 +718,10 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                   run(() => api.ruleSave({
                     token, pattern: rulePattern, categoryId,
                     priority: 0, active: true,
-                  }), "Regra criada.");
-                  setRulePattern("");
+                  }), "Regra criada.", () => setRulePattern(""));
                 }}>
                 <label className={labelCls}>Quando a descrição tiver
-                  <input className={inputCls} value={rulePattern}
+                  <input className={inputCls} value={rulePattern} maxLength={80}
                     onChange={(e) => setRulePattern(e.target.value)}
                     placeholder="mercado" required />
                 </label>
@@ -723,18 +750,25 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                     </span>
                     <span className="flex gap-2">
                       <button type="button" className={btnSmall}
-                        onClick={() => act.mutate(async () => {
+                        disabled={act.isPending}
+                        onClick={() => {
+                          if (data?.locked) { setError("Organização avançada não está liberada no seu plano para aplicar regras."); return; }
+                          if (busyRef.current || act.isPending) return;
+                          busyRef.current = true;
+                          act.mutate(async () => {
+                          try {
                           const r = await api.ruleApplyExisting({ token, id: rule.id });
                           showNotice?.(r.updated
                             ? `${r.updated} lançamento(s) recategorizado(s).`
                             : "Nenhum lançamento antigo precisava mudar.");
                           return r;
-                        })}>
+                          } finally { busyRef.current = false; }
+                        }); }}>
                         Aplicar aos antigos
                       </button>
-                      <button type="button" className={btnSmall}
+                      <button type="button" disabled={act.isPending} className={btnSmall}
                         aria-label={`Excluir regra ${rule.pattern}`}
-                        onClick={() => run(() => api.ruleDelete({ token, id: rule.id }))}>
+                        onClick={() => run(() => api.ruleDelete({ token, id: rule.id }), undefined, undefined, true)}>
                         <Trash2 size={14} />
                       </button>
                     </span>
@@ -776,7 +810,7 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
             <label className={labelCls}>Buscar comprovante
               <span className="relative mt-1 block">
                 <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--dim)]" aria-hidden />
-                <input className={`${inputCls} mt-0 pl-9`} value={attachSearch}
+                <input className={`${inputCls} mt-0 pl-9`} value={attachSearch} maxLength={160}
                   onChange={(e) => setAttachSearch(e.target.value)}
                   placeholder="nome do arquivo ou descrição" />
               </span>
@@ -794,13 +828,13 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                     </span>
                   </span>
                   <span className="flex gap-2">
-                    <button type="button" className={btnSmall}
+                    <button type="button" disabled={act.isPending} className={btnSmall}
                       onClick={() => downloadAttachment(a.id)}>
                       <Download size={14} /> Baixar
                     </button>
-                    <button type="button" className={btnSmall}
+                    <button type="button" disabled={act.isPending} className={btnSmall}
                       aria-label={`Excluir comprovante ${a.filename}`}
-                      onClick={() => run(() => api.attachmentDelete({ token, id: a.id }))}>
+                      onClick={() => run(() => api.attachmentDelete({ token, id: a.id }), undefined, undefined, true)}>
                       <Trash2 size={14} />
                     </button>
                   </span>
@@ -824,11 +858,10 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                   e.preventDefault();
                   run(() => api.familyCreate({
                     token, name: familyName, kind: familyKind,
-                  }), "Espaço criado.");
-                  setFamilyName("");
+                  }), "Espaço criado.", () => setFamilyName(""));
                 }}>
                 <label className={labelCls}>Nome do espaço
-                  <input className={inputCls} value={familyName}
+                  <input className={inputCls} value={familyName} maxLength={60}
                     onChange={(e) => setFamilyName(e.target.value)}
                     placeholder="Casa" required />
                 </label>
@@ -864,16 +897,16 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                     <p className="w-full text-sm font-semibold">
                       Você foi convidado como {space.myRole}.
                     </p>
-                    <button type="button" className={btnPrimary}
+                    <button type="button" disabled={act.isPending} className={btnPrimary}
                       onClick={() => run(() => api.familyRespond({
                         token, spaceId: space.id, accept: true,
-                      }), "Você entrou no espaço.")}>
+                      }), "Você entrou no espaço.", undefined, true)}>
                       Aceitar
                     </button>
-                    <button type="button" className={btnGhost}
+                    <button type="button" disabled={act.isPending} className={btnGhost}
                       onClick={() => run(() => api.familyRespond({
                         token, spaceId: space.id, accept: false,
-                      }))}>
+                      }), undefined, undefined, true)}>
                       Recusar
                     </button>
                   </div>
@@ -889,26 +922,26 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                           </span>
                           {space.myRole === "dono" && !m.isMe && (
                             <span className="flex gap-2">
-                              <button type="button" className={btnSmall}
+                              <button type="button" disabled={act.isPending} className={btnSmall}
                                 onClick={() => run(() => api.familySetRole({
                                   token, spaceId: space.id, memberId: m.id,
                                   role: m.role === "editor" ? "leitor" : "editor",
-                                }))}>
+                                }), undefined, undefined, true)}>
                                 Virar {m.role === "editor" ? "leitor" : "editor"}
                               </button>
-                              <button type="button" className={btnSmall}
+                              <button type="button" disabled={act.isPending} className={btnSmall}
                                 onClick={() => run(() => api.familyRemoveMember({
                                   token, spaceId: space.id, memberId: m.id,
-                                }))}>
+                                }), undefined, undefined, true)}>
                                 Remover
                               </button>
                             </span>
                           )}
                           {m.isMe && space.myRole !== "dono" && (
-                            <button type="button" className={btnSmall}
+                            <button type="button" disabled={act.isPending} className={btnSmall}
                               onClick={() => run(() => api.familyRemoveMember({
                                 token, spaceId: space.id, memberId: m.id,
-                              }), "Você saiu do espaço.")}>
+                              }), "Você saiu do espaço.", undefined, true)}>
                               Sair do espaço
                             </button>
                           )}
@@ -923,15 +956,14 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                             token, spaceId: space.id,
                             username: invite[space.id] ?? "",
                             role: inviteRole[space.id] ?? "leitor",
-                          }), "Convite enviado.");
-                          setInvite({ ...invite, [space.id]: "" });
+                          }), "Convite enviado.", () => setInvite((cur) => ({ ...cur, [space.id]: "" })));
                         }}>
                         <label className="sr-only" htmlFor={`invite-${space.id}`}>
                           @ da pessoa
                         </label>
                         <input id={`invite-${space.id}`}
                           className={`${inputCls} mt-0 flex-1`}
-                          value={invite[space.id] ?? ""}
+                          value={invite[space.id] ?? ""} maxLength={32}
                           onChange={(e) => setInvite({
                             ...invite, [space.id]: e.target.value })}
                           placeholder="@ da pessoa" required />
@@ -941,7 +973,7 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                             ...inviteRole, [space.id]: v })}
                           options={[{ value: "leitor", label: "Leitor" },
                             { value: "editor", label: "Editor" }]} />
-                        <button type="submit" className={btnGhost}>
+                        <button type="submit" disabled={act.isPending} className={btnGhost}>
                           Convidar
                         </button>
                       </form>
@@ -957,9 +989,10 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                             type: (entryType[space.id] ?? "despesa") as "receita" | "despesa",
                             amountCents: amount,
                             description: entryDesc[space.id] ?? "",
-                          }), "Lançamento do espaço criado.");
-                          setEntryDesc({ ...entryDesc, [space.id]: "" });
-                          setEntryAmount({ ...entryAmount, [space.id]: "" });
+                          }), "Lançamento do espaço criado.", () => {
+                            setEntryDesc((cur) => ({ ...cur, [space.id]: "" }));
+                            setEntryAmount((cur) => ({ ...cur, [space.id]: "" }));
+                          });
                         }}>
                         <Dropdown ariaLabel="Tipo do lançamento do espaço"
                           value={entryType[space.id] ?? "despesa"}
@@ -969,7 +1002,7 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                             { value: "receita", label: "Receita" }]} />
                         <input className={`${inputCls} mt-0`}
                           placeholder="Descrição" aria-label="Descrição"
-                          value={entryDesc[space.id] ?? ""}
+                          value={entryDesc[space.id] ?? ""} maxLength={140}
                           onChange={(e) => setEntryDesc({
                             ...entryDesc, [space.id]: e.target.value })} />
                         <input className={`${inputCls} mt-0`}
@@ -978,7 +1011,7 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                           value={entryAmount[space.id] ?? ""}
                           onChange={(e) => setEntryAmount({
                             ...entryAmount, [space.id]: e.target.value })} />
-                        <button type="submit" className={btnPrimary}>
+                        <button type="submit" disabled={act.isPending} className={btnPrimary}>
                           Lançar no espaço
                         </button>
                       </form>
@@ -995,11 +1028,11 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                             </span>
                           </span>
                           {(space.myRole === "dono" || entry.isMine) && (
-                            <button type="button" className={btnSmall}
+                            <button type="button" disabled={act.isPending} className={btnSmall}
                               aria-label="Excluir lançamento do espaço"
                               onClick={() => run(() => api.familyEntryDelete({
                                 token, spaceId: space.id, entryId: entry.id,
-                              }))}>
+                              }), undefined, undefined, true)}>
                               <Trash2 size={14} />
                             </button>
                           )}
@@ -1012,11 +1045,11 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                       )}
                     </ul>
                     {space.myRole === "dono" && (
-                      <button type="button" className={btnGhost}
+                      <button type="button" disabled={act.isPending} className={btnGhost}
                         onClick={() => {
                           if (window.confirm("Excluir este espaço e os lançamentos dele?")) {
                             run(() => api.familyDelete({ token, spaceId: space.id }),
-                              "Espaço excluído.");
+                              "Espaço excluído.", undefined, true);
                           }
                         }}>
                         Excluir espaço
@@ -1045,16 +1078,15 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                     .map((m) => m.trim()).filter(Boolean);
                   run(() => api.splitGroupCreate({
                     token, name: groupName, members,
-                  }), "Grupo criado.");
-                  setGroupName(""); setGroupMembers("");
+                  }), "Grupo criado.", () => { setGroupName(""); setGroupMembers(""); });
                 }}>
                 <label className={labelCls}>Nome do grupo
-                  <input className={inputCls} value={groupName}
+                  <input className={inputCls} value={groupName} maxLength={60}
                     onChange={(e) => setGroupName(e.target.value)}
                     placeholder="Viagem para a praia" required />
                 </label>
                 <label className={labelCls}>Pessoas (nome ou @, separadas por vírgula)
-                  <input className={inputCls} value={groupMembers}
+                  <input className={inputCls} value={groupMembers} maxLength={1900}
                     onChange={(e) => setGroupMembers(e.target.value)}
                     placeholder="Ana, @bruno, Carla" required />
                 </label>
@@ -1087,6 +1119,31 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                     </li>
                   ))}
                 </ul>
+                {group.isOwner && (
+                  <form className="flex flex-col gap-2 sm:flex-row"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const name = (groupNewMember[group.id] ?? "").trim();
+                      if (!name) { setError("Informe o nome ou @ de quem entra no grupo."); return; }
+                      run(() => api.splitGroupAddMember({
+                        token, groupId: group.id, name,
+                      }), "Pessoa adicionada ao grupo.", () =>
+                        setGroupNewMember((cur) => ({ ...cur, [group.id]: "" })));
+                    }}>
+                    <label className="sr-only" htmlFor={`group-member-${group.id}`}>
+                      Nome ou @ de quem entra no grupo
+                    </label>
+                    <input id={`group-member-${group.id}`}
+                      className={`${inputCls} mt-0 flex-1`} maxLength={60}
+                      value={groupNewMember[group.id] ?? ""}
+                      onChange={(e) => setGroupNewMember({
+                        ...groupNewMember, [group.id]: e.target.value })}
+                      placeholder="Adicionar pessoa (nome ou @)" required />
+                    <button type="submit" className={btnGhost} disabled={act.isPending}>
+                      <Plus size={15} /> Adicionar pessoa
+                    </button>
+                  </form>
+                )}
                 {group.suggestions.length > 0 && (
                   <div>
                     <p className="text-sm font-black">Acerto sugerido</p>
@@ -1096,7 +1153,7 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                           <span>
                             {s.fromName} paga {fmt(s.amountCents)} para {s.toName}
                           </span>
-                          <button type="button" className={btnSmall}
+                          <button type="button" disabled={act.isPending} className={btnSmall}
                             onClick={() => run(() => api.splitGroupSettle({
                               token, groupId: group.id,
                               fromMemberId: s.fromMemberId,
@@ -1121,9 +1178,10 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                         || group.members[0]?.id || 0),
                       description: groupExpense[group.id] ?? "",
                       amountCents: amount,
-                    }), "Despesa dividida no grupo.");
-                    setGroupExpense({ ...groupExpense, [group.id]: "" });
-                    setGroupAmount({ ...groupAmount, [group.id]: "" });
+                    }), "Despesa dividida no grupo.", () => {
+                      setGroupExpense((cur) => ({ ...cur, [group.id]: "" }));
+                      setGroupAmount((cur) => ({ ...cur, [group.id]: "" }));
+                    });
                   }}>
                   <Dropdown ariaLabel="Quem pagou"
                     value={groupPayer[group.id] || String(group.members[0]?.id ?? "")}
@@ -1132,7 +1190,7 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                       value: String(m.id), label: `${m.name} pagou` }))} />
                   <input className={`${inputCls} mt-0`} placeholder="Despesa"
                     aria-label="Descrição da despesa" required
-                    value={groupExpense[group.id] ?? ""}
+                    value={groupExpense[group.id] ?? ""} maxLength={140}
                     onChange={(e) => setGroupExpense({
                       ...groupExpense, [group.id]: e.target.value })} />
                   <input className={`${inputCls} mt-0`} placeholder="Valor"
@@ -1140,7 +1198,7 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                     value={groupAmount[group.id] ?? ""}
                     onChange={(e) => setGroupAmount({
                       ...groupAmount, [group.id]: e.target.value })} />
-                  <button type="submit" className={btnPrimary}>
+                  <button type="submit" disabled={act.isPending} className={btnPrimary}>
                     Dividir igualmente
                   </button>
                 </form>
@@ -1154,11 +1212,11 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                         </span>
                       </span>
                       {group.isOwner && (
-                        <button type="button" className={btnSmall}
+                        <button type="button" disabled={act.isPending} className={btnSmall}
                           aria-label={`Excluir despesa ${expense.description}`}
                           onClick={() => run(() => api.splitGroupDeleteExpense({
                             token, groupId: group.id, expenseId: expense.id,
-                          }))}>
+                          }), undefined, undefined, true)}>
                           <Trash2 size={14} />
                         </button>
                       )}
@@ -1172,11 +1230,11 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                   </p>
                 )}
                 {group.isOwner && (
-                  <button type="button" className={btnGhost}
+                  <button type="button" disabled={act.isPending} className={btnGhost}
                     onClick={() => {
                       if (window.confirm("Excluir este grupo e as despesas dele?")) {
                         run(() => api.splitGroupDelete({ token, groupId: group.id }),
-                          "Grupo excluído.");
+                          "Grupo excluído.", undefined, true);
                       }
                     }}>
                     Excluir grupo
@@ -1205,16 +1263,15 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                     token, username: goalUser, title: goalTitle,
                     targetCents: target,
                     deadline: goalDeadline || null,
-                  }), "Convite de objetivo enviado.");
-                  setGoalUser(""); setGoalTitle(""); setGoalTarget("");
+                  }), "Convite de objetivo enviado.", () => { setGoalUser(""); setGoalTitle(""); setGoalTarget(""); });
                 }}>
                 <label className={labelCls}>@ da outra pessoa
-                  <input className={inputCls} value={goalUser}
+                  <input className={inputCls} value={goalUser} maxLength={32}
                     onChange={(e) => setGoalUser(e.target.value)}
                     placeholder="@fulano" required />
                 </label>
                 <label className={labelCls}>Objetivo
-                  <input className={inputCls} value={goalTitle}
+                  <input className={inputCls} value={goalTitle} maxLength={120}
                     onChange={(e) => setGoalTitle(e.target.value)}
                     placeholder="Viagem de fim de ano" required />
                 </label>
@@ -1260,16 +1317,16 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                 </p>
                 {goal.status === "pendente" && goal.role === "partner" && (
                   <div className="flex gap-2">
-                    <button type="button" className={btnPrimary}
+                    <button type="button" disabled={act.isPending} className={btnPrimary}
                       onClick={() => run(() => api.sharedGoalRespond({
                         token, id: goal.id, accept: true,
-                      }), "Objetivo aceito. Bora guardar!")}>
+                      }), "Objetivo aceito. Bora guardar!", undefined, true)}>
                       Aceitar
                     </button>
-                    <button type="button" className={btnGhost}
+                    <button type="button" disabled={act.isPending} className={btnGhost}
                       onClick={() => run(() => api.sharedGoalRespond({
                         token, id: goal.id, accept: false,
-                      }))}>
+                      }), undefined, undefined, true)}>
                       Recusar
                     </button>
                   </div>
@@ -1287,8 +1344,7 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                       if (!amount) { setError("Informe o valor da contribuição."); return; }
                       run(() => api.sharedGoalContribute({
                         token, id: goal.id, amountCents: amount,
-                      }), "Contribuição registrada.");
-                      setContrib({ ...contrib, [goal.id]: "" });
+                      }), "Contribuição registrada.", () => setContrib((cur) => ({ ...cur, [goal.id]: "" })));
                     }}>
                     <label className="sr-only" htmlFor={`contrib-${goal.id}`}>
                       Valor da sua contribuição
@@ -1300,7 +1356,7 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                       value={contrib[goal.id] ?? ""}
                       onChange={(e) => setContrib({
                         ...contrib, [goal.id]: e.target.value })} />
-                    <button type="submit" className={btnPrimary}>
+                    <button type="submit" disabled={act.isPending} className={btnPrimary}>
                       Contribuir
                     </button>
                   </form>
@@ -1315,22 +1371,22 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                         </span>
                       </span>
                       {c.isMine && (
-                        <button type="button" className={btnSmall}
+                        <button type="button" disabled={act.isPending} className={btnSmall}
                           aria-label="Excluir minha contribuição"
                           onClick={() => run(() => api.sharedGoalDeleteContribution({
                             token, contributionId: c.id,
-                          }))}>
+                          }), undefined, undefined, true)}>
                           <Trash2 size={14} />
                         </button>
                       )}
                     </li>
                   ))}
                 </ul>
-                <button type="button" className={btnGhost}
+                <button type="button" disabled={act.isPending} className={btnGhost}
                   onClick={() => {
                     if (window.confirm("Cancelar este objetivo?")) {
                       run(() => api.sharedGoalCancel({ token, id: goal.id }),
-                        "Objetivo cancelado.");
+                        "Objetivo cancelado.", undefined, true);
                     }
                   }}>
                   Cancelar objetivo
@@ -1409,14 +1465,15 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
               {status.data && (
                 <ul className="grid gap-2 sm:grid-cols-2">
                   {status.data.services.map((service) => (
-                    <li key={service.id} className={`${cardCls} flex items-center justify-between gap-2`}>
-                      <strong>{service.label}</strong>
-                      <span className={`rounded-full px-2.5 py-1 text-xs font-black ${
+                    <li key={service.id} className={`${cardCls} flex flex-wrap items-center justify-between gap-2`}>
+                      <strong className="min-w-0">{service.label}</strong>
+                      <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-black ${
                         service.status === "operacional"
                           ? "bg-[var(--income-soft,var(--surface-alt))] text-[var(--income)]"
                           : "bg-[var(--amber-soft)] text-[var(--amber)]"}`}>
                         {service.status === "operacional" ? "Operacional"
                           : service.status === "manutencao" ? "Em manutenção"
+                          : service.status === "atencao" ? "Atenção"
                           : "Indisponível"}
                       </span>
                     </li>
@@ -1463,10 +1520,10 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
               <div className="space-y-3">
                 {data.updates.map((update) => (
                   <article key={update.title} className={cardCls}>
-                    <h4 className="flex items-center gap-2 font-black">
-                      <Newspaper size={16} className="text-[var(--brand)]" aria-hidden />
+                    <h4 className="flex flex-wrap items-center gap-2 font-black">
+                      <Newspaper size={16} className="shrink-0 text-[var(--brand)]" aria-hidden />
                       {update.title}
-                      <span className="text-xs font-bold text-[var(--dim)]">
+                      <span className="num shrink-0 text-xs font-bold text-[var(--dim)]">
                         {update.date.split("-").reverse().join("/")}
                       </span>
                     </h4>
@@ -1483,7 +1540,7 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
               <label className={labelCls}>Buscar na ajuda
                 <span className="relative mt-1 block">
                   <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--dim)]" aria-hidden />
-                  <input className={`${inputCls} mt-0 pl-9`} value={helpSearch}
+                  <input className={`${inputCls} mt-0 pl-9`} value={helpSearch} maxLength={120}
                     onChange={(e) => setHelpSearch(e.target.value)}
                     placeholder="fatura, caixinha, lixeira…" />
                 </span>
@@ -1506,7 +1563,7 @@ export function Phase4Dialog({ token, onClose, showNotice, onOpenPlans,
                 )}
               </div>
               {onOpenTickets && (
-                <button type="button" className={btnGhost}
+                <button type="button" disabled={act.isPending} className={btnGhost}
                   onClick={onOpenTickets}>
                   Abrir ticket de suporte
                 </button>

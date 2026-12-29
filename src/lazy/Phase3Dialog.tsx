@@ -75,17 +75,17 @@ function PeriodCard({ title, period }: { title: string; period: Phase3PeriodOut 
           <dt className="inline-flex items-center gap-1 font-semibold text-[var(--dim)]">
             <ArrowUpRight size={14} className="text-[var(--income)]" /> Entrou
           </dt>
-          <dd className="num font-bold">{fmt(period.incomeCents)}</dd>
+          <dd className="num shrink-0 text-right font-bold">{fmt(period.incomeCents)}</dd>
         </div>
         <div className="flex items-baseline justify-between gap-2">
           <dt className="inline-flex items-center gap-1 font-semibold text-[var(--dim)]">
             <ArrowDownRight size={14} className="text-[var(--expense)]" /> Saiu
           </dt>
-          <dd className="num font-bold">{fmt(period.expenseCents)}</dd>
+          <dd className="num shrink-0 text-right font-bold">{fmt(period.expenseCents)}</dd>
         </div>
         <div className="flex items-baseline justify-between gap-2">
           <dt className="font-semibold text-[var(--dim)]">Média de gasto/dia</dt>
-          <dd className="num font-bold">{fmt(period.dailyExpenseCents)}</dd>
+          <dd className="num shrink-0 text-right font-bold">{fmt(period.dailyExpenseCents)}</dd>
         </div>
         <div className="flex items-baseline justify-between gap-2">
           <dt className="font-semibold text-[var(--dim)]">Despesas vs. anterior</dt>
@@ -121,11 +121,11 @@ function MonthSide({ side }: { side: Phase3MonthOut }) {
       <dl className="mt-2 space-y-1.5 text-sm">
         <div className="flex justify-between gap-2">
           <dt className="font-semibold text-[var(--dim)]">Entrou</dt>
-          <dd className="num font-bold text-[var(--income)]">{fmt(side.incomeCents)}</dd>
+          <dd className="num shrink-0 text-right font-bold text-[var(--income)]">{fmt(side.incomeCents)}</dd>
         </div>
         <div className="flex justify-between gap-2">
           <dt className="font-semibold text-[var(--dim)]">Saiu</dt>
-          <dd className="num font-bold text-[var(--expense)]">{fmt(side.expenseCents)}</dd>
+          <dd className="num shrink-0 text-right font-bold text-[var(--expense)]">{fmt(side.expenseCents)}</dd>
         </div>
         <div className="flex justify-between gap-2">
           <dt className="font-semibold text-[var(--dim)]">Resultado</dt>
@@ -135,7 +135,7 @@ function MonthSide({ side }: { side: Phase3MonthOut }) {
         </div>
         <div className="flex justify-between gap-2">
           <dt className="font-semibold text-[var(--dim)]">Lançamentos pagos</dt>
-          <dd className="num font-bold">{side.count}</dd>
+          <dd className="num shrink-0 text-right font-bold">{side.count}</dd>
         </div>
         {(side.pendingIncomeCents > 0 || side.pendingExpenseCents > 0) && (
           <div className="flex justify-between gap-2">
@@ -332,17 +332,17 @@ export function Phase3Dialog({ token, showNotice, onClose, onOpenPlans, onOpenSi
         </div>
 
         <nav aria-label="Seções da central financeira"
-          className="flex gap-1.5 overflow-x-auto pb-1">
+          className="flex flex-wrap gap-1.5 pb-1 sm:flex-nowrap sm:overflow-x-auto">
           {nav.map(([id, label]) => (
             <button key={id} type="button"
               onClick={() => scrollToSection(id)}
-              className="min-h-10 shrink-0 rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold hover:border-[var(--brand)]">
+              className="min-h-11 shrink-0 rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-extrabold hover:border-[var(--brand)] lg:min-h-10">
               {label}
             </button>
           ))}
           {onOpenSimulator && (
             <button type="button" onClick={onOpenSimulator}
-              className="shrink-0 rounded-full bg-[var(--accent)] px-3.5 py-2 text-xs font-black text-[var(--on-accent)]">
+              className="min-h-11 shrink-0 rounded-full bg-[var(--accent)] px-3.5 py-2 text-xs font-black text-[var(--on-accent)] lg:min-h-10">
               Simuladores avançados
             </button>
           )}
@@ -400,29 +400,29 @@ export function Phase3Dialog({ token, showNotice, onClose, onOpenPlans, onOpenSi
                     <dl className="mt-3 space-y-1.5 text-sm">
                       <div className="flex justify-between gap-2">
                         <dt className="font-semibold text-[var(--dim)]">Só compromissos conhecidos</dt>
-                        <dd className="num font-bold">{fmt(f.knownOnlyBalanceCents)}</dd>
+                        <dd className="num shrink-0 text-right font-bold">{fmt(f.knownOnlyBalanceCents)}</dd>
                       </div>
                       <div className="flex justify-between gap-2">
                         <dt className="font-semibold text-[var(--dim)]">Entradas conhecidas</dt>
-                        <dd className="num font-bold text-[var(--income)]">+{fmt(f.knownIncomeCents)}</dd>
+                        <dd className="num shrink-0 text-right font-bold text-[var(--income)]">+{fmt(f.knownIncomeCents)}</dd>
                       </div>
                       <div className="flex justify-between gap-2">
                         <dt className="font-semibold text-[var(--dim)]">Saídas conhecidas</dt>
-                        <dd className="num font-bold text-[var(--expense)]">−{fmt(f.knownExpenseCents)}</dd>
+                        <dd className="num shrink-0 text-right font-bold text-[var(--expense)]">−{fmt(f.knownExpenseCents)}</dd>
                       </div>
                       <div className="flex justify-between gap-2">
                         <dt className="font-semibold text-[var(--dim)]">Recorrências + parcelas</dt>
-                        <dd className="num font-bold">
+                        <dd className="num shrink-0 text-right font-bold">
                           {fmt(f.recurringExpenseCents + f.installmentExpenseCents)}
                         </dd>
                       </div>
                       <div className="flex justify-between gap-2">
                         <dt className="font-semibold text-[var(--dim)]">Gasto pelo ritmo</dt>
-                        <dd className="num font-bold">−{fmt(f.rhythmExpenseCents)}</dd>
+                        <dd className="num shrink-0 text-right font-bold">−{fmt(f.rhythmExpenseCents)}</dd>
                       </div>
                       <div className="flex justify-between gap-2 border-t border-[var(--border)] pt-1.5">
                         <dt className="font-semibold text-[var(--dim)]">Saída de caixa conhecida</dt>
-                        <dd className="num font-black">{fmt(f.cashOutflowCents)}</dd>
+                        <dd className="num shrink-0 text-right font-black">{fmt(f.cashOutflowCents)}</dd>
                       </div>
                       {f.invoiceDueCents > 0 && (
                         <p className="text-xs font-semibold text-[var(--dim)]">
@@ -698,7 +698,7 @@ export function Phase3Dialog({ token, showNotice, onClose, onOpenPlans, onOpenSi
                         <span className="block h-full rounded-full bg-gradient-to-r from-[var(--brand)] to-[var(--amber)]"
                           style={{ width: `${Math.min(100, goal.progressPct)}%` }} />
                       </div>
-                      <ol className="mt-2 grid grid-cols-4 gap-1 text-center text-[11px] font-extrabold">
+                      <ol className="mt-2 grid grid-cols-2 gap-1 text-center text-[11px] font-extrabold min-[480px]:grid-cols-4 md:grid-cols-2 xl:grid-cols-4">
                         {goal.milestones.map((m) => (
                           <li key={m.pct}
                             className={m.reached ? "text-[var(--brand)]" : "text-[var(--dim)]"}>
@@ -741,7 +741,7 @@ export function Phase3Dialog({ token, showNotice, onClose, onOpenPlans, onOpenSi
                 <>
                   <div className="hero-panel rounded-2xl p-4">
                     <p className="eyebrow text-white/70">Total recorrente detectado</p>
-                    <p className="num mt-1 text-3xl font-black tracking-tight">
+                    <p className="num mt-1 break-words text-3xl font-black tracking-tight">
                       {fmt(data.subscriptions.totalMonthlyCents)}
                       <span className="text-sm font-bold text-white/70">/mês</span>
                     </p>
@@ -802,13 +802,13 @@ export function Phase3Dialog({ token, showNotice, onClose, onOpenPlans, onOpenSi
                             </p>
                           </div>
                           <div className="mt-3 flex flex-wrap gap-2">
-                            <button type="button" className={btnGhost}
+                            <button type="button" className={`${btnGhost} flex-1 basis-40 sm:flex-none sm:basis-auto`}
                               aria-expanded={cancelHelpKey === sub.key}
                               onClick={() => setCancelHelpKey(
                                 cancelHelpKey === sub.key ? null : sub.key)}>
                               Como cancelar / lembrar
                             </button>
-                            <button type="button" className={btnGhost}
+                            <button type="button" className={`${btnGhost} flex-1 basis-40 sm:flex-none sm:basis-auto`}
                               disabled={dismissSubscription.isPending}
                               onClick={() => dismissSubscription.mutate(sub.key)}>
                               <EyeOff size={14} /> Não é assinatura
@@ -856,14 +856,14 @@ export function Phase3Dialog({ token, showNotice, onClose, onOpenPlans, onOpenSi
                 <ul className="space-y-2">
                   {data.alerts.map((alert) => (
                     <li key={alert.id}
-                      className={`flex items-start gap-3 rounded-2xl border bg-[var(--surface)] p-4 ${alert.severity === "danger"
+                      className={`flex flex-wrap items-start gap-3 rounded-2xl border bg-[var(--surface)] p-4 ${alert.severity === "danger"
                         ? "border-[var(--expense)]"
                         : alert.severity === "warn"
                           ? "border-[var(--amber)]" : "border-[var(--border)]"}`}>
                       {alert.severity === "danger"
                         ? <TrendingDown size={18} className="mt-0.5 shrink-0 text-[var(--expense)]" />
                         : <Bell size={18} className={`mt-0.5 shrink-0 ${alert.severity === "warn" ? "text-[var(--amber)]" : "text-[var(--dim)]"}`} />}
-                      <div className="min-w-0 flex-1">
+                      <div className="min-w-0 flex-1 basis-48">
                         <p className="break-words text-sm font-black">{alert.title}</p>
                         <p className="mt-0.5 text-sm font-semibold text-[var(--dim)]">
                           {alert.detail}
@@ -875,7 +875,7 @@ export function Phase3Dialog({ token, showNotice, onClose, onOpenPlans, onOpenSi
                         </p>
                       </div>
                       <button type="button" onClick={() => openAlertAction(alert)}
-                        className="min-h-10 shrink-0 cursor-pointer rounded-full bg-[var(--surface-alt)] px-3.5 py-2 text-xs font-extrabold text-[var(--text)] hover:border hover:border-[var(--brand)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]">
+                        className="ml-auto min-h-11 shrink-0 cursor-pointer rounded-full bg-[var(--surface-alt)] px-3.5 py-2 text-xs font-extrabold text-[var(--text)] hover:border hover:border-[var(--brand)] focus-visible:outline-2 focus-visible:outline-[var(--brand)] sm:ml-0 lg:min-h-10">
                         {alert.action}
                       </button>
                     </li>

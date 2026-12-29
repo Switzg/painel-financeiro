@@ -55,7 +55,7 @@ export function QuickEntryDialog({ categories, suggestions, onClose, onReview }:
       <div className="mt-2 flex flex-wrap gap-1.5">
         {examples.map((ex) => (
           <button key={ex} type="button" onClick={() => setText(ex)}
-            className="rounded-full border border-[var(--border)] px-2.5 py-1.5 text-xs font-bold text-[var(--dim)] hover:border-[var(--brand)] hover:text-[var(--text)]">
+            className="inline-flex min-h-11 max-w-full items-center rounded-full border border-[var(--border)] px-3 py-1.5 text-left text-xs font-bold text-[var(--dim)] hover:border-[var(--brand)] hover:text-[var(--text)] sm:px-2.5 lg:min-h-0">
             {ex}
           </button>
         ))}
@@ -84,7 +84,7 @@ export function QuickEntryDialog({ categories, suggestions, onClose, onReview }:
             <div className="mt-2 flex flex-wrap gap-1.5">
               {parsed.detected.map((d) => (
                 <span key={d} className="inline-flex max-w-full items-center gap-1 rounded-full bg-[var(--surface)] px-2 py-1 text-[11px] font-extrabold text-[var(--brand)]">
-                  <Sparkles size={11} /> {d}
+                  <Sparkles size={11} className="shrink-0" /> <span className="min-w-0">{d}</span>
                 </span>
               ))}
             </div>
