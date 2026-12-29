@@ -4424,7 +4424,7 @@ function UpcomingPanel({ data, onEdit, onToggle }: {
   const overdue = data.upcoming.filter((t) => t.date < today);
   return (
     <section aria-label="Contas a pagar e receber" className="card min-w-0 p-4 sm:p-5">
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2.5">
         <CalendarClock size={18} className="text-[var(--brand)]" />
         <h2 className="text-base font-black tracking-tight">A pagar e a receber</h2>
         {overdue.length > 0 && (

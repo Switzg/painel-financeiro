@@ -99,6 +99,13 @@ html, body { overflow-x: clip; max-width: 100%; }
 *, *::before, *::after { box-sizing: border-box; }
 body, main, section, article, aside, div, li, label, p, span, button, a { min-width: 0; }
 h1, h2, h3, h4, p, li, label, button, a, span, dt, dd, td, th { overflow-wrap: break-word; }
+/* Títulos: o tracking-tight (-0.025em) com peso 900 colava as
+   palavras nos títulos de seção ("A pagar e a receber" lia como
+   uma palavra só no celular). Regra fora de @layer vence a
+   utilidade do Tailwind e vale para todos os títulos de uma vez:
+   letras quase normais e respiro extra entre palavras. Números
+   (.num) e textos comuns não são afetados. */
+h1, h2, h3, h4 { letter-spacing: -0.01em; word-spacing: 0.07em; }
 img, svg, video, canvas { max-width: 100%; }
 /* Imagem limitada pela largura não deforma: altura acompanha
    (classes h-* e estilos inline continuam vencendo). */
