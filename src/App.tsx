@@ -2252,6 +2252,22 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
     })),
   ];
 
+  /* Ação de um alerta do painel (Ver comparador, Ver previsão…):
+     mesma rota na faixa do painel e no sino de notificações. */
+  const openAlertAction = (kind: string) => {
+    if (kind === "a-pagar") { setView("lancamentos"); return; }
+    if (kind === "fatura") { setView("resumo"); return; }
+    const section: Record<string, string> = {
+      orcamento: "fase3-orcamento",
+      "gasto-fora-padrao": "fase3-comparador",
+      saldo: "fase3-previsao", meta: "fase3-metas",
+      assinatura: "fase3-radar",
+    };
+    setCentralSection(section[kind] ?? "fase3-alertas");
+    if (!user) requireLogin();
+    else { setView("painel"); setFeatureOpen("central"); }
+  };
+
   const onboardingSteps: OnboardingStep[] = data ? [
     { id: "primeiro", title: "Lançar a primeira movimentação",
       hint: "Salário, mercado, Pix — leva segundos",
@@ -2282,7 +2298,9 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
         <AdminHeader section={adminSection} sub={adminSub} onSection={goAdmin}
           onExit={() => setView("painel")} userName={user?.name}
           bell={user ? (
-            <NotificationsBell showNotice={showNotice}
+            <NotificationsBell showNotice={showNotice} month={month}
+              dismissedAlerts={dismissedAlerts} onDismissAlert={dismissAlert}
+              onOpenAlert={openAlertAction}
               onOpenTicket={(id) => { setAdminTicketId(id ?? null); goAdmin("tickets", "fila"); }}
               onOpenNews={(id) => { setNewsInitialId(id); setNewsOpen(true); }}
               onOpenSplit={() => { setView("painel"); setFeatureOpen("split"); }}
@@ -2300,7 +2318,9 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
               </button>
             )}
             {user && (
-              <NotificationsBell showNotice={showNotice}
+              <NotificationsBell showNotice={showNotice} month={month}
+                dismissedAlerts={dismissedAlerts} onDismissAlert={dismissAlert}
+                onOpenAlert={openAlertAction}
                 onOpenTicket={(id) => { setTicketsInitialId(id); setTicketsOpen(true); }} onOpenSplit={() => setFeatureOpen("split")} onOpenDuo={() => setFeatureOpen("insights")}
                 onOpenNews={(id) => { setNewsInitialId(id); setNewsOpen(true); }} />
             )}
@@ -2481,18 +2501,7 @@ function Panel({ adminViewRequested = false }: { adminViewRequested?: boolean })
                       </div>) },
                     { key: "alertas", label: "Alertas", node: <AlertsStrip data={data}
                       dismissed={dismissedAlerts} onDismiss={dismissAlert}
-                      onAction={(kind) => {
-                      if (kind === "a-pagar") { setView("lancamentos"); return; }
-                      if (kind === "fatura") { setView("resumo"); return; }
-                      const section: Record<string, string> = {
-                        orcamento: "fase3-orcamento",
-                        "gasto-fora-padrao": "fase3-comparador",
-                        saldo: "fase3-previsao", meta: "fase3-metas",
-                        assinatura: "fase3-radar",
-                      };
-                      setCentralSection(section[kind] ?? "fase3-alertas");
-                      if (!user) requireLogin(); else setFeatureOpen("central");
-                    }} /> },
+                      onAction={openAlertAction} /> },
                     { key: "calendario", label: "Calendário", node: (
                       <FinancialCalendar data={data} month={month}
                         onEdit={openEdit} onDelete={openDelete} onToggle={toggleTx}
@@ -10861,8 +10870,15 @@ export function notificationsPosition(rect: { left: number; right: number; top: 
    painel no topo). Fecha clicando fora, no Esc ou no X; a lista
    rola dentro do painel. Clicar numa notificação de ticket/aviso
    abre o destino. */
-function NotificationsBell({ showNotice, onOpenTicket, onOpenNews, onOpenSplit, onOpenDuo }: {
+function NotificationsBell({ showNotice, month, dismissedAlerts, onDismissAlert, onOpenAlert, onOpenTicket, onOpenNews, onOpenSplit, onOpenDuo }: {
   showNotice: (m: string) => void;
+  /* Alertas proativos do painel também moram no sino: mesma fonte
+     (dashboard do mês aberto, cache compartilhado com o painel),
+     mesma dispensa registrada na conta e mesma ação do botão. */
+  month: string;
+  dismissedAlerts: string[];
+  onDismissAlert: (id: string) => void;
+  onOpenAlert: (kind: string) => void;
   onOpenTicket: (id: number) => void;
   onOpenNews: (id: number) => void;
   onOpenSplit?: () => void;
@@ -10885,6 +10901,14 @@ function NotificationsBell({ showNotice, onOpenTicket, onOpenNews, onOpenSplit, 
   const notifications = list.data?.notifications ?? [];
   const unread = list.data?.unreadCount
     ?? notifications.filter((n) => !n.read).length;
+  const dash = useQuery({
+    queryKey: ["dashboard", "auth", month],
+    queryFn: () => api.getDashboard({ token, month }),
+    retry: false,
+  });
+  const panelAlerts = (dash.data?.alerts ?? [])
+    .filter((a) => !dismissedAlerts.includes(a.id));
+  const badge = unread + panelAlerts.length;
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["notifications"] });
   const fail = (e: unknown) => setError(errText(e));
   const readOne = useMutation({
@@ -10952,12 +10976,12 @@ function NotificationsBell({ showNotice, onOpenTicket, onOpenNews, onOpenSplit, 
     <>
       <button ref={buttonRef} type="button" onClick={toggle} aria-haspopup="dialog"
         aria-expanded={open} aria-controls={panelId}
-        aria-label={unread > 0 ? `Notificações, ${unread} não lida${unread === 1 ? "" : "s"}` : "Notificações"}
+        aria-label={badge > 0 ? `Notificações, ${unread} não lida${unread === 1 ? "" : "s"} e ${panelAlerts.length} alerta${panelAlerts.length === 1 ? "" : "s"} do painel` : "Notificações"}
         className="relative grid h-11 w-11 shrink-0 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--brand)]">
         <Bell size={17} aria-hidden />
-        {unread > 0 && (
+        {badge > 0 && (
           <span className="num absolute -right-1 -top-1 grid min-h-5 min-w-5 place-items-center rounded-full bg-[var(--expense)] px-1 text-[11px] font-black text-[var(--on-expense)]">
-            {unread > 99 ? "99+" : unread}
+            {badge > 99 ? "99+" : badge}
           </span>
         )}
       </button>
@@ -10993,7 +11017,7 @@ function NotificationsBell({ showNotice, onOpenTicket, onOpenNews, onOpenSplit, 
               <button type="button" className={`${X_GHOST} text-[var(--expense)]`}
                 disabled={notifications.length === 0}
                 onClick={() => setConfirmClear(true)}>
-                <Trash2 size={14} aria-hidden /> Limpar todas
+                <Trash2 size={14} aria-hidden /> Limpar notificações
               </button>
             )}
           </div>
@@ -11003,10 +11027,52 @@ function NotificationsBell({ showNotice, onOpenTicket, onOpenNews, onOpenSplit, 
             <ErrorCard title="Não foi possível carregar as notificações."
               onRetry={() => list.refetch()} />
           )}
-          {list.data && notifications.length === 0 && (
+          {panelAlerts.length > 0 && (
+            <section aria-label="Alertas do painel" className="mb-3">
+              <h3 className="mb-2 text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">
+                Alertas do painel
+              </h3>
+              <ul className="space-y-2">
+                {panelAlerts.map((a) => (
+                  <li key={a.id}
+                    className={`flex flex-wrap items-start gap-2 rounded-2xl border bg-[var(--surface)] px-3 py-3 sm:px-4 ${a.severity === "danger" ? "border-[var(--expense)]" : a.severity === "warn" ? "border-[var(--amber)]" : "border-[var(--border)]"}`}>
+                    <Bell size={15} aria-hidden
+                      className={`mt-0.5 shrink-0 ${a.severity === "danger" ? "text-[var(--expense)]" : a.severity === "warn" ? "text-[var(--warn)]" : "text-[var(--dim)]"}`} />
+                    <p className="min-w-[9rem] flex-1 text-sm">
+                      <span className="font-extrabold">{a.title}</span>
+                      <span className="block text-xs font-semibold text-[var(--dim)]">
+                        {a.detail}
+                        {a.amountCents !== undefined && (
+                          <> <span className="num font-extrabold">{fmt(a.amountCents)}</span></>
+                        )}
+                      </span>
+                    </p>
+                    {a.action && (
+                      <button type="button"
+                        onClick={() => { close(); onOpenAlert(a.kind); }}
+                        className="min-h-11 shrink-0 cursor-pointer rounded-full bg-[var(--surface-alt)] px-3.5 py-2 text-xs font-extrabold hover:border hover:border-[var(--brand)] focus-visible:outline-2 focus-visible:outline-[var(--brand)] sm:min-h-10">
+                        {a.action}
+                      </button>
+                    )}
+                    <button type="button" onClick={() => onDismissAlert(a.id)}
+                      aria-label={`Dispensar alerta: ${a.title}`}
+                      className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-[var(--surface-alt)] sm:h-9 sm:w-9">
+                      <X size={15} aria-hidden />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+          {list.data && notifications.length === 0 && panelAlerts.length === 0 && (
             <p className="py-6 text-center text-sm font-semibold text-[var(--dim)]">
-              Nenhuma notificação por aqui. Quando o suporte responder ou sair um aviso, aparece aqui.
+              Nenhuma notificação por aqui. Alertas do painel, respostas do suporte e avisos aparecem aqui.
             </p>
+          )}
+          {notifications.length > 0 && panelAlerts.length > 0 && (
+            <h3 className="mb-2 text-[11px] font-extrabold uppercase tracking-wide text-[var(--dim)]">
+              Notificações
+            </h3>
           )}
           <ul className="space-y-2">
             {notifications.map((n) => (
@@ -11670,7 +11736,10 @@ function NotificationPreferencesSection({ showNotice }: { showNotice: (m: string
         <Bell size={18} className="text-[var(--brand)]" aria-hidden /> Notificações
       </h2>
       <p className="mt-1 text-sm font-semibold text-[var(--dim)]">
-        Escolha o que aparece no sino de notificações.
+        Escolha o que aparece no sino de notificações. Os alertas
+        proativos do painel (gasto fora do padrão, saldo projetado…)
+        também aparecem no sino; dispensar um alerta vale nos dois
+        lugares.
       </p>
       {query.isPending && <p className="py-3 text-sm text-[var(--dim)]">Carregando preferências…</p>}
       {query.error && (
