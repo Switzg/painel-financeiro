@@ -393,6 +393,15 @@ export const fmtShort = (cents: number) => {
   if (Math.abs(v) >= 1000) return `${v < 0 ? "−" : ""}R$ ${(Math.abs(v) / 1000).toFixed(1).replace(".", ",")} mil`;
   return fmt(cents);
 };
+/* Rótulo de gráfico no celular: valor arredondado sem centavos
+   ("R$ 512"), para caber na coluna sem sobrepor o vizinho. O valor
+   exato continua no title/cartões; olho de privacidade é respeitado. */
+export const fmtChartShort = (cents: number) => {
+  if (hideValuesFlag || publicMaskFlag) return "R$ •••";
+  const v = cents / 100;
+  if (Math.abs(v) >= 1000) return fmtShort(cents);
+  return `${v < 0 ? "−" : ""}R$ ${Math.round(Math.abs(v)).toLocaleString("pt-BR")}`;
+};
 export const fmtSigned = (tx: { type: TxType; amountCents: number }) =>
   `${tx.type === "receita" ? "+" : "−"} ${fmt(tx.amountCents)}`;
 
@@ -4710,7 +4719,12 @@ function EvolutionChart({ data, month, onPickMonth }: { data: Dashboard; month: 
                   {MESES_CURTOS[m - 1]}
                 </span>
                 <span className={`num whitespace-nowrap text-center text-[10px] ${e.saldo < 0 ? "text-[var(--expense)]" : "text-[var(--income)]"}`}>
-                  {e.receitas === 0 && e.despesas === 0 ? "—" : fmtShort(e.saldo)}
+                  {e.receitas === 0 && e.despesas === 0 ? "—" : (
+                    <>
+                      <span className="sm:hidden">{fmtChartShort(e.saldo)}</span>
+                      <span className="hidden sm:inline">{fmtShort(e.saldo)}</span>
+                    </>
+                  )}
                 </span>
               </button>
             );
@@ -4954,13 +4968,24 @@ function OpenInstallmentsCard({ data }: { data: Dashboard }) {
           {purchases.length > 0 && (
             <div className="mt-5">
               <p className="eyebrow text-[var(--dim)]">Comprometido mês a mês · próximos 12 meses</p>
-              <div className="mt-2 overflow-x-auto pb-1">
-                <div className="flex min-w-[30rem] items-end gap-2" aria-label="Parcelas comprometidas por mês">
+              {/* Celular: 12 meses numa fileira só espreme cada coluna a
+                  ~27px e os rótulos de valor/mês se sobrepõem (print do
+                  Gustavo, 01/01/2027). Duas fileiras de 6 dão ~48px por
+                  mês e o valor vai arredondado no rótulo (exato no
+                  title e nos cartões); do sm para cima volta a fileira
+                  única de 12 com o valor completo. */}
+              <div className="mt-2 pb-1">
+                <div className="grid grid-cols-6 items-end gap-x-2 gap-y-4 sm:flex sm:gap-2" aria-label="Parcelas comprometidas por mês">
                   {summary.months.map((m, i) => (
-                    <div key={m.month} className="flex min-w-0 flex-1 flex-col items-center gap-1"
+                    <div key={m.month} className="flex min-w-0 flex-col items-center gap-1 sm:flex-1"
                       title={`${monthLabel(m.month)}: ${fmt(m.amountCents)}${m.count ? ` · ${m.count} parcela${m.count === 1 ? "" : "s"}` : ""}`}>
-                      <span className="num text-[10px] font-bold text-[var(--dim)]">
-                        {m.amountCents > 0 ? fmtShort(m.amountCents) : "—"}
+                      <span className="num whitespace-nowrap text-[10px] font-bold text-[var(--dim)]">
+                        {m.amountCents > 0 ? (
+                          <>
+                            <span className="sm:hidden">{fmtChartShort(m.amountCents)}</span>
+                            <span className="hidden sm:inline">{fmtShort(m.amountCents)}</span>
+                          </>
+                        ) : "—"}
                       </span>
                       <span className="chart-track flex h-16 w-full items-end justify-center">
                         <span className="chart-bar w-full max-w-9"
@@ -4970,7 +4995,7 @@ function OpenInstallmentsCard({ data }: { data: Dashboard }) {
                             opacity: i === 0 || m.amountCents === 0 ? 1 : 0.45,
                           }} />
                       </span>
-                      <span className={`text-[10px] font-extrabold capitalize ${i === 0 ? "text-[var(--text)]" : "text-[var(--dim)]"}`}>
+                      <span className={`whitespace-nowrap text-[10px] font-extrabold capitalize ${i === 0 ? "text-[var(--text)]" : "text-[var(--dim)]"}`}>
                         {monthShortLabel(m.month)}
                       </span>
                     </div>
