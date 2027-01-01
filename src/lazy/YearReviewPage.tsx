@@ -6,7 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { CalendarRange, Receipt, Sparkles, Trophy } from "lucide-react";
 import { type YearReviewOut, api } from "../api";
 import { ErrorCard } from "../ErrorPage";
-import { Dropdown, MESES_CURTOS, PanelSkeleton, dateLabel, fmt, fmtShort, monthLabel, useAuth, usePrivacy } from "../App";
+import { Dropdown, MESES_CURTOS, PanelSkeleton, dateLabel, fmt, fmtChartShort, fmtShort, monthLabel, useAuth, usePrivacy } from "../App";
 
 /* ---------- Ano em revista, relatório imprimível e lançamento rápido ---------- */
 
@@ -226,7 +226,7 @@ export function YearReviewPage({ onPickMonth, publicUserId = null }: {
                       {MESES_CURTOS[mm - 1]}
                     </span>
                     <span className={`num hidden whitespace-nowrap text-center text-[10px] min-[560px]:block ${m.saldo < 0 ? "text-[var(--expense)]" : "text-[var(--income)]"}`}>
-                      {m.count === 0 ? "—" : fmtShort(m.saldo)}
+                      {m.count === 0 ? "—" : (<><span className="sm:hidden">{fmtChartShort(m.saldo)}</span><span className="hidden sm:inline">{fmtShort(m.saldo)}</span></>)}
                     </span>
                   </button>
                 );
